@@ -251,9 +251,7 @@ class PayloadDeliveryEnforcementTest {
 
   private static boolean execs(List<String> arguments, Path root, Map<String, String> caller) {
     Map<String, String> environment = new LinkedHashMap<>(caller);
-    String proxy = "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT;
-    environment.put("HTTP_PROXY", proxy);
-    environment.put("HTTPS_PROXY", proxy);
+    environment.putAll(InheritanceDecoys.linuxProxySet("http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT));
     try {
       TestProcesses.startWithoutTheWrapper(arguments, root, InheritanceDecoys.LISTED, environment)
           .getInputStream()

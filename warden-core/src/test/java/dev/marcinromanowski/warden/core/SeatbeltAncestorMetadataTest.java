@@ -173,7 +173,7 @@ class SeatbeltAncestorMetadataTest {
         .mapToLong(clause -> clause.length() + 1)
         .sum();
     long fixedBytes = OsSandboxedProcessLauncher.argumentBytes(OsSandboxedProcessLauncher.processBuilder(
-        requestWith(grants, ""), List.of("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", "true"), PROXY_PORT));
+        requestWith(grants, ""), List.of("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", "true"), "http://127.0.0.1:" + PROXY_PORT));
     long budget = OsSandboxedProcessLauncher.MACOS_ARGUMENT_LIMIT - OsSandboxedProcessLauncher.ARGUMENT_MARGIN;
     int overByHalfTheAncestors = Math.toIntExact(budget - fixedBytes + ancestorBytes / 2);
     int underByHalfTheAncestors = Math.toIntExact(budget - fixedBytes - ancestorBytes / 2);

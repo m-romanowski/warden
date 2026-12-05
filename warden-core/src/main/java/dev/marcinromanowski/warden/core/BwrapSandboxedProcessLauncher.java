@@ -46,9 +46,15 @@ final class BwrapSandboxedProcessLauncher {
   private final BwrapLaunchHost host;
   private final HostToolFacts facts;
   private final IntSupplier launchingUid;
+  private final ProxyBudgetLedger ledger;
 
   BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics) {
-    this(tools, diagnostics, new KernelBwrapLaunchHost());
+    this(tools, diagnostics, ProxyBudgetLedger.ofThisLoader());
+  }
+
+  BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics, ProxyBudgetLedger ledger) {
+    this(tools, diagnostics, new KernelBwrapLaunchHost(), HostToolFacts.ON_LINUX, AppArmorSessionPolicy::uidOfThisProcessOrRefuse,
+        ledger);
   }
 
   BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics, BwrapLaunchHost host) {
@@ -57,11 +63,17 @@ final class BwrapSandboxedProcessLauncher {
 
   BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics, BwrapLaunchHost host, HostToolFacts facts,
       IntSupplier launchingUid) {
+    this(tools, diagnostics, host, facts, launchingUid, ProxyBudgetLedger.ofThisLoader());
+  }
+
+  BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics, BwrapLaunchHost host, HostToolFacts facts,
+      IntSupplier launchingUid, ProxyBudgetLedger ledger) {
     this.tools = Preconditions.nonNull(tools, "tools");
     this.diagnostics = Preconditions.nonNull(diagnostics, "diagnostics");
     this.host = Preconditions.nonNull(host, "host");
     this.facts = Preconditions.nonNull(facts, "facts");
     this.launchingUid = Preconditions.nonNull(launchingUid, "launchingUid");
+    this.ledger = Preconditions.nonNull(ledger, "ledger");
   }
 
   SandboxedProcess launch(SandboxLaunchRequest request) {
@@ -79,7 +91,18 @@ final class BwrapSandboxedProcessLauncher {
     host.requireInstalled();
     PayloadLoader payloadLoader = host.payloadLoader(bwrapExecutable);
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
-    BwrapSession session = host.open(names.sessionId(), diagnostics, request.timeouts(), checked.sudo());
+    ProxyReservation reservation = ledger.reserve(
+        request.limits()
+            .proxyConnections(), request.limits()
+            .proxyThreads(), ProxyFixedShare.LINUX, 0
+    );
+    BwrapSession session;
+    try {
+      session = host.open(names.sessionId(), diagnostics, request.timeouts(), checked.sudo());
+    } catch (Throwable failure) {
+      LaunchCleanup.releaseOnto(failure, reservation::close);
+      throw failure;
+    }
     CloseDiagnostics sessionDiagnostics = session.diagnostics();
     Path sessionDirectory = session.sessionDirectory();
     Path uniqueTargetBinary;
@@ -134,7 +157,7 @@ final class BwrapSandboxedProcessLauncher {
       sandboxedProcess = new BwrapSandboxedProcess(
           process,
           end,
-          proxy,
+          new ReservedProxy(proxy, reservation),
           controlPlaneRelay,
           session,
           resolvedControlPlaneUri,
@@ -162,7 +185,8 @@ final class BwrapSandboxedProcessLauncher {
               .ifPresent(SandboxProxyServer::close),
           () -> confirmed[0] = endTheStartedTree(startedProcess, capturedEnd),
           () -> releaseAfterTheStart(launchFailure, session, outcomeUnknown, scanned, startedProcess),
-          () -> scanned.judge(launchFailure, session, startedProcess, capturedEnd, confirmed[0])
+          () -> scanned.judge(launchFailure, session, startedProcess, capturedEnd, confirmed[0]),
+          reservation::close
       );
       throw launchFailure;
     }
@@ -303,13 +327,14 @@ final class BwrapSandboxedProcessLauncher {
 
   private static SandboxProxyServer startProxy(SandboxLaunchRequest request, Path sessionDirectory, CloseDiagnostics diagnostics) {
     Path proxySocketPath = sessionDirectory.resolve(PROXY_SOCKET_FILE_NAME);
-    return SandboxProxyServer.start(
+    return SandboxProxyServer.startOnUnixSocket(
+        proxySocketPath,
         request.networkRules(),
         request.networkAskHandler(),
         request.sandboxRoot()
             .toString(),
         diagnostics,
-        Optional.of(proxySocketPath)
+        SandboxProxyServer.assembly(request.limits(), List::of)
     );
   }
 
@@ -404,7 +429,8 @@ final class BwrapSandboxedProcessLauncher {
     if (request.workingDirectory() != null) {
       processBuilder.directory(request.workingDirectory());
     }
-    return PayloadEnvironment.given(processBuilder, request, "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT);
+    return PayloadEnvironment.given(processBuilder, request, PayloadEnvironment.LINUX,
+        "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT);
   }
 
   private static URI withPort(URI original, int newPort) {

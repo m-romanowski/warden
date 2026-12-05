@@ -1,6 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
-import java.util.Locale;
+import dev.marcinromanowski.warden.api.CanonicalHost;
 
 final class NetworkHostMatcher {
 
@@ -10,18 +10,17 @@ final class NetworkHostMatcher {
   private NetworkHostMatcher() {
   }
 
-  static boolean matches(String hostPattern, String candidateHost) {
-    String normalizedPattern = Preconditions.nonBlank(hostPattern, "hostPattern")
-        .toLowerCase(Locale.ROOT);
-    String normalizedCandidate = Preconditions.nonBlank(candidateHost, "candidateHost")
-        .toLowerCase(Locale.ROOT);
-    if (ANY_HOST.equals(normalizedPattern)) {
+  static boolean matches(String canonicalPattern, CanonicalHost candidate) {
+    String requiredPattern = Preconditions.nonBlank(canonicalPattern, "canonicalPattern");
+    String candidateText = Preconditions.nonNull(candidate, "candidate")
+        .text();
+    if (ANY_HOST.equals(requiredPattern)) {
       return true;
     }
-    if (normalizedPattern.startsWith(WILDCARD_PREFIX)) {
-      String suffix = normalizedPattern.substring(1);
-      return normalizedCandidate.length() > suffix.length() && normalizedCandidate.endsWith(suffix);
+    if (requiredPattern.startsWith(WILDCARD_PREFIX)) {
+      String suffix = requiredPattern.substring(1);
+      return !candidate.isAddressLiteral() && candidateText.length() > suffix.length() && candidateText.endsWith(suffix);
     }
-    return normalizedCandidate.equals(normalizedPattern);
+    return candidateText.equals(requiredPattern);
   }
 }

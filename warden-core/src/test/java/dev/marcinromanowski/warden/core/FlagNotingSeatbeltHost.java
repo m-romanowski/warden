@@ -17,9 +17,9 @@ final class FlagNotingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     flag.set(wrappedCommand.get(1));
-    return kernel.start(request, wrappedCommand, proxyPort);
+    return kernel.start(request, wrappedCommand, proxyUrl);
   }
 
   @Override

@@ -179,7 +179,8 @@ class InheritedEnvironmentTest {
         List.of(),
         Optional.empty(),
         Optional.empty(),
-        SandboxTimeouts.defaults()
+        SandboxTimeouts.defaults(),
+        SandboxLimits.defaults()
     );
   }
 

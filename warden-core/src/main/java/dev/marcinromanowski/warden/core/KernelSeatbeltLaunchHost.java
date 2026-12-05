@@ -13,8 +13,8 @@ final class KernelSeatbeltLaunchHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
-    return OsSandboxedProcessLauncher.startProcess(request, wrappedCommand, proxyPort);
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+    return OsSandboxedProcessLauncher.startProcess(request, wrappedCommand, proxyUrl);
   }
 
   @Override

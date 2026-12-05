@@ -141,7 +141,7 @@ class OsSandboxedProcessLauncherReleaseTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
         starts.incrementAndGet();
         return new StubProcess(Optional.empty());
       }
@@ -729,8 +729,9 @@ class OsSandboxedProcessLauncherReleaseTest {
       throws IOException {
     Path profile = Files.createFile(scratchParameter.toRealPath()
         .resolve("profile-" + System.nanoTime() + ".sb"));
-    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", diagnostics);
-    return new OsSandboxedProcess(direct, proxy, profile, Optional.empty(), diagnostics,
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "test", diagnostics);
+    return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), diagnostics,
         SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 

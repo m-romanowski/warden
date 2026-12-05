@@ -13,7 +13,7 @@ interface SeatbeltLaunchHost {
 
   void refuseWhereForbidden(Path sandboxExec);
 
-  Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort);
+  Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl);
 
   PortListeners portListeners(SandboxTimeouts timeouts, Path netstat);
 

@@ -758,7 +758,22 @@ class AppArmorProfileGeneratorTest {
     List<FilesystemRule> filesystemRules = List.of(ruleWithNewlineInReason);
 
     assertThatThrownBy(() -> generate(filesystemRules))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(SandboxRuleRejectedException.class);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"harmless { allow", "harmless } allow", "harmless include <abstractions/base>"})
+  void rejectsReasonAppArmorWouldReadAsPolicyAsRuleRejection(String reason) {
+    List<FilesystemRule> filesystemRules = List.of(new FilesystemRule(
+        RulePath.glob(WORKSPACE_ROOT_PATTERN), Set.of(AccessKind.READ), Decision.ALLOW, reason
+    ));
+
+    assertThatThrownBy(() -> generate(filesystemRules))
+        .isInstanceOfSatisfying(
+            SandboxRuleRejectedException.class,
+            refusal -> assertThat(refusal.targetPattern())
+                .isEqualTo(reason)
+        );
   }
 
   @Test

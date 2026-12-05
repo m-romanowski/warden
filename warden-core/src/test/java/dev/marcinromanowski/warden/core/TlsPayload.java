@@ -26,7 +26,7 @@ record TlsPayload(
       P=${HTTPS_PROXY##*:}; echo "$P" > tls-port; i=0
       while [ ! -s tls-ready ] && [ $i -lt 150 ]; do /bin/sleep 0.1; i=$((i+1)); done
       echo "server=$(cat tls-ready 2>/dev/null)"
-      unset HTTP_PROXY HTTPS_PROXY; export PROBE_PORT=$P
+      unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy NODE_USE_ENV_PROXY; export PROBE_PORT=$P
       """;
 
   ServiceRouteOutcome runIn(

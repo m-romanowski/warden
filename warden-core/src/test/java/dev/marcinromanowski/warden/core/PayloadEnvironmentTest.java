@@ -33,8 +33,7 @@ class PayloadEnvironmentTest {
     held.putAll(InheritanceDecoys.unlisted());
 
     Map<String, String> expected = new HashMap<>(listed);
-    expected.put("HTTP_PROXY", PROXY);
-    expected.put("HTTPS_PROXY", PROXY);
+    expected.putAll(InheritanceDecoys.linuxProxySet(PROXY));
     assertThat(environmentOf(held, builder()))
         .isEqualTo(expected);
   }
@@ -43,10 +42,12 @@ class PayloadEnvironmentTest {
   void keepsNamedVariableBesideTheListedOnesAndNotItsTwin() {
     Map<String, String> held = Map.of("PATH", "/usr/bin", NAMED, InheritanceDecoys.JVM_VALUE, TWIN, InheritanceDecoys.JVM_VALUE);
 
+    Map<String, String> expected = new HashMap<>(InheritanceDecoys.linuxProxySet(PROXY));
+    expected.put("PATH", "/usr/bin");
+    expected.put(NAMED, InheritanceDecoys.JVM_VALUE);
     assertThat(environmentOf(held, builder()
         .inheritEnvironment(NAMED)))
-        .containsOnly(Map.entry("PATH", "/usr/bin"), Map.entry(NAMED, InheritanceDecoys.JVM_VALUE), Map.entry("HTTP_PROXY", PROXY),
-            Map.entry("HTTPS_PROXY", PROXY));
+        .isEqualTo(expected);
   }
 
   @Test
@@ -76,30 +77,29 @@ class PayloadEnvironmentTest {
   }
 
   @Test
-  void wardensProxyWinsOverTheCallersAndTheJvms() {
-    Map<String, String> held = Map.of("HTTP_PROXY", InheritanceDecoys.JVM_VALUE, "HTTPS_PROXY", InheritanceDecoys.JVM_VALUE);
-    Map<String, String> environment = environmentOf(held, builder()
-        .environment("HTTP_PROXY", InheritanceDecoys.CALLER_VALUE)
-        .environment("HTTPS_PROXY", InheritanceDecoys.CALLER_VALUE));
+  void wardensProxyWinsOverTheJvms() {
+    Map<String, String> held = Map.of("HTTP_PROXY", InheritanceDecoys.JVM_VALUE, "https_proxy", InheritanceDecoys.JVM_VALUE,
+        "No_Proxy", InheritanceDecoys.JVM_VALUE);
+    Map<String, String> environment = environmentOf(held, builder());
 
     assertThat(environment)
         .containsEntry("HTTP_PROXY", PROXY)
-        .containsEntry("HTTPS_PROXY", PROXY);
+        .containsEntry("https_proxy", PROXY)
+        .doesNotContainKey("No_Proxy");
   }
 
   @ParameterizedTest
   @MethodSource("launchers")
   void launcherGivesWhatItStartsTheListedVariablesOfThisJvmThenTheCallersThenItsProxySet(
       Function<SandboxLaunchRequest, ProcessBuilder> launcher,
-      String proxy
+      Map<String, String> proxySet
   ) {
     Map<String, String> caller = InheritanceDecoys.callers();
     Map<String, String> expected = new HashMap<>(System.getenv());
     expected.keySet()
         .retainAll(InheritanceDecoys.LISTED);
     expected.putAll(caller);
-    expected.put("HTTP_PROXY", proxy);
-    expected.put("HTTPS_PROXY", proxy);
+    expected.putAll(proxySet);
     Set<String> unlisted = new TreeSet<>(System.getenv()
         .keySet());
     unlisted.removeAll(expected.keySet());
@@ -120,10 +120,11 @@ class PayloadEnvironmentTest {
   static Stream<Arguments> launchers() {
     return Stream.of(
         Arguments.of(Named.<Function<SandboxLaunchRequest, ProcessBuilder>>of("macOS", request ->
-            OsSandboxedProcessLauncher.processBuilder(request, List.of("never-started"), 4711)), "http://127.0.0.1:4711"),
+            OsSandboxedProcessLauncher.processBuilder(request, List.of("never-started"), "http://127.0.0.1:4711")),
+            InheritanceDecoys.macOsProxySet("http://127.0.0.1:4711")),
         Arguments.of(Named.<Function<SandboxLaunchRequest, ProcessBuilder>>of("Linux", request ->
             BwrapSandboxedProcessLauncher.processBuilder(request, List.of("never-started"))),
-            "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT)
+            InheritanceDecoys.linuxProxySet("http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT))
     );
   }
 
@@ -133,7 +134,7 @@ class PayloadEnvironmentTest {
     Map<String, String> environment = builder.environment();
     environment.clear();
     environment.putAll(held);
-    return PayloadEnvironment.given(builder, request.build(), PROXY)
+    return PayloadEnvironment.given(builder, request.build(), PayloadEnvironment.LINUX, PROXY)
         .environment();
   }
 

@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Proxy;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -2181,9 +2182,10 @@ class SandboxedProcessTreeTest {
           .withGracefulShutdown(graceful);
       Path root = scratch.toRealPath();
       afterTheRow.add(direct::destroyForcibly);
-      SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {});
+      SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+          "test", message -> {});
       Path profile = Files.createFile(root.resolve("profile-" + System.nanoTime() + ".sb"));
-      return new OsSandboxedProcess(direct, proxy, profile, Optional.empty(), message -> {}, timeouts,
+      return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), message -> {}, timeouts,
           TestHostTools.netstatQueries(timeouts));
     }
     boolean scripted = direct instanceof ScriptedProcess || direct instanceof OrderedProcess;

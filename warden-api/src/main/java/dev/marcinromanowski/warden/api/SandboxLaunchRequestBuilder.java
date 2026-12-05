@@ -26,6 +26,7 @@ public final class SandboxLaunchRequestBuilder {
   private URI controlPlaneHintUri;
   private NetworkAskHandler askHandler;
   private SandboxTimeouts sandboxTimeouts = SandboxTimeouts.defaults();
+  private SandboxLimits sandboxLimits = SandboxLimits.defaults();
 
   SandboxLaunchRequestBuilder(List<String> command) {
     this.command = List.copyOf(Preconditions.nonNull(command, "command"));
@@ -37,13 +38,18 @@ public final class SandboxLaunchRequestBuilder {
     return this;
   }
 
-  /** Adds the given environment variables to the child process's environment. */
+  /**
+   * Adds the given environment variables to the child process's environment, on top of the launching
+   * JVM's own. Warden sets the proxy variables itself and removes every inherited one, so a name whose
+   * lower case ends in {@code _proxy} is refused when the request is built, {@code NO_PROXY} in any case
+   * among them.
+   */
   public SandboxLaunchRequestBuilder environment(Map<String, String> env) {
     this.environmentVariables.putAll(Preconditions.nonNull(env, "env"));
     return this;
   }
 
-  /** Adds a single environment variable to the child process's environment. */
+  /** Adds a single environment variable to the child process's environment, under the same rules. */
   public SandboxLaunchRequestBuilder environment(String key, String value) {
     this.environmentVariables.put(
         Preconditions.nonBlank(key, "key"),
@@ -85,6 +91,12 @@ public final class SandboxLaunchRequestBuilder {
   /** Overrides the wait bounds this launch uses. Defaults to {@link SandboxTimeouts#defaults()}. */
   public SandboxLaunchRequestBuilder timeouts(SandboxTimeouts sandboxTimeouts) {
     this.sandboxTimeouts = Preconditions.nonNull(sandboxTimeouts, "sandboxTimeouts");
+    return this;
+  }
+
+  /** Overrides what the session's proxy may hold. Defaults to {@link SandboxLimits#defaults()}. */
+  public SandboxLaunchRequestBuilder limits(SandboxLimits limits) {
+    this.sandboxLimits = Preconditions.nonNull(limits, "limits");
     return this;
   }
 
@@ -190,7 +202,8 @@ public final class SandboxLaunchRequestBuilder {
         pathMounts,
         Optional.ofNullable(controlPlaneHintUri),
         Optional.ofNullable(askHandler),
-        sandboxTimeouts
+        sandboxTimeouts,
+        sandboxLimits
     );
   }
 }

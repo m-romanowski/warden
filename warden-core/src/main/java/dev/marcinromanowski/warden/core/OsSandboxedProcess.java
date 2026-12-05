@@ -20,12 +20,13 @@ final class OsSandboxedProcess implements SandboxedProcess {
   private final Optional<URI> resolvedControlPlaneUri;
   private final Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard;
   private final SandboxTimeouts timeouts;
+  private final ProxyReservation reservation;
   private final ReleaseOnce release = new ReleaseOnce();
   private final SignalGate signals = new SignalGate();
 
   OsSandboxedProcess(
       Process process,
-      SandboxProxyServer proxy,
+      ReservedProxy proxy,
       Path profilePath,
       Optional<URI> controlPlaneUri,
       Consumer<String> diagnostics,
@@ -33,8 +34,9 @@ final class OsSandboxedProcess implements SandboxedProcess {
       Supplier<PortListeners> portListeners
   ) {
     this.timeouts = timeouts;
+    this.reservation = proxy.reservation();
     this.process = process;
-    this.proxy = proxy;
+    this.proxy = proxy.server();
     this.profilePath = profilePath;
     this.resolvedControlPlaneUri = controlPlaneUri;
     this.controlPlaneBindGuard = controlPlaneUri
@@ -103,7 +105,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
         () -> controlPlaneBindGuard.ifPresent(SandboxControlPlaneBindGuard::close),
         this::stopProcessIfAlive,
         proxy::close,
-        this::deleteProfile
+        this::deleteProfile,
+        reservation::close
     ));
   }
 

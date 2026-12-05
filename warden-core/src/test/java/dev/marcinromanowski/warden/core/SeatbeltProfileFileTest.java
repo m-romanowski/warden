@@ -45,7 +45,7 @@ class SeatbeltProfileFileTest {
     }
 
     @Override
-    public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+    public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
       throw new IllegalStateException("not started here");
     }
 
@@ -472,8 +472,8 @@ class SeatbeltProfileFileTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
-        return WRITER.start(request, wrappedCommand, proxyPort);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+        return WRITER.start(request, wrappedCommand, proxyUrl);
       }
 
       @Override
@@ -566,8 +566,8 @@ class SeatbeltProfileFileTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
-        return WRITER.start(request, wrappedCommand, proxyPort);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+        return WRITER.start(request, wrappedCommand, proxyUrl);
       }
 
       @Override

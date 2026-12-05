@@ -80,7 +80,7 @@ class ProcessStartRefusalTest {
                         .toString(),
                     "/bin/sh"
                 ),
-                1080
+                "http://127.0.0.1:1080"
             )
         ), "OsSandboxedProcessLauncher starting sandbox-exec", UNREACHABLE.resolve("sandbox-exec")),
         Arguments.of(Named.of(

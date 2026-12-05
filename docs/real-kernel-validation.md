@@ -410,7 +410,7 @@ every kernel tool start whatever marker a JVM carries.
 > `listenerWhoseCloseFailsIsThrownOnceAndTheServerStillStopsWithNothingAccepting`.
 > `SandboxProxyServerStartTest`: `serverHoldingConnectorWithoutAcceptorThreadIsRefusedBeforeItListens`,
 > `proxyStartsItsTcpAndUnixConnectorsEachWithAnAcceptorThread`.
-> `BwrapSessionReleaseEnforcementTest.closeLeavesNeitherTheProxyPortNorItsUnixSocketAccepting`.
+> `BwrapSessionReleaseEnforcementTest.closeLeavesTheProxysUnixSocketNotAccepting`.
 > `SandboxedProcessTreeTest.interruptArrivingAnywhereInTheCloseIsKept`.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest.closeInterruptedAnywhereInItsRunThrowsNothingKeepsTheStatusAndLeavesNothing`.
 > `BwrapSandboxedProcessLauncherReleaseTest`: `twoConcurrentClosesAndThenThirdReleaseTheSessionOnce`,

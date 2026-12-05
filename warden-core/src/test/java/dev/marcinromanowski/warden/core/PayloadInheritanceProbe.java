@@ -48,9 +48,8 @@ final class PayloadInheritanceProbe {
         .retainAll(InheritanceDecoys.LISTED);
     InheritanceDecoys.callers()
         .forEach((name, value) -> expected.put(name, value.getBytes(StandardCharsets.US_ASCII)));
-    byte[] proxy = PayloadParityProbe.PROXY.getBytes(StandardCharsets.US_ASCII);
-    expected.put("HTTP_PROXY", proxy);
-    expected.put("HTTPS_PROXY", proxy);
+    InheritanceDecoys.linuxProxySet(PayloadParityProbe.PROXY)
+        .forEach((name, value) -> expected.put(name, value.getBytes(StandardCharsets.US_ASCII)));
     expected.put("PWD", root.toString()
         .getBytes(StandardCharsets.US_ASCII));
     ObservedPayload observed = PayloadParityProbe.launchReportingTheEnvironment(root, InheritanceDecoys.callers());
@@ -139,7 +138,8 @@ final class PayloadInheritanceProbe {
     Set<String> expected = new TreeSet<>(InheritanceDecoys.LISTED);
     expected.addAll(InheritanceDecoys.callers()
         .keySet());
-    expected.addAll(Set.of("HTTP_PROXY", "HTTPS_PROXY"));
+    expected.addAll(InheritanceDecoys.linuxProxySet(PayloadParityProbe.PROXY)
+        .keySet());
     Set<String> missing = new TreeSet<>(expected);
     missing.removeAll(handed);
     handed.removeAll(expected);

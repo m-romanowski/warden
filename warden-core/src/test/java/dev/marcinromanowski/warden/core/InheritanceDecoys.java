@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -12,6 +13,7 @@ final class InheritanceDecoys {
   static final String LISTED_VALUE = "LISTED-FAKE-DECOY-NOT-REAL-aaaa";
   static final String CALLER_VALUE = "CALLER-FAKE-DECOY-NOT-REAL-aaaa";
   static final String CALLER_MARKER = "CALLER_MARKER";
+  static final List<String> PROXY_NAMES = List.of("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy");
   static final Set<String> LISTED = Set.of("PATH", "HOME", "USER", "LOGNAME", "TERM", "COLORTERM", "TZ", "LANG", "LANGUAGE", "LC_ALL",
       "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_NUMERIC", "LC_TIME", "LC_MONETARY");
 
@@ -48,7 +50,21 @@ final class InheritanceDecoys {
   }
 
   static Map<String, String> callers() {
-    return Map.of(CALLER_MARKER, CALLER_VALUE, "TERM", CALLER_VALUE, "HTTP_PROXY", "http://" + CALLER_VALUE + ".invalid:1");
+    return Map.of(CALLER_MARKER, CALLER_VALUE, "TERM", CALLER_VALUE);
+  }
+
+  static Map<String, String> macOsProxySet(String proxy) {
+    Map<String, String> set = new LinkedHashMap<>();
+    PROXY_NAMES.forEach(name -> set.put(name, proxy));
+    set.put("NODE_USE_ENV_PROXY", "1");
+    return set;
+  }
+
+  static Map<String, String> linuxProxySet(String proxy) {
+    Map<String, String> set = macOsProxySet(proxy);
+    set.put("NO_PROXY", "localhost,127.0.0.1,::1");
+    set.put("no_proxy", "localhost,127.0.0.1,::1");
+    return set;
   }
 
   static Set<String> unlistedMissingFrom(Set<String> held) {

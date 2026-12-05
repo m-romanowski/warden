@@ -37,7 +37,7 @@ final class HoldingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     profile.set(Path.of(wrappedCommand.get(2)));
     held.countDown();
     try {
@@ -46,7 +46,7 @@ final class HoldingSeatbeltHost implements SeatbeltLaunchHost {
     } catch (InterruptedException | IOException stopped) {
       throw new IllegalStateException(stopped);
     }
-    return kernel.start(request, wrappedCommand, proxyPort);
+    return kernel.start(request, wrappedCommand, proxyUrl);
   }
 
   @Override

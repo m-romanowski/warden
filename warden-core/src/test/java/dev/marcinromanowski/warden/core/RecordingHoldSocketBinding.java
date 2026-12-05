@@ -1,0 +1,64 @@
+package dev.marcinromanowski.warden.core;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+final class RecordingHoldSocketBinding implements HoldSocketBinding {
+
+  private final List<String> calls = new ArrayList<>();
+  private final Map<HoldSocketOption, Integer> readBack;
+  private final int bindResult;
+  private final int openResult;
+  private final AtomicInteger binds = new AtomicInteger();
+  private final int failedBinds;
+  private final Map<HoldSocketOption, Boolean> lastSet = new EnumMap<>(HoldSocketOption.class);
+
+  RecordingHoldSocketBinding(Map<HoldSocketOption, Integer> readBack, int openResult, int bindResult, int failedBinds) {
+    this.readBack = Map.copyOf(readBack);
+    this.openResult = openResult;
+    this.bindResult = bindResult;
+    this.failedBinds = failedBinds;
+  }
+
+  static RecordingHoldSocketBinding asSet() {
+    return new RecordingHoldSocketBinding(Map.of(), 7, 0, 0);
+  }
+
+  synchronized List<String> calls() {
+    return List.copyOf(calls);
+  }
+
+  @Override
+  public synchronized int open(boolean ipv6) {
+    calls.add("open " + (ipv6 ? "inet6" : "inet"));
+    return openResult;
+  }
+
+  @Override
+  public synchronized int set(int descriptor, HoldSocketOption option, boolean on) {
+    calls.add("set " + descriptor + " " + option + " " + (on ? "on" : "off"));
+    lastSet.put(option, on);
+    return 0;
+  }
+
+  @Override
+  public synchronized int read(int descriptor, HoldSocketOption option) {
+    calls.add("read " + descriptor + " " + option);
+    return readBack.getOrDefault(option, Boolean.TRUE.equals(lastSet.get(option)) ? 1 : 0);
+  }
+
+  @Override
+  public synchronized int bindWildcard(int descriptor, boolean ipv6, int port) {
+    calls.add("bind " + descriptor + " " + (ipv6 ? "inet6" : "inet") + " " + port);
+    return binds.getAndIncrement() < failedBinds ? -48 : bindResult;
+  }
+
+  @Override
+  public synchronized int close(int descriptor) {
+    calls.add("close " + descriptor);
+    return 0;
+  }
+}

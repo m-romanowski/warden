@@ -27,7 +27,7 @@ final class StubSeatbeltLaunchHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     return process.get();
   }
 

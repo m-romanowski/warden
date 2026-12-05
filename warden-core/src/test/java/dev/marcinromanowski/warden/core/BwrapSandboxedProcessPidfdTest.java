@@ -7,6 +7,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.Cleaner;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -32,7 +33,7 @@ class BwrapSandboxedProcessPidfdTest {
 
   @BeforeEach
   void startTheProxy() {
-    proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {});
+    proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test", message -> {});
   }
 
   @AfterEach
@@ -120,7 +121,8 @@ class BwrapSandboxedProcessPidfdTest {
     SignalOrder order = new SignalOrder();
     OrderedProcess direct = order.direct(() -> true, walk -> Stream.of());
     BwrapSandboxedProcess process = new BwrapSandboxedProcess(direct, NoNamespace.endOf(new FakeInitPidfd(order.events,
-        () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), proxy, Optional.empty(), session(), Optional.empty(), viewOf(order));
+        () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), TestReservations.unbudgeted(proxy), Optional.empty(), session(),
+            Optional.empty(), viewOf(order));
 
     process.destroyForcibly();
     process.destroy();
@@ -133,7 +135,8 @@ class BwrapSandboxedProcessPidfdTest {
 
   private BwrapSandboxedProcess process(Process outer, PidfdBinding binding, SignalOrder order) {
     InitPidfd pidfd = PidfdState.open(binding, CLEANER, INIT, LineSink.over(message -> {}));
-    return new BwrapSandboxedProcess(outer, NoNamespace.endOf(pidfd), proxy, Optional.empty(), session(), Optional.empty(), viewOf(order));
+    return new BwrapSandboxedProcess(outer, NoNamespace.endOf(pidfd), TestReservations.unbudgeted(proxy), Optional.empty(),
+        session(), Optional.empty(), viewOf(order));
   }
 
   private static Process endingAt(long endsAt) {

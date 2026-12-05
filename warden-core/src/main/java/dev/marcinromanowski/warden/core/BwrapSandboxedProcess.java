@@ -28,6 +28,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   private final BwrapSession session;
   private final Optional<URI> resolvedControlPlaneUri;
   private final ProcessView processView;
+  private final ProxyReservation reservation;
   private final GracefulRequestThread gracefulRequest;
   private final AtomicReference<BeyondTheInit> termRound = new AtomicReference<>();
   private final AtomicBoolean roundErrorTaken = new AtomicBoolean();
@@ -45,15 +46,16 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   BwrapSandboxedProcess(
       Process process,
       SessionEnd end,
-      SandboxProxyServer proxy,
+      ReservedProxy proxy,
       Optional<ControlPlaneRelay> controlPlaneRelay,
       BwrapSession session,
       Optional<URI> resolvedControlPlaneUri,
       ProcessView processView
   ) {
+    this.reservation = proxy.reservation();
     this.process = process;
     this.end = end;
-    this.proxy = proxy;
+    this.proxy = proxy.server();
     this.controlPlaneRelay = controlPlaneRelay;
     this.session = session;
     this.resolvedControlPlaneUri = resolvedControlPlaneUri;
@@ -180,7 +182,8 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
       release.run(() -> LaunchCleanup.runEach(
           () -> controlPlaneRelay.ifPresent(ControlPlaneRelay::close),
           proxy::close,
-          () -> session.close(outcome -> record(outcome, confirmedBefore, scannedAfterTheConfirmation))
+          () -> session.close(outcome -> record(outcome, confirmedBefore, scannedAfterTheConfirmation)),
+          reservation::close
       ));
     } catch (RuntimeException | Error failure) {
       releaseFailure = failure;

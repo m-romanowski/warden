@@ -1,71 +1,112 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.CanonicalHost;
 import dev.marcinromanowski.warden.api.Decision;
-import dev.marcinromanowski.warden.api.NetworkAskHandler;
-import dev.marcinromanowski.warden.api.NetworkRule;
-import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.function.Consumer;
 import org.eclipse.jetty.client.HttpClient;
+import org.eclipse.jetty.client.Result;
+import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.HttpURI;
+import org.eclipse.jetty.io.EndPoint;
 import org.eclipse.jetty.proxy.ProxyHandler;
 import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.util.Callback;
+import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
 
-  private static final String HTTPS_SCHEME = "https";
-  private static final int HTTPS_DEFAULT_PORT = 443;
-  private static final int HTTP_DEFAULT_PORT = 80;
+  private static final Map<String, Integer> DEFAULT_PORTS = Map.of("http", 80);
+  private static final long DESTINATION_IDLE_MILLIS = 60_000;
+  private static final String UPSTREAM_TARGET = SandboxForwardProxyHandler.class.getName() + ".upstreamTarget";
+  private static final String UNSENT_VIA_HOST = "unsent";
+  private static final String UPLOAD_FAILED = SandboxForwardProxyHandler.class.getName() + ".uploadFailed";
+  private static final String ANSWER_HEAD = SandboxForwardProxyHandler.class.getName() + ".answerHead";
 
-  private final List<NetworkRule> networkRules;
-  private final Optional<NetworkAskHandler> askHandler;
-  private final String attributionHint;
+  private final NetworkDecisions decisions;
   private final Executor executor;
-  private final Consumer<String> diagnostics;
+  private final ExchangeLines lines;
+  private final SocketAddressResolver upstreamResolver;
+  private final ProxyOwnAddress ownAddress;
 
   SandboxForwardProxyHandler(
-      List<NetworkRule> networkRules,
-      Optional<NetworkAskHandler> askHandler,
-      String attributionHint,
+      NetworkDecisions decisions,
       Executor executor,
-      Consumer<String> diagnostics
+      ExchangeLines lines,
+      SocketAddressResolver upstreamResolver,
+      ProxyOwnAddress ownAddress
   ) {
-    this.networkRules = List.copyOf(Preconditions.nonNull(networkRules, "networkRules"));
-    this.askHandler = Preconditions.nonNull(askHandler, "askHandler");
-    this.attributionHint = Preconditions.nonNull(attributionHint, "attributionHint");
+    this.decisions = Preconditions.nonNull(decisions, "decisions");
     this.executor = Preconditions.nonNull(executor, "executor");
-    this.diagnostics = Preconditions.nonNull(diagnostics, "diagnostics");
+    this.lines = Preconditions.nonNull(lines, "lines");
+    this.upstreamResolver = Preconditions.nonNull(upstreamResolver, "upstreamResolver");
+    this.ownAddress = Preconditions.nonNull(ownAddress, "ownAddress");
+    setViaHost(UNSENT_VIA_HOST);
   }
 
   @Override
   protected void configureHttpClient(HttpClient httpClient) {
     super.configureHttpClient(httpClient);
-    httpClient.setSocketAddressResolver(new SandboxSocketAddressResolver());
+    httpClient.setSocketAddressResolver(upstreamResolver);
+    httpClient.setUserAgentField(null);
+    httpClient.setDefaultRequestContentType(null);
+    httpClient.setDestinationIdleTimeout(DESTINATION_IDLE_MILLIS);
+    httpClient.getClientConnector()
+        .setSelectors(SandboxProxyServer.CLIENT_SELECTORS);
+    httpClient.getTransport()
+        .setConnectionPoolFactory(destination -> new OneExchangeConnectionPool(destination, httpClient.getMaxConnectionsPerDestination()));
+  }
+
+  @Override
+  protected void addProxyHeaders(Request clientToProxyRequest, org.eclipse.jetty.client.Request proxyToServerRequest) {
   }
 
   @Override
   public boolean handle(Request request, Response response, Callback callback) {
     HttpURI httpUri = request.getHttpURI();
-    String host = httpUri.getHost();
-    if (host == null) {
-      diagnostics.accept("HTTP " + request.getMethod() + " " + requestTarget(httpUri) + " decision=DENY");
-      Response.writeError(
-          request, response, callback, HttpStatus.FORBIDDEN_403,
-          "host not allowed by sandbox network policy"
-      );
+    if (!portsReadable(request)) {
+      ClientExchange exchange = lines.of(request);
+      String subject = exchange.refusedHead()
+          .filter(RawRequestHead::namesaTarget)
+          .map(RawRequestHead::subject)
+          .or(() -> ExchangeSubject.written(exchange.sentTarget()))
+          .orElseGet(exchange::subject);
+      exchange.refused(subject, HttpStatus.BAD_REQUEST_400 + " " + RefusalReason.BAD_PORT);
+      Response.writeError(request, response, callback, HttpStatus.BAD_REQUEST_400);
       return true;
     }
-    CompletableFuture<Decision> pendingDecision =
-        NetworkDecisions.resolve(networkRules, askHandler, attributionHint, host, resolvedPort(httpUri), executor);
+    Optional<CanonicalHost> readHost = readHost(httpUri);
+    if (readHost.isEmpty()) {
+      return refuseUnforwardable(request, response, callback);
+    }
+    CanonicalHost host = readHost.get();
+    Integer defaultPort = DEFAULT_PORTS.get(httpUri.getScheme()
+        .toLowerCase(Locale.ROOT));
+    if (defaultPort == null) {
+      ClientExchange exchange = lines.of(request);
+      exchange.refused(exchange.subject(), HttpStatus.FORBIDDEN_403 + " the forward path carries http alone");
+      SandboxRefusal.write(request, response, callback);
+      return true;
+    }
+    int port = httpUri.getPort() > 0 ? httpUri.getPort() : defaultPort;
+    if (ownAddress.refusedAsTarget(request, response, callback, host, port)) {
+      return true;
+    }
+    Optional<HttpURI> upstreamTarget = carriedTarget(httpUri, host);
+    if (upstreamTarget.isEmpty()) {
+      return refuseUnforwardable(request, response, callback);
+    }
+    request.setAttribute(UPSTREAM_TARGET, upstreamTarget.get());
+    CompletableFuture<Decision> pendingDecision = decisions.decide(host, port);
     pendingDecision.whenCompleteAsync(
         (decision, throwable) ->
         completeForward(
-            request, response, callback, httpUri,
+            request, response, callback,
             throwable != null ? Decision.DENY : decision
         ),
         executor
@@ -73,26 +114,218 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
     return true;
   }
 
-  private void completeForward(Request request, Response response, Callback callback, HttpURI httpUri, Decision decision) {
-    diagnostics.accept("HTTP " + request.getMethod() + " " + requestTarget(httpUri) + " decision=" + decision);
-    if (decision != Decision.ALLOW) {
-      Response.writeError(
-          request, response, callback, HttpStatus.FORBIDDEN_403,
-          "host not allowed by sandbox network policy"
+  private void completeForward(Request request, Response response, Callback callback, Decision decision) {
+    if (decisions.closed()) {
+      endUnanswered(request, callback);
+      return;
+    }
+    try {
+      ClientExchange exchange = lines.of(request);
+      if (decision != Decision.ALLOW) {
+        exchange.denied(exchange.subject());
+        SandboxRefusal.write(request, response, callback);
+        return;
+      }
+      lines.decided(exchange.subject() + " decision=" + decision);
+      super.handle(request, response, callback);
+    } catch (RuntimeException | Error failure) {
+      Response.writeError(request, response, callback, HttpStatus.BAD_GATEWAY_502, null, failure);
+    }
+  }
+
+  private boolean refuseUnforwardable(Request request, Response response, Callback callback) {
+    ClientExchange exchange = lines.of(request);
+    exchange.refused(exchange.subject(), "unforwardable");
+    Response.writeError(request, response, callback, HttpStatus.BAD_REQUEST_400);
+    return true;
+  }
+
+  private boolean portsReadable(Request request) {
+    boolean target = lines.of(request)
+        .sentTarget()
+        .flatMap(SentTarget::authority)
+        .map(SentPort::readable)
+        .orElse(true);
+    String host = request.getHeaders()
+        .get(HttpHeader.HOST);
+    return target && (host == null || SentPort.readable(host));
+  }
+
+  private static Optional<CanonicalHost> readHost(HttpURI httpUri) {
+    try {
+      return Optional.of(CanonicalHost.of(httpUri.getHost()));
+    } catch (IllegalArgumentException unreadable) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<HttpURI> carriedTarget(HttpURI httpUri, CanonicalHost host) {
+    try {
+      HttpURI target = HttpURI.build(httpUri)
+          .host(host.uriHost())
+          .asImmutable();
+      return target.toURI()
+          .getHost() != null ? Optional.of(target) : Optional.empty();
+    } catch (IllegalArgumentException unparseable) {
+      return Optional.empty();
+    }
+  }
+
+  @Override
+  protected void sendProxyToServerRequest(
+      Request clientToProxyRequest,
+      org.eclipse.jetty.client.Request proxyToServerRequest,
+      Response proxyToClientResponse,
+      Callback proxyToClientCallback
+  ) {
+    UntypedRequestContent.forward(proxyToServerRequest, lines.of(clientToProxyRequest));
+    super.sendProxyToServerRequest(clientToProxyRequest, proxyToServerRequest, proxyToClientResponse, proxyToClientCallback);
+  }
+
+  @Override
+  protected void onServerToProxyResponseFailure(
+      Request clientToProxyRequest,
+      org.eclipse.jetty.client.Request proxyToServerRequest,
+      org.eclipse.jetty.client.Response serverToProxyResponse,
+      Response proxyToClientResponse,
+      Callback proxyToClientCallback,
+      Throwable failure
+  ) {
+    ClientExchange exchange = lines.of(clientToProxyRequest);
+    String subject = exchange.subject();
+    if (!proxyToClientResponse.isCommitted()) {
+      proxyToClientResponse.reset();
+    }
+    if (decisions.closed() && !proxyToClientResponse.isCommitted()) {
+      endUnanswered(clientToProxyRequest, proxyToClientCallback);
+      return;
+    }
+    Optional<AddressRuleRefusal> refusal = AddressRuleRefusal.in(failure);
+    if (refusal.isPresent()) {
+      exchange.refused(subject, "address-rule " + refusal.get()
+          .addressText());
+      SandboxRefusal.write(clientToProxyRequest, proxyToClientResponse, proxyToClientCallback);
+      return;
+    }
+    Optional<Throwable> clientFailure = exchange.upload()
+        .flatMap(UntypedRequestContent::readFailure);
+    if (clientFailure.isPresent() && !proxyToClientResponse.isCommitted()) {
+      refuseForTheClientsRequest(
+          clientToProxyRequest, proxyToServerRequest, serverToProxyResponse, proxyToClientResponse, proxyToClientCallback,
+          clientFailure.get()
       );
       return;
     }
-    super.handle(request, response, callback);
-  }
-
-  private static int resolvedPort(HttpURI httpUri) {
-    if (httpUri.getPort() > 0) {
-      return httpUri.getPort();
+    Throwable reason = decisions.closed() ? new SandboxProxyClosedException() : failure;
+    if (proxyToClientResponse.isCommitted()) {
+      exchange.failedAfterHead(subject, RefusalReason.afterHead(reason));
+      super.onServerToProxyResponseFailure(
+          clientToProxyRequest, proxyToServerRequest, serverToProxyResponse, proxyToClientResponse,
+          proxyToClientCallback, failure
+      );
+      return;
     }
-    return HTTPS_SCHEME.equalsIgnoreCase(httpUri.getScheme()) ? HTTPS_DEFAULT_PORT : HTTP_DEFAULT_PORT;
+    int status = RefusalReason.status(failure);
+    exchange.refused(subject, answeredBeforeTheUploadFailed(clientToProxyRequest)
+        .map(answered -> status + " " + RefusalReason.answeredBeforeTheUploadFailed(answered))
+        .orElseGet(() -> RefusalReason.upstream(reason, status)));
+    Response.writeError(
+        clientToProxyRequest, proxyToClientResponse, answered(
+            clientToProxyRequest, proxyToServerRequest, serverToProxyResponse, proxyToClientResponse, proxyToClientCallback
+        ), status
+    );
   }
 
-  private static String requestTarget(HttpURI httpUri) {
-    return httpUri.getScheme() + "://" + httpUri.getAuthority() + httpUri.getPath();
+  private static Optional<Integer> answeredBeforeTheUploadFailed(Request clientToProxyRequest) {
+    boolean uploadFailed = clientToProxyRequest.getAttribute(UPLOAD_FAILED) != null;
+    return clientToProxyRequest.getAttribute(ANSWER_HEAD) instanceof Integer answered && uploadFailed ? Optional.of(answered)
+        : Optional.empty();
   }
+
+  @Override
+  protected org.eclipse.jetty.client.Response.CompleteListener newServerToProxyResponseListener(
+      Request clientToProxyRequest,
+      org.eclipse.jetty.client.Request proxyToServerRequest,
+      Response proxyToClientResponse,
+      Callback proxyToClientCallback
+  ) {
+    return new ProxyResponseListener(clientToProxyRequest, proxyToServerRequest, proxyToClientResponse, proxyToClientCallback) {
+      @Override
+      public void onHeaders(org.eclipse.jetty.client.Response response) {
+        if (!HttpStatus.isInformational(response.getStatus())) {
+          clientToProxyRequest.setAttribute(ANSWER_HEAD, response.getStatus());
+        }
+        super.onHeaders(response);
+      }
+
+      @Override
+      public void onComplete(Result result) {
+        if (result.getRequestFailure() != null) {
+          clientToProxyRequest.setAttribute(UPLOAD_FAILED, result.getRequestFailure());
+        }
+        super.onComplete(result);
+      }
+    };
+  }
+
+  private void endUnanswered(Request request, Callback callback) {
+    SandboxProxyClosedException closing = new SandboxProxyClosedException();
+    ClientExchange exchange = lines.of(request);
+    exchange.unanswered(exchange.subject(), RefusalReason.of(closing));
+    callback.failed(closing);
+  }
+
+  private void refuseForTheClientsRequest(
+      Request clientToProxyRequest,
+      org.eclipse.jetty.client.Request proxyToServerRequest,
+      org.eclipse.jetty.client.Response serverToProxyResponse,
+      Response proxyToClientResponse,
+      Callback proxyToClientCallback,
+      Throwable clientFailure
+  ) {
+    ClientExchange exchange = lines.of(clientToProxyRequest);
+    String subject = exchange.subject();
+    if (wentAway(clientToProxyRequest)) {
+      exchange.unanswered(subject, RefusalReason.CLIENTS_REQUEST);
+      proxyToClientCallback.failed(new LineWrittenException(clientFailure));
+      return;
+    }
+    exchange.refused(subject, HttpStatus.BAD_GATEWAY_502 + " " + RefusalReason.CLIENTS_REQUEST);
+    Response.writeError(
+        clientToProxyRequest, proxyToClientResponse, answered(
+            clientToProxyRequest, proxyToServerRequest, serverToProxyResponse, proxyToClientResponse, proxyToClientCallback
+        ), HttpStatus.BAD_GATEWAY_502
+    );
+  }
+
+  private static boolean wentAway(Request clientToProxyRequest) {
+    EndPoint client = clientToProxyRequest.getConnectionMetaData()
+        .getConnection()
+        .getEndPoint();
+    return !client.isOpen() || client.isInputShutdown();
+  }
+
+  private Callback answered(
+      Request clientToProxyRequest,
+      org.eclipse.jetty.client.Request proxyToServerRequest,
+      org.eclipse.jetty.client.Response serverToProxyResponse,
+      Response proxyToClientResponse,
+      Callback proxyToClientCallback
+  ) {
+    return Callback.from(
+        () -> onProxyToClientResponseComplete(
+            clientToProxyRequest, proxyToServerRequest, serverToProxyResponse, proxyToClientResponse, proxyToClientCallback
+        ),
+        writeFailure -> onProxyToClientResponseFailure(
+            clientToProxyRequest, proxyToServerRequest, serverToProxyResponse, proxyToClientResponse, proxyToClientCallback,
+            writeFailure
+        )
+    );
+  }
+
+  @Override
+  protected HttpURI rewriteHttpURI(Request clientToProxyRequest) {
+    return (HttpURI) clientToProxyRequest.getAttribute(UPSTREAM_TARGET);
+  }
+
 }

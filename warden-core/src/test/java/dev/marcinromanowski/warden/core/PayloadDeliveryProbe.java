@@ -39,7 +39,7 @@ final class PayloadDeliveryProbe {
   private static final Duration END_LIMIT = Duration.ofSeconds(30);
   private static final long LATEST_KILL_MICROS = 3000;
   private static final long LATEST_INTERRUPT_MICROS = 6_000;
-  private static final Set<String> NOT_OF_THE_JVM = Set.of("HTTP_PROXY", "HTTPS_PROXY", "PWD");
+  private static final Set<String> NOT_OF_THE_JVM = notOfTheJvm();
   private static final String REFERENCE = "exec /bin/sh -c 'exec \"$0\" \"$@\"' /usr/bin/env -0 > \"$0\"";
   private static final String BRIDGE_SCRIPT = Path.of(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY)
       .resolve(BwrapSessionPaths.BRIDGE_SCRIPT_FILE_NAME)
@@ -294,5 +294,12 @@ final class PayloadDeliveryProbe {
       reported.put(name, payload.variable(name));
     }
     return reported;
+  }
+
+  private static Set<String> notOfTheJvm() {
+    Set<String> names = new TreeSet<>(InheritanceDecoys.linuxProxySet(PayloadParityProbe.PROXY)
+        .keySet());
+    names.add("PWD");
+    return Set.copyOf(names);
   }
 }

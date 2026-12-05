@@ -22,7 +22,7 @@ final class NotingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     command.set(List.copyOf(wrappedCommand));
     Path profile = Path.of(wrappedCommand.get(2));
     try {
@@ -30,7 +30,7 @@ final class NotingSeatbeltHost implements SeatbeltLaunchHost {
     } catch (IOException unreadable) {
       throw new UncheckedIOException(unreadable);
     }
-    return kernel.start(request, wrappedCommand, proxyPort);
+    return kernel.start(request, wrappedCommand, proxyUrl);
   }
 
   @Override

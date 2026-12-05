@@ -319,7 +319,7 @@ class LaunchHostToolsTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
         commands.add(wrappedCommand);
         return endsOnItsInput();
       }
@@ -695,8 +695,8 @@ class LaunchHostToolsTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
-        return recording.start(request, wrappedCommand, proxyPort);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+        return recording.start(request, wrappedCommand, proxyUrl);
       }
 
       @Override

@@ -1,6 +1,9 @@
 package dev.marcinromanowski.warden.core;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 
 final class BwrapNetworkBridgeScript {
@@ -10,6 +13,7 @@ final class BwrapNetworkBridgeScript {
   private static final String CONTROL_PLANE_RECONNECT_DELAY_SECONDS = "0.2";
 
   static final int EGRESS_BRIDGE_PORT = 18080;
+  static final long HALF_CLOSED_SECONDS = SandboxProxyServer.IDLE_TIMEOUT_MILLIS / 1000;
 
   static final String BIT_BUCKET = "/dev/null";
 
@@ -19,6 +23,10 @@ final class BwrapNetworkBridgeScript {
   private static final double READINESS_POLL_INTERVAL_SECONDS = 0.25;
 
   private BwrapNetworkBridgeScript() {
+  }
+
+  static InetSocketAddress egressAddress() {
+    return new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), EGRESS_BRIDGE_PORT);
   }
 
   static String generate(BwrapSessionPaths sessionPaths, Path socatExecutable, Path sleepExecutable, Optional<Integer> controlPlanePort) {
@@ -37,11 +45,7 @@ final class BwrapNetworkBridgeScript {
     StringBuilder script = new StringBuilder();
     script.append("#!/bin/sh\n")
         .append("set -e\n\n")
-        .append(socat)
-        .append(" TCP-LISTEN:")
-        .append(EGRESS_BRIDGE_PORT)
-        .append(",bind=127.0.0.1,fork UNIX-CONNECT:")
-        .append(proxySocketPath)
+        .append(String.join(" ", egressBridge(socat, EGRESS_BRIDGE_PORT, proxySocketPath)))
         .append(WITHOUT_THE_ENVIRONMENT)
         .append(" &\n");
     controlPlanePort.ifPresent(
@@ -109,6 +113,11 @@ final class BwrapNetworkBridgeScript {
         .append(shellQuoted(sessionPaths.targetBinary()))
         .append(" -c 'exec \"$0\" \"$@\"' \"$@\"\n");
     return script.toString();
+  }
+
+  static List<String> egressBridge(String socat, int port, String proxySocket) {
+    return List.of(socat, "-t", String.valueOf(HALF_CLOSED_SECONDS), "TCP-LISTEN:" + port + ",bind=127.0.0.1,fork",
+        "UNIX-CONNECT:" + proxySocket);
   }
 
   private static String shellQuoted(Path path) {

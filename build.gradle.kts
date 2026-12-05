@@ -5,6 +5,8 @@ import org.gradle.api.plugins.quality.Checkstyle
 import org.gradle.api.plugins.quality.CheckstyleExtension
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.javadoc.Javadoc
 import org.gradle.api.tasks.testing.Test
@@ -88,10 +90,38 @@ subprojects {
         }
       }
     }
+
+    val main = the<SourceSetContainer>()["main"]
+    val classIndexDirectory = layout.buildDirectory.dir("generated/class-index")
+    val classIndexName = "META-INF/warden/class-index/${project.name}.txt"
+    val compiledClasses = main.output.classesDirs
+    val classIndex = tasks.register("classIndex") {
+      description = "Lists every compiled class of this module for the proxy to load when it starts"
+      inputs.files(compiledClasses).withPathSensitivity(PathSensitivity.RELATIVE)
+      outputs.dir(classIndexDirectory)
+      doLast {
+        val names = sortedSetOf<String>()
+        compiledClasses.asFileTree
+            .matching {
+              include("**/*.class")
+              exclude("module-info.class", "**/package-info.class")
+            }
+            .visit {
+              if (!isDirectory) {
+                names.add(relativePath.pathString.removeSuffix(".class").replace('/', '.'))
+              }
+            }
+        val index = classIndexDirectory.get().file(classIndexName).asFile
+        index.parentFile.mkdirs()
+        index.writeText(names.joinToString(separator = "\n", postfix = "\n"))
+      }
+    }
+    main.output.dir(mapOf("builtBy" to classIndex), classIndexDirectory)
   }
 
   tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    jvmArgs("-da:org.eclipse.jetty...")
     jvmArgs("--enable-native-access=ALL-UNNAMED")
   }
 

@@ -437,7 +437,7 @@ final class SeatbeltProfileGenerator {
 
   private static String requireSingleLineReason(String reason) {
     if (reason.indexOf('\n') >= 0 || reason.indexOf('\r') >= 0) {
-      throw new IllegalArgumentException("Sandbox rule reason must not contain a line break: " + reason);
+      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason);
     }
     return reason;
   }

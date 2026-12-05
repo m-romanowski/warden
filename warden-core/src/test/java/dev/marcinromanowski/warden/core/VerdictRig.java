@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -110,13 +111,15 @@ final class VerdictRig {
     }, seams);
     buffer.set(diagnostics);
     BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, unload, scan, diagnostics));
-    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", diagnostics);
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "test", diagnostics);
     Optional<ControlPlaneRelay> relayed = relay ? Optional.of(ControlPlaneRelay.start(sessions.resolve(root.getFileName()
         .toString()
         .substring(0, 8) + ".sock"), diagnostics, Duration.ofMillis(100))) : Optional.empty();
     Process direct = outer;
     afterTheRow.add(direct::destroyForcibly);
-    return new BwrapSandboxedProcess(direct, new SessionEnd(pidfd.apply(diagnostics)), proxy, relayed, session, Optional.empty(),
+    return new BwrapSandboxedProcess(direct, new SessionEnd(pidfd.apply(diagnostics)), TestReservations.unbudgeted(proxy), relayed,
+        session, Optional.empty(),
         new ProcessView() {
           @Override
           public long now() {

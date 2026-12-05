@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.AccessKind;
@@ -16,6 +17,13 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -46,6 +55,8 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
   private static final Duration SLOW_LOAD_AT_LEAST = Duration.ofSeconds(3);
   private static final Duration POLL_INTERVAL = Duration.ofMillis(200);
   private static final String SECTION_SEPARATOR = "---SEP---";
+  private static final int LISTEN_BACKLOG = 4;
+  private static final int NOTHING_ACCEPTED_MILLIS = 500;
 
   @Test
   void deniesCredentialPatternWhilePermittingOtherWorkspaceReadsThroughTheFullBwrapAppArmorChain(
@@ -253,19 +264,29 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
   void isolatesNetworkEgressThroughTheFullBwrapAppArmorChain(@TempDir Path tempDirParameter) throws IOException {
     Path workspaceRoot = tempDirParameter.toRealPath();
     Path logFile = Files.createTempFile(logs, "warden-linux-enforcement-network-", ".log");
+    List<String> diagnostics = new CopyOnWriteArrayList<>();
+    InetAddress outside = nonLoopbackAddressOfThisMachine();
 
-    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
-      SandboxExecResult outside = TestProcesses.run(List.of("/usr/bin/curl", "-sS", "-m", "5", listener.url("egress-outside")));
+    try (ServerSocket listener = new ServerSocket(0, LISTEN_BACKLOG, outside)) {
+      try (
+          Socket control = new Socket(outside, listener.getLocalPort());
+          Socket accepted = listener.accept()
+      ) {
+        assertThat(accepted.getPort())
+            .isEqualTo(control.getLocalPort());
+      }
       SandboxLaunchRequest request = SandboxLaunchRequest.command(
-              "/bin/sh", "-c",
-              "curl -s -m 3 -o /dev/null " + listener.url("egress-inside") + "; echo CURL_EXIT:$?"
-          )
+          "/bin/sh", "-c",
+          "curl -s -o /dev/null -m 3 -w 'PROXIED:%{http_code}\\n' http://example.com/ 2>&1;"
+              + " curl -s -o /dev/null -m 3 --noproxy '*' http://" + outside.getHostAddress() + ":"
+              + listener.getLocalPort() + "/ 2>&1; echo DIRECT_EXIT:$?"
+      )
           .sandboxRoot(workspaceRoot)
           .logFile(logFile.toFile())
           .build();
 
       try (
-          SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
+          SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), diagnostics::add)
               .launch(request)
       ) {
         boolean finished = process.waitFor(LAUNCH_TIMEOUT);
@@ -273,14 +294,14 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
         assertThat(new LaunchCompletion(finished, output))
             .hasFieldOrPropertyWithValue("finished", true);
         assertThat(output)
-            .contains("CURL_EXIT:")
-            .doesNotContain("CURL_EXIT:0");
+            .contains("PROXIED:403")
+            .contains("DIRECT_EXIT:7");
+        assertThat(diagnostics)
+            .contains("HTTP GET http://example.com/ decision=DENY");
       }
-      assertThat(outside.output())
-          .isEqualTo("ok");
-      assertThat(listener.receivedAfterLateArrivals())
-          .anyMatch(received -> received.contains("egress-outside"))
-          .noneMatch(received -> received.contains("egress-inside"));
+      listener.setSoTimeout(NOTHING_ACCEPTED_MILLIS);
+      assertThatThrownBy(listener::accept)
+          .isInstanceOf(SocketTimeoutException.class);
     }
   }
 
@@ -688,6 +709,15 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
         .isDirectory();
     assertThat(deniedFileName)
         .doesNotExist();
+  }
+
+  private static InetAddress nonLoopbackAddressOfThisMachine() throws SocketException {
+    return NetworkInterface.networkInterfaces()
+        .flatMap(NetworkInterface::inetAddresses)
+        .filter(Inet4Address.class::isInstance)
+        .filter(address -> !address.isLoopbackAddress() && !address.isLinkLocalAddress())
+        .findFirst()
+        .orElseThrow();
   }
 
   private static String runSessionScopedTo(Path own, Path other, String name) throws IOException {

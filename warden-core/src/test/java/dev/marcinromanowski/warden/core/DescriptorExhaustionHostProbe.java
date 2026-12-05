@@ -2,12 +2,14 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -58,7 +60,8 @@ final class DescriptorExhaustionHostProbe {
     CloseDiagnostics quiet = CloseDiagnostics.over(message -> {});
     BwrapSession absent = new BwrapSession(scratch.resolve("absent"), null, SandboxTimeouts.defaults(), () -> {},
         sessionId -> SandboxEndScanOutcome.empty(), quiet);
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, end, null, Optional.empty(), absent, Optional.empty(),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, end, TestReservations.unbudgeted(null), Optional.empty(),
+        absent, Optional.empty(),
         ProcFsView.onThisHost());
     Object[] results = new Object[4];
     List<FileInputStream> descriptors = new ArrayList<>();
@@ -86,11 +89,13 @@ final class DescriptorExhaustionHostProbe {
     CloseDiagnostics quiet = CloseDiagnostics.over(message -> {});
     BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, () -> {},
         sessionId -> SandboxEndScanOutcome.empty(), quiet));
-    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "probe", message -> {});
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "probe", message -> {});
     Process exited = TestProcesses.start(List.of("/bin/sh", "-c", "exit 0"));
     exited.waitFor();
     BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, NoNamespace.endOf(new FakeInitPidfd(new ArrayList<>(),
-        () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), proxy, Optional.empty(), session, Optional.empty(), ProcFsView.onThisHost());
+        () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), TestReservations.unbudgeted(proxy), Optional.empty(), session,
+            Optional.empty(), ProcFsView.onThisHost());
     List<FileInputStream> descriptors = new ArrayList<>();
     AtomicReference<Throwable> closeFailure = new AtomicReference<>();
     boolean exhausted;
@@ -123,6 +128,7 @@ final class DescriptorExhaustionHostProbe {
         .sandboxRoot(Files.createDirectories(scratch.resolve("root")))
         .logFile(scratch.resolve("launch.log")
             .toFile())
+        .limits(new SandboxLimits(1))
         .build();
     SandboxedProcess process = TestHostTools.trustedLauncher(message -> {},
         StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, started, DescriptorExhaustionHostProbe::endThroughThePidfdOf))

@@ -17,8 +17,6 @@ import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Method;
-import java.net.InetAddress;
-import java.net.Socket;
 import java.net.StandardProtocolFamily;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -603,28 +601,24 @@ class BwrapSessionReleaseEnforcementTest {
   }
 
   @Test
-  void closeLeavesNeitherTheProxyPortNorItsUnixSocketAccepting() throws IOException {
+  void closeLeavesTheProxysUnixSocketNotAccepting() throws IOException {
     List<String> started = new ArrayList<>();
     CapturingLaunchHost host = new CapturingLaunchHost();
     SandboxedProcess process = launcher(host, message -> {
-      if (message.startsWith("proxy started port=")) {
+      if (message.startsWith("proxy started unixDomainSocket=")) {
         started.add(message);
       }
     })
         .launch(request("listeners"));
-    String report = started.getFirst();
-    int port = Integer.parseInt(report.substring("proxy started port=".length())
-        .split(" ")[0]);
-    Path socket = Path.of(report.substring(report.indexOf("unixDomainSocket=") + "unixDomainSocket=".length())
+    Path socket = Path.of(started.getFirst()
+        .substring("proxy started unixDomainSocket=".length())
         .strip());
-    boolean acceptedBefore = acceptsOn(port) && acceptsOn(socket);
+    boolean acceptedBefore = acceptsOn(socket);
 
     process.close();
 
     assertThat(acceptedBefore)
         .isTrue();
-    assertThat(acceptsOn(port))
-        .isFalse();
     assertThat(acceptsOn(socket))
         .isFalse();
   }
@@ -1369,14 +1363,6 @@ class BwrapSessionReleaseEnforcementTest {
 
   private static BwrapSandboxedProcessLauncher launcher(BwrapLaunchHost host, Consumer<String> diagnostics) {
     return new BwrapSandboxedProcessLauncher(TestHostTools.linux(), diagnostics, host);
-  }
-
-  private static boolean acceptsOn(int port) {
-    try (Socket probe = new Socket(InetAddress.getLoopbackAddress(), port)) {
-      return probe.isConnected();
-    } catch (IOException refused) {
-      return false;
-    }
   }
 
   private static boolean acceptsOn(Path socket) {

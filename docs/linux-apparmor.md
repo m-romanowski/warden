@@ -421,11 +421,9 @@ Neither a mount nor the root may shadow a path warden itself binds or its sessio
 every session's own binaries, bridge script and sockets. Both sides are compared in both spellings,
 since the store itself can sit behind a link.
 
-The refusals in this section come as two exception types, and a caller catching only one misses the
-other. A mount spelled through a link, a mount or root that resolves to nothing, and a bind sharing a
-name with a bootstrap tree raise `SandboxRuleRejectedException`. A root that moved since it was
-resolved and a mount or root shadowing warden's own setup or its session store raise
-`IllegalArgumentException`.
+Every refusal in this section raises `SandboxRuleRejectedException`, the subclass of the
+`SandboxEstablishmentException` that `launch` declares, so a caller catching the declared type misses
+none of them.
 
 > `refusesTheDeclaredMountSpelledThroughLink`, `refusesThePairThisMachineDisagreesWith`,
 > `refusesTheSandboxRootSpelledThroughLinkOntoTheSessionStore`,

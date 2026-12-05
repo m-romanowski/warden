@@ -1,8 +1,12 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.CanonicalHost;
 import java.io.UncheckedIOException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.List;
 
 final class SandboxDnsResolution {
 
@@ -16,26 +20,32 @@ final class SandboxDnsResolution {
   private static final int ULA_PREFIX_MASK = 0xFE;
   private static final int IPV4_ADDRESS_LENGTH = 4;
   private static final int IPV6_ADDRESS_LENGTH = 16;
+  private static final int EMBEDDING_PREFIX_LENGTH = 12;
+  private static final byte[] IPV4_COMPATIBLE_PREFIX = new byte[EMBEDDING_PREFIX_LENGTH];
+  private static final byte[] IPV4_MAPPED_PREFIX = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xff, (byte) 0xff};
+  private static final byte[] NAT64_WELL_KNOWN_PREFIX = {0, 0x64, (byte) 0xff, (byte) 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
+  private static final byte[] NAT64_LOCAL_USE_PREFIX = {0, 0x64, (byte) 0xff, (byte) 0x9b, 0, 1};
+  private static final byte[] SIX_TO_FOUR_PREFIX = {0x20, 0x02};
+  private static final byte[] TEREDO_PREFIX = {0x20, 0x01, 0, 0};
 
   private SandboxDnsResolution() {
   }
 
-  static InetAddress resolveAndValidate(String host) {
-    String requiredHost = Preconditions.nonBlank(host, "host");
+  static List<InetAddress> resolveAndValidate(CanonicalHost host, HostLookup lookup) {
+    String requiredHost = Preconditions.nonNull(host, "host")
+        .text();
     InetAddress[] resolved;
     try {
-      resolved = InetAddress.getAllByName(requiredHost);
+      resolved = lookup.lookUp(requiredHost);
     } catch (UnknownHostException e) {
       throw new UncheckedIOException("Cannot resolve sandbox proxy target host: " + host, e);
     }
     for (InetAddress candidate : resolved) {
       if (isPrivateOrLocal(candidate)) {
-        String message = "Sandbox proxy target " + host + " resolved to a private/loopback/link-local"
-            + " address (" + candidate.getHostAddress() + "), refusing to connect";
-        throw new SecurityException(message);
+        throw new PrivateAddressRefusal(requiredHost, candidate);
       }
     }
-    return resolved[0];
+    return List.of(resolved);
   }
 
   static boolean isPrivateOrLocal(InetAddress address) {
@@ -51,9 +61,20 @@ final class SandboxDnsResolution {
       return isCgnatOrBenchmark(bytes);
     }
     if (bytes.length == IPV6_ADDRESS_LENGTH) {
-      return isIpv6UniqueLocal(bytes);
+      return isIpv6UniqueLocal(bytes) || startsWith(bytes, NAT64_LOCAL_USE_PREFIX) || embeddedIpv4(bytes)
+          .stream()
+          .anyMatch(SandboxDnsResolution::isPrivateOrLocal);
     }
     return false;
+  }
+
+  static boolean sameIpv4Address(InetAddress first, InetAddress second) {
+    return embeds(first, second) || embeds(second, first);
+  }
+
+  private static boolean embeds(InetAddress ipv6, InetAddress ipv4) {
+    return ipv6 instanceof Inet6Address && embeddedIpv4(ipv6.getAddress())
+        .contains(ipv4);
   }
 
   private static boolean isCgnatOrBenchmark(byte[] ipv4) {
@@ -64,6 +85,37 @@ final class SandboxDnsResolution {
     boolean isBenchmark = firstOctet == BENCHMARK_FIRST_OCTET
         && (secondOctet & BENCHMARK_SECOND_OCTET_MASK) == BENCHMARK_SECOND_OCTET_BASE;
     return isCgnat || isBenchmark;
+  }
+
+  private static List<InetAddress> embeddedIpv4(byte[] ipv6) {
+    if (startsWith(ipv6, IPV4_COMPATIBLE_PREFIX) || startsWith(ipv6, IPV4_MAPPED_PREFIX)
+        || startsWith(ipv6, NAT64_WELL_KNOWN_PREFIX)) {
+      return List.of(ipv4(Arrays.copyOfRange(ipv6, EMBEDDING_PREFIX_LENGTH, IPV6_ADDRESS_LENGTH)));
+    }
+    if (startsWith(ipv6, SIX_TO_FOUR_PREFIX)) {
+      return List.of(ipv4(Arrays.copyOfRange(ipv6, SIX_TO_FOUR_PREFIX.length, SIX_TO_FOUR_PREFIX.length + IPV4_ADDRESS_LENGTH)));
+    }
+    if (startsWith(ipv6, TEREDO_PREFIX)) {
+      byte[] client = Arrays.copyOfRange(ipv6, IPV6_ADDRESS_LENGTH - IPV4_ADDRESS_LENGTH, IPV6_ADDRESS_LENGTH);
+      for (int index = 0; index < client.length; index++) {
+        client[index] = (byte) ~client[index];
+      }
+      byte[] server = Arrays.copyOfRange(ipv6, TEREDO_PREFIX.length, TEREDO_PREFIX.length + IPV4_ADDRESS_LENGTH);
+      return List.of(ipv4(server), ipv4(client));
+    }
+    return List.of();
+  }
+
+  private static boolean startsWith(byte[] ipv6, byte[] prefix) {
+    return Arrays.equals(ipv6, 0, prefix.length, prefix, 0, prefix.length);
+  }
+
+  private static InetAddress ipv4(byte[] fourBytes) {
+    try {
+      return InetAddress.getByAddress(fourBytes);
+    } catch (UnknownHostException impossible) {
+      throw new IllegalStateException("four bytes always form an IPv4 address", impossible);
+    }
   }
 
   private static boolean isIpv6UniqueLocal(byte[] ipv6) {

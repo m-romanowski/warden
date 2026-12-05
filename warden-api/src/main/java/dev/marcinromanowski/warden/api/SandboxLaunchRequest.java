@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -18,7 +19,9 @@ import java.util.TreeSet;
  * @param command the argv to launch, never empty
  * @param workingDirectory the child process's own working directory, or {@code null} to inherit
  *     the launching JVM's own
- * @param environmentVariables environment variables to set on the child process
+ * @param environmentVariables environment variables to set on the child process. A name whose lower case
+ *     ends in {@code _proxy} names a proxy setting warden sets itself, {@code NO_PROXY} among them, so it is
+ *     refused, in any case
  * @param inheritedEnvironmentVariables the names of the launching JVM's environment variables the
  *     child process gets, {@link #DEFAULT_INHERITED_ENVIRONMENT_VARIABLES} always among them
  * @param logFile where the child process's stdout/stderr are redirected
@@ -35,6 +38,7 @@ import java.util.TreeSet;
  *     any - see {@link SandboxedProcess#controlPlaneUri()} for why the resolved URI can differ
  * @param networkAskHandler resolves an unmatched egress request live, if supplied
  * @param timeouts how long the sandbox waits where it could wait forever
+ * @param limits how much of the host the session's network proxy may hold
  */
 public record SandboxLaunchRequest(
     List<String> command,
@@ -48,11 +52,14 @@ public record SandboxLaunchRequest(
     List<PathMount> pathMounts,
     Optional<URI> controlPlaneHint,
     Optional<NetworkAskHandler> networkAskHandler,
-    SandboxTimeouts timeouts
+    SandboxTimeouts timeouts,
+    SandboxLimits limits
 ) {
 
   /** The names of the launching JVM's environment variables every child process gets. */
   public static final Set<String> DEFAULT_INHERITED_ENVIRONMENT_VARIABLES = InheritedEnvironment.DEFAULT;
+
+  private static final String PROXY_SETTING_SUFFIX = "_proxy";
 
   /** Validates and normalizes the components above. */
   public SandboxLaunchRequest {
@@ -72,6 +79,7 @@ public record SandboxLaunchRequest(
     controlPlaneHint = Preconditions.nonNull(controlPlaneHint, "controlPlaneHint");
     networkAskHandler = Preconditions.nonNull(networkAskHandler, "networkAskHandler");
     timeouts = Preconditions.nonNull(timeouts, "timeouts");
+    limits = Preconditions.nonNull(limits, "limits");
   }
 
   /** Returns a defensive copy of the environment variables. */
@@ -127,6 +135,7 @@ public record SandboxLaunchRequest(
     for (Map.Entry<String, String> entry : Preconditions.nonNull(environmentVariables, "environmentVariables")
         .entrySet()) {
       String name = assignableName(Preconditions.nonBlank(entry.getKey(), "environment variable name"));
+      refuseProxySetting(name);
       Optional<String> refusal = onMacOs ? InheritedEnvironment.refusalOnMacOs(name) : Optional.empty();
       if (refusal.isPresent()) {
         throw new IllegalArgumentException("cannot set " + name + ": " + refusal.get());
@@ -144,5 +153,14 @@ public record SandboxLaunchRequest(
       throw new IllegalArgumentException("environment variable name" + shown + " must not contain '='");
     }
     return name;
+  }
+
+  private static void refuseProxySetting(String name) {
+    String lowerCase = name.toLowerCase(Locale.ROOT);
+    if (lowerCase.endsWith(PROXY_SETTING_SUFFIX)) {
+      String reason = "environment variable " + name
+          + " names a proxy setting warden sets itself, so a caller cannot pass it";
+      throw new IllegalArgumentException(reason);
+    }
   }
 }

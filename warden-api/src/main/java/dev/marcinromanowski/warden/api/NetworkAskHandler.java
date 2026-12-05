@@ -10,7 +10,12 @@ import java.util.concurrent.CompletableFuture;
 @FunctionalInterface
 public interface NetworkAskHandler {
 
-  /** Asks for a decision on the given request. */
+  /**
+   * Asks for a decision on the given request. warden calls this on a thread of its own and
+   * interrupts that thread when the decision ends, by the returned answer, by the ask timeout or by
+   * the proxy's close, and cancels the returned future then, so a handler that blocks should answer
+   * an interrupt.
+   */
   CompletableFuture<Decision> ask(NetworkAskRequest request);
 
 }

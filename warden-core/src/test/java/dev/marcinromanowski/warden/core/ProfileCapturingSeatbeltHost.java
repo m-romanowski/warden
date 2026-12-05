@@ -25,7 +25,7 @@ final class ProfileCapturingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     String flag = wrappedCommand.get(1);
     String profile = wrappedCommand.get(2);
     try {
@@ -33,7 +33,7 @@ final class ProfileCapturingSeatbeltHost implements SeatbeltLaunchHost {
     } catch (IOException unreadable) {
       throw new UncheckedIOException(unreadable);
     }
-    return kernel.start(request, wrappedCommand, proxyPort);
+    return kernel.start(request, wrappedCommand, proxyUrl);
   }
 
   @Override

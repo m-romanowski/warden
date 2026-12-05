@@ -14,7 +14,7 @@ record RecordingSeatbeltHost(Consumer<List<String>> started) implements Seatbelt
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     started.accept(wrappedCommand);
     throw new IllegalStateException("started");
   }

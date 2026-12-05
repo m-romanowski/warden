@@ -7,6 +7,7 @@ description = "Platform enforcement (macOS Seatbelt, Linux AppArmor+bwrap networ
 
 dependencies {
   api(project(":warden-api"))
+  implementation(libs.icu4j)
   implementation(libs.jetty.server)
   implementation(libs.jetty.proxy)
   implementation(libs.jetty.unixdomain.server)

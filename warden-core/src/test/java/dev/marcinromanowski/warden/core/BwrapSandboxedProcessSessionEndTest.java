@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -27,7 +28,7 @@ class BwrapSandboxedProcessSessionEndTest {
 
   @BeforeEach
   void startTheProxy() {
-    proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {});
+    proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test", message -> {});
   }
 
   @AfterEach
@@ -114,7 +115,8 @@ class BwrapSandboxedProcessSessionEndTest {
 
   @Test
   void waitForWithTheLongestMillisecondTimeoutReturnsOnceTheSessionHasEnded() throws Exception {
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited(0), NoNamespace.end(), proxy, Optional.empty(), session(),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited(0), NoNamespace.end(), TestReservations.unbudgeted(proxy),
+        Optional.empty(), session(),
         Optional.empty(), ProcFsView.onThisHost());
 
     assertThat(process.waitFor(Duration.ofMillis(Long.MAX_VALUE)))
@@ -123,7 +125,8 @@ class BwrapSandboxedProcessSessionEndTest {
 
   @Test
   void waitForOfThreeHundredYearsReturnsOnceTheSessionHasEnded() throws Exception {
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited(0), NoNamespace.end(), proxy, Optional.empty(), session(),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited(0), NoNamespace.end(), TestReservations.unbudgeted(proxy),
+        Optional.empty(), session(),
         Optional.empty(), ProcFsView.onThisHost());
 
     assertThat(process.waitFor(Duration.ofDays(300L * 365)))
@@ -134,7 +137,8 @@ class BwrapSandboxedProcessSessionEndTest {
   void unboundedWaitForWhileTheOuterRunsAndTheInitIsGoneWaitsForTheOuter() throws Exception {
     Process outer = TestProcesses.start(List.of("/bin/sleep", "1"));
     started.add(outer);
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(outer, NoNamespace.end(), proxy, Optional.empty(), session(),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(outer, NoNamespace.end(), TestReservations.unbudgeted(proxy),
+        Optional.empty(), session(),
         Optional.empty(), ProcFsView.onThisHost());
 
     boolean waited = process.waitFor(Duration.ofSeconds(Long.MAX_VALUE));
@@ -197,7 +201,8 @@ class BwrapSandboxedProcessSessionEndTest {
 
   private BwrapSandboxedProcess process(Process outer, AtomicReference<PollOutcome> init, List<String> events) {
     SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(events, init::get, () -> KillAnswer.SENT));
-    return new BwrapSandboxedProcess(outer, end, proxy, Optional.empty(), session(), Optional.empty(), ProcFsView.onThisHost());
+    return new BwrapSandboxedProcess(outer, end, TestReservations.unbudgeted(proxy), Optional.empty(), session(), Optional.empty(),
+        ProcFsView.onThisHost());
   }
 
   private BwrapSession session() {

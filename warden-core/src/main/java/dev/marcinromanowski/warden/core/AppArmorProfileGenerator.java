@@ -588,15 +588,15 @@ final class AppArmorProfileGenerator {
 
   private static String requireInertReason(String reason) {
     if (reason.indexOf('\n') >= 0 || reason.indexOf('\r') >= 0) {
-      throw new IllegalArgumentException("Sandbox rule reason must not contain a line break: " + reason);
+      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason);
     }
     if (reason.indexOf('{') >= 0 || reason.indexOf('}') >= 0) {
-      throw new IllegalArgumentException("Sandbox rule reason must not contain a brace: " + reason);
+      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a brace: " + reason, reason);
     }
     if (reason.contains(INCLUDE_KEYWORD)) {
       String message = "Sandbox rule reason must not contain \"" + INCLUDE_KEYWORD + "\", which AppArmor"
           + " honours inside a comment: " + reason;
-      throw new IllegalArgumentException(message);
+      throw new SandboxRuleRejectedException(message, reason);
     }
     return reason;
   }

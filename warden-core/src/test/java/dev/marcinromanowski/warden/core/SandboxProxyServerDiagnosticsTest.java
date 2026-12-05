@@ -12,13 +12,6 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
-import org.eclipse.jetty.http.HttpURI;
-import org.eclipse.jetty.server.Handler;
-import org.eclipse.jetty.server.Request;
-import org.eclipse.jetty.server.Response;
-import org.eclipse.jetty.server.Server;
-import org.eclipse.jetty.server.ServerConnector;
-import org.eclipse.jetty.util.Callback;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,8 +38,8 @@ class SandboxProxyServerDiagnosticsTest {
 
   static Stream<Arguments> deniedRequestsAndConsumerFailures() {
     return Stream.of(
-        "GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n",
-        "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"
+        "GET http://denied.example/ HTTP/1.1\r\nHost: denied.example\r\n\r\n",
+        "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n\r\n"
     )
         .flatMap(request -> Stream.of(
         Arguments.of(request, new IllegalStateException("report refused")),
@@ -61,7 +54,8 @@ class SandboxProxyServerDiagnosticsTest {
       String request,
       Throwable reportFailure
   ) throws Exception {
-    try (SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", refusingDecisions(reportFailure))) {
+    try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(),
+        Optional.empty(), "test", refusingDecisions(reportFailure))) {
       assertThat(firstLineAnsweredTo(proxy.port(), request))
           .contains("403");
     }
@@ -75,11 +69,13 @@ class SandboxProxyServerDiagnosticsTest {
   void requestWithNoHostIsAnsweredTheSameWhetherOrNotTheConsumerFails(String request) throws Exception {
     List<String> quiet = new CopyOnWriteArrayList<>();
     String control;
-    try (SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", quiet::add)) {
+    try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(),
+        Optional.empty(), "test", quiet::add)) {
       control = firstLineAnsweredTo(proxy.port(), request);
     }
     String answered;
-    try (SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test",
+    try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(),
+        Optional.empty(), "test",
         refusingDecisions(new IllegalStateException("report refused")))) {
       answered = firstLineAnsweredTo(proxy.port(), request);
     }
@@ -90,64 +86,16 @@ class SandboxProxyServerDiagnosticsTest {
   }
 
   @Test
-  void requestJettyHandsOverWithNoHostAtAllIsAnswered403WhenTheConsumerFails() throws Exception {
-    Server server = new Server();
-    ServerConnector connector = new ServerConnector(server);
-    connector.setHost(InetAddress.getLoopbackAddress()
-        .getHostAddress());
-    server.addConnector(connector);
-    Consumer<String> reports = new UnattendedDiagnostics(refusingDecisions(new IllegalStateException("report refused")));
-    server.setHandler(new Handler.Wrapper(new SandboxForwardProxyHandler(List.of(), Optional.empty(), "test",
-        server.getThreadPool(), reports)) {
-      @Override
-      public boolean handle(Request request, Response response, Callback callback) throws Exception {
-        return super.handle(new Request.Wrapper(request) {
-          @Override
-          public HttpURI getHttpURI() {
-            return HttpURI.build()
-                .path("/path")
-                .asImmutable();
-          }
-        }, response, callback);
-      }
-    });
-    server.start();
-    try {
-      assertThat(firstLineAnsweredTo(connector.getLocalPort(), "GET /path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"))
-          .contains("403");
-    } finally {
-      server.stop();
-    }
-
-    assertThat(uncaught)
-        .hasSize(1);
-  }
-
-  @Test
   void connectIsReportedOnceThroughItsResolvedDecision() throws Exception {
     List<String> reported = new CopyOnWriteArrayList<>();
-    try (SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", reported::add)) {
-      firstLineAnsweredTo(proxy.port(), "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n");
+    try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(),
+        Optional.empty(), "test", reported::add)) {
+      firstLineAnsweredTo(proxy.port(), "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n\r\n");
     }
 
     assertThat(reported)
         .filteredOn(message -> message.contains("decision="))
-        .containsExactly("CONNECT 127.0.0.1:9 decision=DENY");
-  }
-
-  @Test
-  void connectDestinationCheckGivesItsAnswerWhenTheConsumerFails() {
-    SandboxConnectHandler handler = new SandboxConnectHandler(new Handler.Abstract() {
-      @Override
-      public boolean handle(Request request, Response response, Callback callback) {
-        return false;
-      }
-    }, List.of(), Optional.empty(), "test", new UnattendedDiagnostics(refusingDecisions(new IllegalStateException("report refused"))));
-
-    assertThat(handler.validateDestination("127.0.0.1", 9))
-        .isFalse();
-    assertThat(uncaught)
-        .hasSize(1);
+        .containsExactly("CONNECT denied.example:443 decision=DENY");
   }
 
   private static Consumer<String> refusingDecisions(Throwable failure) {

@@ -80,10 +80,10 @@ class AppArmorDeclaredMountBoundaryTest {
     Files.createSymbolicLink(root, harmless);
 
     assertThatThrownBy(() -> BindSpellings.of(root, Path.of("/usr/lib")))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("/usr/lib");
     assertThatThrownBy(() -> BindSpellings.of(root, root))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(SandboxRuleRejectedException.class);
     assertThatCode(() -> BindSpellings.of(root, harmless))
         .doesNotThrowAnyException();
   }
@@ -106,7 +106,7 @@ class AppArmorDeclaredMountBoundaryTest {
     assertThatThrownBy(() -> BwrapArgvGenerator.rejectIfItShadowsThisGeneratorsOwnSetup(
         base.resolve("root"), "sandbox root", store
     ))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("would expose " + store);
   }
 
@@ -120,7 +120,7 @@ class AppArmorDeclaredMountBoundaryTest {
     assertThatThrownBy(() -> BwrapArgvGenerator.rejectIfItShadowsThisGeneratorsOwnSetup(
         store, "sandbox root", storeSpelledThroughLink
     ))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("would expose");
   }
 
@@ -145,7 +145,7 @@ class AppArmorDeclaredMountBoundaryTest {
     assertThatThrownBy(() -> BwrapArgvGenerator.rejectIfItShadowsThisGeneratorsOwnSetup(
         base.resolve("root"), "sandbox root"
     ))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("/dev");
   }
 

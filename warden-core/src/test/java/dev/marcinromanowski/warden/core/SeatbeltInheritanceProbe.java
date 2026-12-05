@@ -43,11 +43,11 @@ final class SeatbeltInheritanceProbe {
         });
     InheritanceDecoys.callers()
         .forEach((name, value) -> expected.put(name, value.getBytes(StandardCharsets.US_ASCII)));
-    expected.put("HTTP_PROXY", PROXY);
-    expected.put("HTTPS_PROXY", PROXY);
+    InheritanceDecoys.macOsProxySet("")
+        .forEach((name, value) -> expected.put(name, value.isEmpty() ? PROXY : value.getBytes(StandardCharsets.US_ASCII)));
     ObservedPayload observed = launch(root, InheritanceDecoys.callers());
     Map<String, byte[]> got = new TreeMap<>(observed.environment());
-    for (String name : List.of("HTTP_PROXY", "HTTPS_PROXY")) {
+    for (String name : InheritanceDecoys.PROXY_NAMES) {
       if (observed.variable(name)
           .matches(WARDENS_PROXY)) {
         got.put(name, PROXY);

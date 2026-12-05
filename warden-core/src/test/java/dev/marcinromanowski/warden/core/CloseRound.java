@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -43,7 +44,9 @@ final class CloseRound {
         .sessionId());
     BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, () -> {},
         _ -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(diagnostics)));
-    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {});
-    return new BwrapSandboxedProcess(direct, NoNamespace.endOf(init), proxy, Optional.empty(), session, Optional.empty(), view);
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "test", message -> {});
+    return new BwrapSandboxedProcess(direct, NoNamespace.endOf(init), TestReservations.unbudgeted(proxy), Optional.empty(), session,
+        Optional.empty(), view);
   }
 }

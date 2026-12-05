@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.net.InetAddress;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -31,7 +32,7 @@ class OsSandboxedProcessSignalRaceTest {
 
   @BeforeEach
   void startTheProxy() {
-    proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {});
+    proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test", message -> {});
   }
 
   @AfterEach
@@ -83,7 +84,7 @@ class OsSandboxedProcessSignalRaceTest {
         }
         return Stream.of(payload);
       });
-      OsSandboxedProcess process = new OsSandboxedProcess(direct, proxy, scratch.resolve("absent.sb"),
+      OsSandboxedProcess process = new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"),
           Optional.of(URI.create("http://127.0.0.1:4444")), message -> {}, timeouts, () -> boundOutsideLoopback);
       assertThat(acting.await(5, TimeUnit.SECONDS))
           .isTrue();
@@ -171,7 +172,8 @@ class OsSandboxedProcessSignalRaceTest {
   private OsSandboxedProcess process(Process direct) {
     SandboxTimeouts timeouts = SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofMillis(200));
-    return new OsSandboxedProcess(direct, proxy, scratch.resolve("absent.sb"), Optional.empty(), message -> {}, timeouts,
+    return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"), Optional.empty(),
+        message -> {}, timeouts,
         TestHostTools.netstatQueries(timeouts));
   }
 

@@ -257,8 +257,8 @@ class SandboxControlPlaneBindGuardEnforcementTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
-        return kernel.start(request, wrappedCommand, proxyPort);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+        return kernel.start(request, wrappedCommand, proxyUrl);
       }
 
       @Override

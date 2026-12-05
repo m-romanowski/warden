@@ -9,7 +9,8 @@ allow and one narrower deny, print the result.
 ./gradlew :examples:warden-example-simple:run
 ```
 
-The `run` task starts the JVM with `--enable-native-access=ALL-UNNAMED`, which warden's Linux launcher needs.
+The `run` task starts the JVM with `--enable-native-access=ALL-UNNAMED`, which warden's Linux launcher and macOS proxy
+need.
 
 ## What the sample does and why
 

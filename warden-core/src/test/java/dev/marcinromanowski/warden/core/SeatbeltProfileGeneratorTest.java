@@ -448,7 +448,7 @@ class SeatbeltProfileGeneratorTest {
     List<FilesystemRule> filesystemRules = List.of(ruleWithNewlineInReason);
 
     assertThatThrownBy(() -> generate(filesystemRules))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(SandboxRuleRejectedException.class);
   }
 
   @Test

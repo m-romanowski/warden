@@ -437,6 +437,14 @@ final class TestProcesses {
     return recorded(builder.start());
   }
 
+  static Process startWritingTo(List<String> command, File log) throws IOException {
+    refuseKernelToolsOutsideKernelEnvironment(command, KernelEnvironment.permitsKernelWork());
+    return new ProcessBuilder(command)
+        .redirectErrorStream(true)
+        .redirectOutput(log)
+        .start();
+  }
+
   static void refuseKernelToolsOutsideKernelEnvironment(List<String> command, boolean permitted) {
     if (permitted) {
       return;

@@ -28,6 +28,21 @@ class BwrapNetworkBridgeScriptTest {
   private static final String CLOSED = " 3<&-";
 
   @Test
+  void keepsaHalfClosedEgressConnectionOpenForTheProxysIdleTimeoutOf300Seconds() {
+    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096));
+
+    assertThat(BwrapNetworkBridgeScript.egressBridge("socat", 18080, "proxy.sock"))
+        .containsExactly("socat", "-t", "300", "TCP-LISTEN:18080,bind=127.0.0.1,fork", "UNIX-CONNECT:proxy.sock");
+    assertThat(script.lines()
+        .filter(line -> line.contains("TCP-LISTEN:"))
+        .toList())
+        .singleElement()
+        .asString()
+        .startsWith("'" + SOCAT + "' -t 300 TCP-LISTEN:18080,bind=127.0.0.1,fork UNIX-CONNECT:")
+        .endsWith(CLOSED + " &");
+  }
+
+  @Test
   void namesSocatByAbsolutePathSoTheSandboxDoesNotResolveItFromPath() {
     String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096));
 

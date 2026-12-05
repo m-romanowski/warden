@@ -3,112 +3,389 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.NetworkAskHandler;
 import dev.marcinromanowski.warden.api.NetworkRule;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.channels.Channel;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
+import org.eclipse.jetty.http.HttpCompliance;
 import org.eclipse.jetty.server.AbstractConnector;
 import org.eclipse.jetty.server.Connector;
+import org.eclipse.jetty.server.Handler;
+import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.HttpConnectionFactory;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.unixdomain.server.UnixDomainServerConnector;
+import org.eclipse.jetty.util.SocketAddressResolver;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
 
 final class SandboxProxyServer implements AutoCloseable {
 
-  private static final int EPHEMERAL_PORT = 0;
-  private static final long IDLE_TIMEOUT_MILLIS = 300_000L;
+  static final long IDLE_TIMEOUT_MILLIS = 300_000L;
+  static final int ACCEPTORS = 1;
+  static final int SELECTORS = 2;
+  static final int RESERVED_THREADS = 4;
+  static final int CLIENT_SELECTORS = 1;
   private static final Duration STOP_MARGIN = Duration.ofSeconds(1);
-  private static final int ACCEPTOR_THREADS = 1;
-  private static final int DEFAULT_SELECTORS = -1;
 
   private final Server server;
-  private final int boundPort;
+  private final ProxyListener listener;
+  private final ExchangeLines lines;
   private final Consumer<String> diagnostics;
+  private final NetworkDecisions decisions;
+  private final AddressRuleResolver lookups;
+  private final SessionBudget budget;
+  private final List<AutoCloseable> closedAfter = new CopyOnWriteArrayList<>();
 
-  private SandboxProxyServer(Server server, int boundPort, Consumer<String> diagnostics) {
+  private SandboxProxyServer(
+      Server server,
+      ProxyListener listener,
+      ExchangeLines lines,
+      Consumer<String> diagnostics,
+      NetworkDecisions decisions,
+      AddressRuleResolver lookups,
+      SessionBudget budget
+  ) {
     this.server = server;
-    this.boundPort = boundPort;
+    this.listener = listener;
+    this.lines = lines;
     this.diagnostics = diagnostics;
+    this.decisions = decisions;
+    this.lookups = lookups;
+    this.budget = budget;
   }
 
-  static SandboxProxyServer start(
+  static SandboxProxyServer startOnLoopback(
+      InetAddress loopback,
       List<NetworkRule> networkRules,
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics
   ) {
-    return start(networkRules, askHandler, attributionHint, diagnostics, Optional.empty());
+    return startOnLoopback(
+        loopback, networkRules, askHandler, attributionHint, diagnostics, new SandboxSocketAddressResolver()
+    );
   }
 
-  static SandboxProxyServer start(
+  static SandboxProxyServer startOnLoopback(
+      InetAddress loopback,
       List<NetworkRule> networkRules,
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics,
-      Optional<Path> unixDomainSocketPath
+      SocketAddressResolver upstreamResolver
   ) {
-    Server server = new Server();
-    ServerConnector connector = new ServerConnector(server, ACCEPTOR_THREADS, DEFAULT_SELECTORS);
-    connector.setHost(
-        InetAddress.getLoopbackAddress()
-            .getHostAddress()
+    return startOnLoopback(loopback, networkRules, askHandler, attributionHint, diagnostics, upstreamResolver, newServer());
+  }
+
+  static SandboxProxyServer startOnLoopback(
+      InetAddress loopback,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics,
+      SocketAddressResolver upstreamResolver,
+      Server server
+  ) {
+    return startOnLoopback(
+        loopback, networkRules, askHandler, attributionHint, diagnostics,
+        ProxyAssembly.of(upstreamResolver, server)
     );
-    connector.setPort(EPHEMERAL_PORT);
-    connector.setIdleTimeout(IDLE_TIMEOUT_MILLIS);
-    server.addConnector(connector);
-    Optional<Path> requiredSocketPath = Preconditions.nonNull(unixDomainSocketPath, "unixDomainSocketPath");
-    requiredSocketPath.ifPresent(socketPath -> addUnixDomainConnector(server, socketPath));
-    List<NetworkRule> requiredRules = List.copyOf(Preconditions.nonNull(networkRules, "networkRules"));
-    Optional<NetworkAskHandler> requiredAskHandler = Preconditions.nonNull(askHandler, "askHandler");
-    String requiredAttributionHint = Preconditions.nonNull(attributionHint, "attributionHint");
-    Consumer<String> requiredDiagnostics = Preconditions.nonNull(diagnostics, "diagnostics");
-    Consumer<String> requestDiagnostics = new UnattendedDiagnostics(requiredDiagnostics);
-    SandboxForwardProxyHandler forwardHandler = new SandboxForwardProxyHandler(
-        requiredRules, requiredAskHandler, requiredAttributionHint, server.getThreadPool(), requestDiagnostics
-    );
-    SandboxConnectHandler connectHandler = new SandboxConnectHandler(
-        forwardHandler, requiredRules, requiredAskHandler, requiredAttributionHint, requestDiagnostics
-    );
-    connectHandler.setIdleTimeout(IDLE_TIMEOUT_MILLIS);
-    server.setHandler(connectHandler);
-    startServer(server);
-    SandboxProxyServer proxyServer = new SandboxProxyServer(server, connector.getLocalPort(), requiredDiagnostics);
+  }
+
+  static SandboxProxyServer startOnLoopback(
+      InetAddress loopback,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics,
+      ProxyAssembly assembly
+  ) {
+    Preconditions.nonNull(loopback, "loopback");
+    Preconditions.nonNull(diagnostics, "diagnostics");
+    assembly.preload()
+        .preload();
+    SocketAddressResolver upstreamResolver = assembly.upstreamResolver();
+    Server server = assembly.server();
+    NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
+    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules());
+    ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt);
+    SessionBudget budget = sessionBudget(assembly, lines);
+    ProxyPortHold held;
     try {
-      requiredDiagnostics.accept(
-          "proxy started port=" + proxyServer.port() + requiredSocketPath.map(path -> " unixDomainSocket=" + path)
-              .orElse("")
+      held = ProxyPortHold.open(server, loopback, connectionFactory(budget), assembly.idleTimeoutMillis(), assembly.offLoopback());
+    } catch (RuntimeException failure) {
+      decisions.close();
+      lookups.close();
+      throw failure;
+    }
+    PendingCallbacks pending = new PendingCallbacks(server.getThreadPool());
+    held.listening()
+        .forEach(listening -> {
+          listening.addBean(budget);
+          listening.addBean(pending);
+          server.addConnector(listening);
+        });
+    ServerConnector connector = held.listening()
+        .getFirst();
+    try {
+      startServing(server, decisions, lines, lookups, Optional.empty(), assembly, pending);
+    } catch (RuntimeException failure) {
+      held.listening()
+          .forEach(ServerConnector::close);
+      held.close();
+      decisions.close();
+      lookups.close();
+      throw failure;
+    }
+    SandboxProxyServer proxy = new SandboxProxyServer(
+        server, ProxyListener.tcp(connector.getLocalPort(), held.held()), lines, diagnostics, decisions, lookups, budget
+    );
+    proxy.closesAlso(held);
+    return started(proxy);
+  }
+
+  static SandboxProxyServer startOnUnixSocket(
+      Path socketPath,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics
+  ) {
+    return startOnUnixSocket(
+        socketPath, networkRules, askHandler, attributionHint, diagnostics, new SandboxSocketAddressResolver()
+    );
+  }
+
+  static SandboxProxyServer startOnUnixSocket(
+      Path socketPath,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics,
+      SocketAddressResolver upstreamResolver
+  ) {
+    return startOnUnixSocket(socketPath, networkRules, askHandler, attributionHint, diagnostics, upstreamResolver, newServer());
+  }
+
+  static SandboxProxyServer startOnUnixSocket(
+      Path socketPath,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics,
+      SocketAddressResolver upstreamResolver,
+      Server server
+  ) {
+    return startOnUnixSocket(
+        socketPath, networkRules, askHandler, attributionHint, diagnostics,
+        ProxyAssembly.of(upstreamResolver, server)
+    );
+  }
+
+  static SandboxProxyServer startOnUnixSocket(
+      Path socketPath,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics,
+      ProxyAssembly assembly
+  ) {
+    Path requiredSocketPath = Preconditions.nonNull(socketPath, "socketPath");
+    Preconditions.nonNull(diagnostics, "diagnostics");
+    assembly.preload()
+        .preload();
+    SocketAddressResolver upstreamResolver = assembly.upstreamResolver();
+    Server server = assembly.server();
+    NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
+    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules());
+    ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt);
+    SessionBudget budget = sessionBudget(assembly, lines);
+    UnixDomainServerConnector connector = new UnixDomainServerConnector(server, ACCEPTORS, SELECTORS, connectionFactory(budget));
+    connector.setUnixDomainPath(requiredSocketPath);
+    connector.setIdleTimeout(assembly.idleTimeoutMillis());
+    connector.addBean(budget);
+    PendingCallbacks pending = new PendingCallbacks(server.getThreadPool());
+    connector.addBean(pending);
+    server.addConnector(connector);
+    try {
+      startServing(
+          server, decisions, lines, lookups, Optional.of(BwrapNetworkBridgeScript.egressAddress()), assembly, pending
       );
-    } catch (Throwable startFailure) {
-      LaunchCleanup.releaseOnto(startFailure, () -> stopServer(server));
-      throw startFailure;
+    } catch (RuntimeException failure) {
+      decisions.close();
+      lookups.close();
+      throw failure;
+    }
+    return started(
+        new SandboxProxyServer(
+            server, ProxyListener.unixDomainSocket(DiagnosticsTarget.escaped(requiredSocketPath.toString())), lines, diagnostics,
+            decisions, lookups, budget
+        )
+    );
+  }
+
+  private static SessionBudget sessionBudget(ProxyAssembly assembly, ExchangeLines lines) {
+    SessionBudget budget = new SessionBudget(assembly.proxyConnections(), assembly.afterCheck());
+    Server server = assembly.server();
+    budget.writesTo(lines::write, server.getThreadPool(), server.getScheduler());
+    return budget;
+  }
+
+  private static void startServing(
+      Server server,
+      NetworkDecisions decisions,
+      ExchangeLines lines,
+      AddressRuleResolver lookups,
+      Optional<InetSocketAddress> reachedAt,
+      ProxyAssembly assembly,
+      PendingCallbacks pending
+  ) {
+    server.setErrorHandler(new SandboxErrorHandler(lines));
+    server.setHandler(handlers(server, decisions, lines, lookups, reachedAt, assembly, pending));
+    startServer(server);
+  }
+
+  private static SandboxProxyServer started(SandboxProxyServer proxyServer) {
+    try {
+      proxyServer.diagnostics.accept(DiagnosticsTarget.unseenEscaped("proxy started " + proxyServer.listener.name()));
+    } catch (Throwable failure) {
+      try {
+        proxyServer.close();
+      } catch (Throwable closing) {
+        if (closing != failure) {
+          failure.addSuppressed(closing);
+        }
+      }
+      throw failure;
     }
     return proxyServer;
   }
 
-  private static void addUnixDomainConnector(Server server, Path socketPath) {
-    UnixDomainServerConnector unixDomainConnector = new UnixDomainServerConnector(server, ACCEPTOR_THREADS, DEFAULT_SELECTORS,
-        new HttpConnectionFactory());
-    unixDomainConnector.setUnixDomainPath(socketPath);
-    unixDomainConnector.setIdleTimeout(IDLE_TIMEOUT_MILLIS);
-    server.addConnector(unixDomainConnector);
+  static Handler handlers(
+      Server server,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics
+  ) {
+    return handlers(server, networkRules, askHandler, attributionHint, diagnostics, new SandboxSocketAddressResolver());
+  }
+
+  static Handler handlers(
+      Server server,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      Consumer<String> diagnostics,
+      SocketAddressResolver upstreamResolver
+  ) {
+    NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
+    return handlers(
+        server, decisions, new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt),
+        new AddressRuleResolver(upstreamResolver, decisions.rules()), Optional.empty(), ProxyAssembly.of(upstreamResolver, server),
+        new PendingCallbacks(server.getThreadPool())
+    );
+  }
+
+  private static Handler handlers(
+      Server server,
+      NetworkDecisions decisions,
+      ExchangeLines lines,
+      AddressRuleResolver checkedResolver,
+      Optional<InetSocketAddress> reachedAt,
+      ProxyAssembly assembly,
+      PendingCallbacks pending
+  ) {
+    ProxyOwnAddress ownAddress = new ProxyOwnAddress(lines, reachedAt);
+    SandboxForwardProxyHandler forwardHandler = new SandboxForwardProxyHandler(
+        decisions, server.getThreadPool(), lines, checkedResolver, ownAddress
+    );
+    forwardHandler.setUseServerThreadPool(true);
+    SandboxConnectHandler connectHandler = new SandboxConnectHandler(
+        forwardHandler, decisions, lines, checkedResolver, ownAddress, assembly.connectSeam()
+    );
+    connectHandler.setIdleTimeout(assembly.idleTimeoutMillis());
+    return new SandboxAuthorityHandler(connectHandler, lines, pending);
+  }
+
+  static ProxyAssembly assembly(SandboxLimits limits, Supplier<List<InetAddress>> offLoopback) {
+    return ProxyAssembly.of(new SandboxSocketAddressResolver(), newServer(limits.proxyThreads()))
+        .withProxyConnections(limits.proxyConnections())
+        .withOffLoopback(offLoopback);
+  }
+
+  static Server newServer() {
+    return newServer(SandboxLimits.DEFAULT_PROXY_THREADS);
+  }
+
+  static Server newServer(int threads) {
+    QueuedThreadPool pool = new QueuedThreadPool(threads);
+    pool.setReservedThreads(RESERVED_THREADS);
+    return new Server(pool);
+  }
+
+  static HttpConnectionFactory connectionFactory() {
+    return connectionFactory(new SessionBudget(Integer.MAX_VALUE));
+  }
+
+  static HttpConnectionFactory connectionFactory(SessionBudget budget) {
+    HttpConfiguration configuration = new HttpConfiguration();
+    configuration.setSendServerVersion(false);
+    configuration.setSendDateHeader(false);
+    configuration.setHttpCompliance(
+        HttpCompliance.RFC9110.with("RFC9110_WARDEN_AUTHORITY", HttpCompliance.Violation.MISMATCHED_AUTHORITY)
+    );
+    return new Utf8HostConnectionFactory(configuration, budget);
+  }
+
+  void closesAlso(AutoCloseable resource) {
+    closedAfter.add(Preconditions.nonNull(resource, "resource"));
+  }
+
+  SessionBudget budget() {
+    return budget;
+  }
+
+  int heldAddresses() {
+    return listener.held();
   }
 
   int port() {
-    return boundPort;
+    return listener.port()
+        .orElseThrow(() -> new IllegalStateException("This sandbox proxy listens on no TCP port"));
   }
 
   @Override
   public void close() {
-    LaunchCleanup.runEach(() -> stopServer(server), () -> diagnostics.accept("proxy stopped port=" + boundPort));
+    LaunchCleanup.runEach(
+        decisions::close,
+        lookups::close,
+        () -> stopServer(server),
+        budget::flush,
+        lines::endEveryUnsettled,
+        () -> closedAfter.forEach(SandboxProxyServer::closeHeld),
+        () -> diagnostics.accept(DiagnosticsTarget.unseenEscaped("proxy stopped " + listener.name()))
+    );
+  }
+
+  private static void closeHeld(AutoCloseable resource) {
+    try {
+      resource.close();
+    } catch (Exception unclosable) {
+      throw new IllegalStateException("Failed to release what the sandbox proxy held beside its port", unclosable);
+    }
   }
 
   static void startServer(Server server) {
@@ -133,7 +410,7 @@ final class SandboxProxyServer implements AutoCloseable {
 
   private static void requireAnAcceptorThreadEach(Server server) {
     for (Connector connector : server.getConnectors()) {
-      if (!(connector instanceof AbstractConnector accepting) || accepting.getAcceptors() < ACCEPTOR_THREADS) {
+      if (!(connector instanceof AbstractConnector accepting) || accepting.getAcceptors() < ACCEPTORS) {
         throw new IllegalStateException("Sandbox proxy connector " + connector + " has no acceptor thread of its own, so"
             + " closing its listener could leave it accepting until Jetty's selector got to it");
       }

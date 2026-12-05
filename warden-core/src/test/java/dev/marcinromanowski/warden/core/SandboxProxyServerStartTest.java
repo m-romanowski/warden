@@ -6,10 +6,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.SocketChannel;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.junit.jupiter.api.Test;
@@ -37,14 +40,19 @@ class SandboxProxyServerStartTest {
   }
 
   @Test
-  void proxyStartsItsTcpAndUnixConnectorsEachWithAnAcceptorThread(@TempDir Path scratch) {
-    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {},
-        Optional.of(scratch.resolve("proxy.sock")));
-    try {
-      assertThat(listening(proxy.port()))
+  void proxyStartsItsTcpAndUnixConnectorsEachWithAnAcceptorThread(@TempDir Path scratch) throws IOException {
+    Path socket = scratch.resolve("proxy.sock");
+    SandboxProxyServer overTcp = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test",
+        message -> {});
+    SandboxProxyServer overUnix = SandboxProxyServer.startOnUnixSocket(socket, List.of(), Optional.empty(), "test", message -> {});
+    try (SocketChannel probe = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
+      assertThat(listening(overTcp.port()))
+          .isTrue();
+      assertThat(probe.isConnected())
           .isTrue();
     } finally {
-      proxy.close();
+      overTcp.close();
+      overUnix.close();
     }
   }
 
@@ -53,7 +61,7 @@ class SandboxProxyServerStartTest {
     List<Integer> ports = new ArrayList<>();
     IllegalStateException diagnosticsFailure = new IllegalStateException("embedder diagnostics failed");
 
-    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {
+    Throwable thrown = catchThrowable(() -> startOnLoopback(message -> {
       if (message.startsWith("proxy started port=")) {
         ports.add(Integer.parseInt(message.substring("proxy started port=".length())
             .split(" ")[0]));
@@ -69,6 +77,10 @@ class SandboxProxyServerStartTest {
             .isFalse());
   }
 
+  private static SandboxProxyServer startOnLoopback(Consumer<String> diagnostics) {
+    return SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test", diagnostics);
+  }
+
   private static boolean listening(int port) {
     try (Socket probe = new Socket(InetAddress.getLoopbackAddress(), port)) {
       return probe.isConnected();
@@ -82,8 +94,9 @@ class SandboxProxyServerStartTest {
     List<String> before = ListeningPorts.ofThisJvm();
     long threadsBefore = ListeningPorts.jettyPoolThreads();
 
-    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {},
-        Optional.of(Path.of("/nonexistent-warden-proxy/proxy.sock"))));
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.startOnUnixSocket(Path.of("/nonexistent-warden-proxy/proxy.sock"),
+        List.of(), Optional.empty(), "test",
+        message -> {}));
 
     assertThat(thrown)
         .isNotNull();
@@ -98,7 +111,7 @@ class SandboxProxyServerStartTest {
     List<Integer> ports = new ArrayList<>();
     StubError failure = new StubError();
 
-    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {
+    Throwable thrown = catchThrowable(() -> startOnLoopback(message -> {
       if (message.startsWith("proxy started port=")) {
         ports.add(Integer.parseInt(message.substring("proxy started port=".length())
             .split(" ")[0]));
@@ -119,9 +132,11 @@ class SandboxProxyServerStartTest {
     List<Integer> ports = new ArrayList<>();
     CheckedFailure checked = new CheckedFailure("a consumer written in Kotlin may throw this");
 
-    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {
-      ports.add(Integer.parseInt(message.substring("proxy started port=".length())
-          .split(" ")[0]));
+    Throwable thrown = catchThrowable(() -> startOnLoopback(message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+      }
       checked.throwUndeclared();
     }));
 
@@ -139,8 +154,9 @@ class SandboxProxyServerStartTest {
     long threadsBefore = ListeningPorts.jettyPoolThreads();
     StubError failure = new StubError();
 
-    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {},
-        Optional.of(FailingPaths.failingWith(failure))));
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.startOnUnixSocket(FailingPaths.failingWith(failure), List.of(),
+        Optional.empty(), "test",
+        message -> {}));
 
     assertThat(thrown)
         .isSameAs(failure);
@@ -152,12 +168,12 @@ class SandboxProxyServerStartTest {
 
   @Test
   void startsWhoseUnixSocketConnectorFailsToBindLeaveOneUnixDescriptorEachThatJettyNeverCloses() throws IOException {
-    Optional<Path> missing = Optional.of(Path.of("/nonexistent-warden-proxy/proxy.sock"));
-    catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {}, missing));
+    Path missing = Path.of("/nonexistent-warden-proxy/proxy.sock");
+    catchThrowable(() -> SandboxProxyServer.startOnUnixSocket(missing, List.of(), Optional.empty(), "test", message -> {}));
     long before = ListeningPorts.unixDescriptors();
 
     for (int start = 0; start < 40; start++) {
-      catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {}, missing));
+      catchThrowable(() -> SandboxProxyServer.startOnUnixSocket(missing, List.of(), Optional.empty(), "test", message -> {}));
     }
 
     assertThat(ListeningPorts.unixDescriptors())

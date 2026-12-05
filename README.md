@@ -53,10 +53,11 @@ How it differs from the alternatives:
 - on Linux, one root-owned install step per machine before any session can launch:
   `sudo ./scripts/install-apparmor-policy.sh "$(whoami)"` - see
   [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md)
-- on Linux, native access for warden: start the JVM with `--enable-native-access=ALL-UNNAMED`, or
+- on Linux and macOS, native access for warden: start the JVM with `--enable-native-access=ALL-UNNAMED`, or
   `--enable-native-access=dev.marcinromanowski.warden.core` with warden on the module path. warden ends a Linux
-  sandbox through a pidfd of its init, and `OsSandboxedProcessLauncher` refuses at construction without it, under
-  `--illegal-native-access=allow` too
+  sandbox through a pidfd of its init, and `OsSandboxedProcessLauncher` refuses at construction without it. On macOS
+  the proxy holds its port on the wildcard addresses through the foreign function API and refuses to start without it,
+  under `--illegal-native-access=allow` too
 
 ## Using it
 
@@ -104,7 +105,7 @@ What bites callers, each covered where it belongs:
 - **a payload inherits only the listed variables.** A payload no longer gets the launching JVM's
   environment beyond the names in `SandboxLaunchRequest.DEFAULT_INHERITED_ENVIRONMENT_VARIABLES`.
   Name anything else it needs with `inheritEnvironment`, a key, a toolchain home or `TMPDIR` among
-  them, and on Linux give `NO_PROXY` in the caller's map for a loopback server -
+  them -
   [docs/network-egress.md](docs/network-egress.md#what-a-payloads-environment-holds)
 
 A deny beats every allow it overlaps wherever either is written, and it costs more than the path it

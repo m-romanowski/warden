@@ -115,8 +115,8 @@ final class PayloadParityProbe {
     expected.keySet()
         .retainAll(inherited);
     caller.forEach((name, value) -> expected.put(name, value.getBytes(callerCharset)));
-    expected.put("HTTP_PROXY", PROXY.getBytes(StandardCharsets.US_ASCII));
-    expected.put("HTTPS_PROXY", PROXY.getBytes(StandardCharsets.US_ASCII));
+    InheritanceDecoys.linuxProxySet(PROXY)
+        .forEach((name, value) -> expected.put(name, value.getBytes(StandardCharsets.US_ASCII)));
     expected.put("PWD", root.toString()
         .getBytes(callerCharset));
     long started = System.nanoTime();

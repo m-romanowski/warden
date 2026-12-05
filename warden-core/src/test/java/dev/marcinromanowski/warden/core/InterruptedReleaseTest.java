@@ -67,7 +67,8 @@ class InterruptedReleaseTest {
   @Test
   void proxyClosedOnAnInterruptedThreadStopsReportsAndKeepsTheStatus() {
     long threadsBefore = ListeningPorts.jettyPoolThreads();
-    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", reported::add);
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "test", reported::add);
     int port = proxy.port();
     Thread.currentThread()
         .interrupt();
@@ -212,10 +213,12 @@ class InterruptedReleaseTest {
 
   private SandboxedProcess launched(SandboxedLauncherKind launcher, Process direct) throws IOException {
     if (launcher == SandboxedLauncherKind.MAC) {
-      SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", reported::add);
+      SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+          "test", reported::add);
       Path profile = Files.createFile(scratch.toRealPath()
           .resolve("profile-" + System.nanoTime() + ".sb"));
-      return new OsSandboxedProcess(direct, proxy, profile, Optional.empty(), reported::add, SandboxTimeouts.defaults(),
+      return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), reported::add,
+          SandboxTimeouts.defaults(),
           TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
     }
     return TestHostTools.trustedLauncher(reported::add,

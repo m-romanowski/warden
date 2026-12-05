@@ -5,6 +5,7 @@ import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.MacOsHostTools;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.api.SandboxedProcessLauncher;
 import java.io.IOException;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * The public entry point of this module: wraps a raw process launch request in an OS-level
@@ -41,6 +43,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
   private final SeatbeltServiceGrants serviceGrants;
   private final SeatbeltLaunchHost host;
   private final HostToolFacts facts;
+  private final ProxyLaunchSettings proxySettings;
 
   /**
    * Creates a launcher that starts the host tools given and reports nothing. warden searches no
@@ -71,11 +74,38 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       SeatbeltLaunchHost host,
       HostToolFacts facts
   ) {
+    this(tools, diagnostics, serviceGrants, host, facts, ProxyLaunchSettings.ofThisMachine());
+  }
+
+  OsSandboxedProcessLauncher(HostTools tools, Consumer<String> diagnostics, InetAddress loopback) {
+    this(tools, diagnostics, loopback, ProxyBudgetLedger.ofThisLoader(), ProxyPortHold::offLoopbackAddresses);
+  }
+
+  OsSandboxedProcessLauncher(
+      HostTools tools,
+      Consumer<String> diagnostics,
+      InetAddress loopback,
+      ProxyBudgetLedger ledger,
+      Supplier<List<InetAddress>> offLoopback
+  ) {
+    this(tools, diagnostics, SeatbeltServiceGrants.DECIDED, new KernelSeatbeltLaunchHost(), HostToolFacts.ON_MACOS,
+        new ProxyLaunchSettings(loopback, ledger, offLoopback));
+  }
+
+  private OsSandboxedProcessLauncher(
+      HostTools tools,
+      Consumer<String> diagnostics,
+      SeatbeltServiceGrants serviceGrants,
+      SeatbeltLaunchHost host,
+      HostToolFacts facts,
+      ProxyLaunchSettings proxySettings
+  ) {
     this.tools = Preconditions.nonNull(tools, "tools");
     this.diagnostics = Preconditions.nonNull(diagnostics, "diagnostics");
     this.serviceGrants = Preconditions.nonNull(serviceGrants, "serviceGrants");
     this.host = Preconditions.nonNull(host, "host");
     this.facts = Preconditions.nonNull(facts, "facts");
+    this.proxySettings = Preconditions.nonNull(proxySettings, "proxySettings");
     if (CurrentPlatform.current()
         .startsWith(LINUX_PLATFORM_PREFIX)) {
       new KernelBwrapLaunchHost()
@@ -88,12 +118,17 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return new OsSandboxedProcessLauncher(tools, diagnostics, SeatbeltServiceGrants.DECIDED, host, facts);
   }
 
+  static OsSandboxedProcessLauncher launchingThrough(HostTools tools, Consumer<String> diagnostics, SeatbeltLaunchHost host,
+      HostToolFacts facts, ProxyLaunchSettings proxySettings) {
+    return new OsSandboxedProcessLauncher(tools, diagnostics, SeatbeltServiceGrants.DECIDED, host, facts, proxySettings);
+  }
+
   @Override
   public SandboxedProcess launch(SandboxLaunchRequest request) {
     Preconditions.nonNull(request, "request");
     String currentPlatform = CurrentPlatform.current();
     if (currentPlatform.startsWith(LINUX_PLATFORM_PREFIX)) {
-      return new BwrapSandboxedProcessLauncher(linuxTools(currentPlatform), diagnostics)
+      return new BwrapSandboxedProcessLauncher(linuxTools(currentPlatform), diagnostics, proxySettings.ledger())
           .launch(request);
     }
     requireMacOs(currentPlatform);
@@ -120,23 +155,35 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     host.refuseWhereForbidden(checked.sandboxExec());
     Path temporary = host.userTemporaryDirectory(checked.getconf(), request.timeouts());
     SeatbeltFilePlace ownFiles = host.filePlace(temporary);
-    SandboxProxyServer proxy = startProxy(request);
+    int heldAddresses = ProxyPortHold.otherLoopbackAddresses(proxySettings.loopback())
+        .size() + proxySettings.offLoopback()
+        .get()
+        .size() + WildcardHolds.forThisPlatform()
+        .count();
+    SandboxLimits limits = request.limits();
+    ProxyReservation reservation = proxySettings.ledger()
+        .reserve(limits.proxyConnections(), limits.proxyThreads(), ProxyFixedShare.MAC_OS,
+        heldAddresses);
+    SandboxProxyServer proxy = null;
     Path profilePath = null;
     Process process = null;
     SandboxedProcess sandboxedProcess = null;
     try {
+      proxy = startProxy(request);
+      reservation.trueUp(proxy.heldAddresses());
+      String proxyUrl = childProxyUrl(proxy);
       String profile = profile(request, proxy.port(), ownFiles);
       List<String> byText = wrappedCommand(checked.sandboxExec(), SANDBOX_EXEC_TEXT_FLAG, profile, request.command());
       List<String> wrapped = byText;
-      if (argumentBytes(processBuilder(request, byText, proxy.port())) > MACOS_ARGUMENT_LIMIT - ARGUMENT_MARGIN) {
+      if (argumentBytes(processBuilder(request, byText, proxyUrl)) > MACOS_ARGUMENT_LIMIT - ARGUMENT_MARGIN) {
         profilePath = new SeatbeltProfileFile(temporary, ownFiles)
             .write(profile, host);
         wrapped = wrappedCommand(checked.sandboxExec(), SANDBOX_EXEC_FILE_FLAG, profilePath.toString(), request.command());
       }
-      process = host.start(request, wrapped, proxy.port());
+      process = host.start(request, wrapped, proxyUrl);
       sandboxedProcess = new OsSandboxedProcess(
           process,
-          proxy,
+          new ReservedProxy(proxy, reservation),
           profilePath,
           request.controlPlaneHint(),
           diagnostics,
@@ -152,13 +199,16 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       }
       Path writtenProfile = profilePath;
       Process startedProcess = process;
+      SandboxProxyServer startedProxy = proxy;
       LaunchCleanup.releaseOnto(
           launchFailure,
           () -> Optional.ofNullable(startedProcess)
               .ifPresent(ProcessTree::destroyTreeForcibly),
           () -> Optional.ofNullable(writtenProfile)
               .ifPresent(this::deleteProfileQuietly),
-          proxy::close
+          () -> Optional.ofNullable(startedProxy)
+              .ifPresent(SandboxProxyServer::close),
+          reservation::close
       );
       throw launchFailure;
     }
@@ -178,13 +228,15 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return bytes + 2L * POINTER_BYTES;
   }
 
-  private SandboxProxyServer startProxy(SandboxLaunchRequest request) {
-    return SandboxProxyServer.start(
+  SandboxProxyServer startProxy(SandboxLaunchRequest request) {
+    return SandboxProxyServer.startOnLoopback(
+        proxySettings.loopback(),
         request.networkRules(),
         request.networkAskHandler(),
         request.sandboxRoot()
             .toString(),
-        diagnostics
+        diagnostics,
+        SandboxProxyServer.assembly(request.limits(), proxySettings.offLoopback())
     );
   }
 
@@ -204,26 +256,28 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return SeatbeltProfileGenerator.generate(request.filesystemRules(), proxyPort, listenPort, serviceGrants, ownFiles);
   }
 
-  static Process startProcess(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  static Process startProcess(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     ProcessStartPolicy.refuseWhereForbidden(OsSandboxedProcessLauncher.class, wrappedCommand);
     try {
-      return processBuilder(request, wrappedCommand, proxyPort)
+      return processBuilder(request, wrappedCommand, proxyUrl)
           .start();
     } catch (IOException e) {
       throw new SandboxEstablishmentException("Failed to start sandboxed process", e);
     }
   }
 
-  static ProcessBuilder processBuilder(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+  static ProcessBuilder processBuilder(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
     ProcessBuilder processBuilder = new ProcessBuilder(wrappedCommand)
         .redirectErrorStream(true)
         .redirectOutput(request.logFile());
     if (request.workingDirectory() != null) {
       processBuilder.directory(request.workingDirectory());
     }
-    String loopbackHost = InetAddress.getLoopbackAddress()
-        .getHostAddress();
-    return PayloadEnvironment.given(processBuilder, request, "http://" + loopbackHost + ":" + proxyPort);
+    return PayloadEnvironment.given(processBuilder, request, PayloadEnvironment.MACOS, proxyUrl);
+  }
+
+  String childProxyUrl(SandboxProxyServer proxy) {
+    return SandboxProxyEnvironment.proxyUrl(proxySettings.loopback(), proxy.port());
   }
 
   private static List<String> wrappedCommand(Path sandboxExec, String flag, String profile, List<String> originalCommand) {

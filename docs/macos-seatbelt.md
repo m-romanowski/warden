@@ -991,10 +991,14 @@ a `long` inside the launch rather than where it was set.
   answers, with the entry removed as the control.
 - **What the kernel refuses of the network clauses.** That outbound traffic reaches the proxy's port
   is held: `theEtcSymlinkEntryIsWhatOpensTheTrustStoreEveryTlsClientCompilesIn` starts a TLS
-  handshake with a listener on that port. That nothing else is reachable, that the `localhost`
-  remote filter's address is enforced, and that bind without inbound refuses connections are not. A
-  test would connect to another local port and to a remote host from inside, with the proxy port as
-  the control.
+  handshake with a listener on that port, and
+  `reachesTheProxyOnIpv6LoopbackAndNoOtherIpv6LoopbackPort` reaches the proxy on `::1` and is
+  refused another `::1` port. `refusesaDirectConnectionToAnotherLoopbackPortOrAnAddressOfThisMachineOffLoopback`
+  refuses another IPv4 and IPv6 loopback port and an address of this machine off loopback, with the
+  proxy route as the control. That a host off this machine is refused, that a lookup through the
+  system resolver reaches no name server, that the `localhost` remote filter's address is enforced,
+  and that bind without inbound refuses connections are not. A test would need an origin off the
+  machine, or a name server the guest's resolver sends a domain to.
 - **The terminal write grant, read and write on `/dev/tty` and `/dev/ptmx`, and the rest of
   `sysctl-read`.** A test would write to another terminal this user owns, and reopen `/dev/tty` for
   reading, and assert what happens.

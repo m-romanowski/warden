@@ -19,7 +19,10 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.StandardProtocolFamily;
 import java.net.URI;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -138,7 +141,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   ) throws IOException {
     AtomicInteger unloads = new AtomicInteger();
     AtomicReference<Process> started = new AtomicReference<>();
-    List<Integer> ports = new ArrayList<>();
+    List<Path> ports = new ArrayList<>();
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
     IllegalStateException stoppedFailure = new IllegalStateException("diagnostics failed after the stop");
 
@@ -146,10 +149,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       started.set(sleeping());
       return started.get();
     }), message -> {
-      if (message.startsWith("proxy started port=")) {
-        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
-            .split(" ")[0]));
-      }
+      recordSocket(message, ports);
       if (message.startsWith("sandboxed process started")) {
         throw startedFailure;
       }
@@ -165,7 +165,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .isTrue();
     assertThat(ports)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(unloads)
         .hasValue(1);
@@ -295,17 +295,14 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       throws IOException {
     AtomicInteger unloads = new AtomicInteger();
     AtomicReference<Process> started = new AtomicReference<>();
-    List<Integer> ports = new ArrayList<>();
+    List<Path> ports = new ArrayList<>();
     CheckedFailure checked = new CheckedFailure("a consumer written in Kotlin may throw this");
 
     Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> {
       started.set(sleeping());
       return started.get();
     }), message -> {
-      if (message.startsWith("proxy started port=")) {
-        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
-            .split(" ")[0]));
-      }
+      recordSocket(message, ports);
       if (message.startsWith("sandboxed process started")) {
         checked.throwUndeclared();
       }
@@ -317,7 +314,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .isTrue();
     assertThat(ports)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(unloads)
         .hasValue(1);
@@ -330,7 +327,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       throws IOException {
     Path root = scratch.toRealPath();
     AtomicInteger unloads = new AtomicInteger();
-    List<Integer> ports = new ArrayList<>();
+    List<Path> ports = new ArrayList<>();
     CheckedFailure checked = new CheckedFailure("a consumer written in Kotlin may throw this");
     SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
         .sandboxRoot(root)
@@ -339,10 +336,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .controlPlaneHint(URI.create("http://127.0.0.1:9"))
         .build();
     SandboxedProcess process = TestHostTools.trustedLauncher(message -> {
-      if (message.startsWith("proxy started port=")) {
-        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
-            .split(" ")[0]));
-      }
+      recordSocket(message, ports);
       if (message.contains("relay stopped")) {
         checked.throwUndeclared();
       }
@@ -355,7 +349,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .isSameAs(checked);
     assertThat(ports)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(unloads)
         .hasValue(1);
@@ -1142,12 +1136,12 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   @Test
   void launchFailingWithAnErrorStopsItsProxyAndClosesItsSession(@TempDir Path scratch) throws IOException {
     AtomicInteger unloads = new AtomicInteger();
-    List<Integer> ports = new ArrayList<>();
+    List<Path> ports = new ArrayList<>();
     StubError failure = new StubError();
 
     Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
         () -> new StubProcess(Optional.empty())), message -> {
-          recordPort(message, "proxy started port=", ports);
+          recordSocket(message, ports);
           if (message.startsWith("sandboxed process started")) {
             throw failure;
           }
@@ -1157,7 +1151,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .isSameAs(failure);
     assertThat(ports)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(unloads)
         .hasValue(1);
@@ -1190,14 +1184,14 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   @Test
   void releaseWhoseRelayStopFailsStillStopsTheProxyAndClosesTheSession(@TempDir Path scratch) throws IOException {
     AtomicInteger unloads = new AtomicInteger();
-    List<Integer> proxyPorts = new ArrayList<>();
+    List<Path> proxyPorts = new ArrayList<>();
     List<Integer> relayPorts = new ArrayList<>();
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
     IllegalStateException relayStopFailure = new IllegalStateException("diagnostics failed on the relay stop");
 
     Throwable thrown = launched(withControlPlane(scratch), new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
         () -> new StubProcess(Optional.empty())), message -> {
-          recordPort(message, "proxy started port=", proxyPorts);
+          recordSocket(message, proxyPorts);
           recordPort(message, "control-plane relay started port=", relayPorts);
           if (message.startsWith("sandboxed process started")) {
             throw startedFailure;
@@ -1212,7 +1206,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .hasSuppressedException(relayStopFailure);
     assertThat(proxyPorts)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(relayPorts)
         .singleElement()
@@ -1227,14 +1221,14 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   @Test
   void releaseWhoseProcessDestroyFailsStillStopsTheRelayAndProxyAndClosesTheSession(@TempDir Path scratch) throws IOException {
     AtomicInteger unloads = new AtomicInteger();
-    List<Integer> proxyPorts = new ArrayList<>();
+    List<Path> proxyPorts = new ArrayList<>();
     List<Integer> relayPorts = new ArrayList<>();
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
     IllegalStateException destroyFailure = new IllegalStateException("destroy refused");
 
     Throwable thrown = launched(withControlPlane(scratch), new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
         () -> new StubProcess(Optional.of(destroyFailure), true)), message -> {
-          recordPort(message, "proxy started port=", proxyPorts);
+          recordSocket(message, proxyPorts);
           recordPort(message, "control-plane relay started port=", relayPorts);
           if (message.startsWith("sandboxed process started")) {
             throw startedFailure;
@@ -1246,7 +1240,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .hasSuppressedException(destroyFailure);
     assertThat(proxyPorts)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(relayPorts)
         .singleElement()
@@ -1263,12 +1257,12 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       @TempDir Path scratch
   ) throws IOException {
     AtomicInteger unloads = new AtomicInteger();
-    List<Integer> proxyPorts = new ArrayList<>();
+    List<Path> proxyPorts = new ArrayList<>();
     List<Integer> relayPorts = new ArrayList<>();
     IllegalStateException relayStopFailure = new IllegalStateException("diagnostics failed on the relay stop");
     IllegalStateException proxyStopFailure = new IllegalStateException("diagnostics failed on the proxy stop");
     BwrapSandboxedProcessLauncher launcher = TestHostTools.trustedLauncher(message -> {
-      recordPort(message, "proxy started port=", proxyPorts);
+      recordSocket(message, proxyPorts);
       recordPort(message, "control-plane relay started port=", relayPorts);
       if (message.startsWith("control-plane relay stopped")) {
         throw relayStopFailure;
@@ -1286,7 +1280,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .hasSuppressedException(proxyStopFailure);
     assertThat(proxyPorts)
         .singleElement()
-        .satisfies(port -> assertThat(listening(port))
+        .satisfies(socket -> assertThat(accepts(socket))
             .isFalse());
     assertThat(relayPorts)
         .singleElement()
@@ -1323,6 +1317,22 @@ class BwrapSandboxedProcessLauncherReleaseTest {
             .toFile())
         .controlPlaneHint(URI.create("http://127.0.0.1:9"))
         .build();
+  }
+
+  private static void recordSocket(String message, List<Path> sockets) {
+    String prefix = "proxy started unixDomainSocket=";
+    if (message.startsWith(prefix)) {
+      sockets.add(Path.of(message.substring(prefix.length())
+          .strip()));
+    }
+  }
+
+  private static boolean accepts(Path socket) {
+    try (SocketChannel probe = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+      return probe.connect(UnixDomainSocketAddress.of(socket));
+    } catch (IOException refused) {
+      return false;
+    }
   }
 
   private static void recordPort(String message, String prefix, List<Integer> ports) {

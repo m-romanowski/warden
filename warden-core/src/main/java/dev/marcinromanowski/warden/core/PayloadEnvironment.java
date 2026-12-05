@@ -5,19 +5,20 @@ import java.util.Map;
 
 final class PayloadEnvironment {
 
-  private static final String HTTP_PROXY = "HTTP_PROXY";
-  private static final String HTTPS_PROXY = "HTTPS_PROXY";
+  static final ProxyVariables LINUX = SandboxProxyEnvironment::linuxChildEnvironment;
+  static final ProxyVariables MACOS = SandboxProxyEnvironment::macOsChildEnvironment;
 
   private PayloadEnvironment() {
   }
 
-  static ProcessBuilder given(ProcessBuilder processBuilder, SandboxLaunchRequest request, String proxyUrl) {
+  static ProcessBuilder given(ProcessBuilder processBuilder, SandboxLaunchRequest request, ProxyVariables proxyVariables,
+      String proxyUrl) {
     Map<String, String> environment = processBuilder.environment();
     environment.keySet()
         .retainAll(request.inheritedEnvironmentVariables());
-    environment.putAll(request.environmentVariables());
-    environment.put(HTTP_PROXY, proxyUrl);
-    environment.put(HTTPS_PROXY, proxyUrl);
+    Map<String, String> given = proxyVariables.childEnvironment(environment, request.environmentVariables(), proxyUrl);
+    environment.clear();
+    environment.putAll(given);
     return processBuilder;
   }
 }

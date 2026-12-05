@@ -4,10 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -115,22 +118,28 @@ class BwrapArgvGeneratorTest {
   @Test
   void refusesMountsThatWouldReplaceThePrivateTemporaryFilesystem() {
     assertThatThrownBy(() -> generate(List.of(PathMount.readWrite(Path.of("/tmp")))))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("/tmp");
   }
 
   @Test
   void refusesMountsThatWouldReplaceTheReadOnlyBootstrap() {
     assertThatThrownBy(() -> generate(List.of(PathMount.readWrite(Path.of("/etc")))))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("/etc");
   }
 
   @Test
   void refusesMountsSittingAboveReservedPaths() {
     assertThatThrownBy(() -> generate(List.of(PathMount.readOnly(Path.of("/usr")))))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("/usr");
+  }
+
+  @Test
+  void unsharesTheNetworkNamespaceThatLeavesTheProxyBridgeTheOnlyRouteOut() {
+    assertThat(generate(List.of()))
+        .contains("--unshare-net");
   }
 
   @Test
@@ -156,7 +165,7 @@ class BwrapArgvGeneratorTest {
     PathMount mount = PathMount.readWrite(Path.of(mountPath));
 
     assertThatThrownBy(() -> generate(List.of(mount)))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("/var/lib/warden/sessions");
   }
 
@@ -176,8 +185,27 @@ class BwrapArgvGeneratorTest {
         Path.of(root), asThisMachineNamesItBecauseNoOtherPairIsAccepted(Path.of(root)), List.of(), TARGET_BINARY, PAYLOAD_SHELL,
         BRIDGE_MOUNT, COMMAND
     ))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("sandbox root " + root);
+  }
+
+  @Test
+  void refusesTheSandboxRootWhoseNameNowResolvesSomewhereOtherThanWhereItWasResolved(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path root = Files.createDirectory(tempDirParameter.toRealPath()
+        .resolve("root"));
+    Path elsewhere = Files.createDirectory(tempDirParameter.toRealPath()
+        .resolve("elsewhere"));
+
+    assertThatThrownBy(() -> BwrapArgvGenerator.generate(
+        root, elsewhere, List.of(), TARGET_BINARY, PAYLOAD_SHELL, BRIDGE_MOUNT, COMMAND
+    ))
+        .isInstanceOfSatisfying(
+            SandboxRuleRejectedException.class,
+            refusal -> assertThat(refusal.targetPattern())
+                .isEqualTo(root.toString())
+        )
+        .hasMessageContaining("now names " + root);
   }
 
   @Test
@@ -188,7 +216,7 @@ class BwrapArgvGeneratorTest {
         .isNotEmpty();
     assertThat(resolvedElsewhere)
         .allSatisfy(resolved -> assertThatThrownBy(() -> generateRootedAt(resolved))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SandboxRuleRejectedException.class)
             .hasMessageContaining("sandbox root " + resolved)
         );
   }
@@ -197,7 +225,7 @@ class BwrapArgvGeneratorTest {
   @ValueSource(strings = {"/", "/proc", "/dev", "/tmp", "/var/lib/warden/sessions"})
   void refusesTheDeclaredMountThatWouldShadowItsOwnSetup(String mount) {
     assertThatThrownBy(() -> generate(List.of(PathMount.readOnly(Path.of(mount)))))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("path mount " + mount);
   }
 

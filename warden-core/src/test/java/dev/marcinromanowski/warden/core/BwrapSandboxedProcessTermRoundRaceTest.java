@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -55,7 +56,7 @@ class BwrapSandboxedProcessTermRoundRaceTest {
 
   @BeforeEach
   void startTheProxy() {
-    proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {});
+    proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test", message -> {});
   }
 
   @AfterEach
@@ -200,7 +201,8 @@ class BwrapSandboxedProcessTermRoundRaceTest {
         .sessionId());
     BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, () -> {},
         sessionId -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(diagnostics)));
-    return new BwrapSandboxedProcess(direct, NoNamespace.end(), proxy, Optional.empty(), session, Optional.empty(), NO_VIEW);
+    return new BwrapSandboxedProcess(direct, NoNamespace.end(), TestReservations.unbudgeted(proxy), Optional.empty(), session,
+        Optional.empty(), NO_VIEW);
   }
 
   private static void awaitQuietly(CyclicBarrier barrier) {

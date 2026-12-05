@@ -101,7 +101,11 @@ class PidfdStateTest {
     List<String> sites = new CopyOnWriteArrayList<>();
     try (Stream<Path> sources = Files.list(core)) {
       for (Path source : sources.toList()) {
-        Matcher found = close.matcher(Files.readString(source));
+        String text = Files.readString(source);
+        if (!text.contains("PidfdBinding binding")) {
+          continue;
+        }
+        Matcher found = close.matcher(text);
         while (found.find()) {
           sites.add(source.getFileName()
               .toString());

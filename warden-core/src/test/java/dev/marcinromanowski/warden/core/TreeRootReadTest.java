@@ -153,7 +153,7 @@ class TreeRootReadTest {
         .mapToLong(clause -> clause.length() + 1)
         .sum();
     long fixedBytes = OsSandboxedProcessLauncher.argumentBytes(OsSandboxedProcessLauncher.processBuilder(
-        requestWith(trees, ""), List.of("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", "true"), PROXY_PORT));
+        requestWith(trees, ""), List.of("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", "true"), "http://127.0.0.1:" + PROXY_PORT));
     long budget = OsSandboxedProcessLauncher.MACOS_ARGUMENT_LIMIT - OsSandboxedProcessLauncher.ARGUMENT_MARGIN;
 
     assertThat(linesEndingWith(profile, MAC_REASON))

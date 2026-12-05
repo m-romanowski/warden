@@ -3,9 +3,12 @@ package dev.marcinromanowski.warden.api;
 import java.io.Serial;
 
 /**
- * Thrown when something a caller supplied cannot be turned into a profile for the current platform,
- * so the launch is refused rather than quietly given a different meaning. A mount or sandbox root
- * that would shadow a path warden itself binds raises {@link IllegalArgumentException} instead.
+ * Thrown when a launch refuses something its caller supplied rather than quietly giving it a
+ * different meaning: a rule, a mount or the sandbox root the current platform cannot honour, or a
+ * mount or root that would shadow a path warden itself binds. Every refusal a launch makes of its
+ * caller's request raises this type, so a caller catching {@link SandboxEstablishmentException} sees
+ * each of them. An environment variable warden sets itself is refused earlier, when the request is
+ * built, with an {@link IllegalArgumentException}.
  */
 public class SandboxRuleRejectedException extends SandboxEstablishmentException {
 
@@ -20,7 +23,11 @@ public class SandboxRuleRejectedException extends SandboxEstablishmentException 
     this.targetPattern = targetPattern;
   }
 
-  /** The pattern of the rule that was refused, or the path, when a mount or the root was. */
+  /**
+   * What was refused: a rule's pattern or reason, or a mount's or the root's path.
+   *
+   * @return the refused value
+   */
   public String targetPattern() {
     return targetPattern;
   }

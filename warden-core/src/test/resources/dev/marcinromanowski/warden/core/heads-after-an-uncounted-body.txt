@@ -1,0 +1,209 @@
+GET /x HTTP/1.0
+GET  /x HTTP/1.0
+GET   /x   HTTP/1.0
+GET /x?q=1 HTTP/1.0
+GET ?x HTTP/1.0
+GET ;x HTTP/1.0
+GET #x HTTP/1.0
+GET x HTTP/1.0
+GET x/y HTTP/1.0
+GET .x HTTP/1.0
+GET %2fx HTTP/1.0
+GET * HTTP/1.0
+GET  * HTTP/1.0
+OPTIONS * HTTP/1.0
+OPTIONS * HTTP/1.1\r\nHost: a.example:81
+GET //x/y HTTP/1.0
+GET ///x HTTP/1.0
+GET //a.example:4294967377/y HTTP/1.0
+GET /x HTTP/1.1\r\nHost: a.example
+GET /x HTTP/1.1\r\nHost: a.example:81
+GET  /x  HTTP/1.1\r\nHost: a.example:81
+GET x HTTP/1.1\r\nHost: a.example
+GET * HTTP/1.1\r\nHost: a.example
+GET ?x HTTP/1.1\r\nHost: a.example
+GET ;x HTTP/1.1\r\nHost: a.example
+GET //x/y HTTP/1.1\r\nHost: a.example
+GET http:/x HTTP/1.1\r\nHost: a.example:81
+GET http:x HTTP/1.1\r\nHost: a.example:81
+GET http: HTTP/1.1\r\nHost: a.example:81
+GET http:/x HTTP/1.0
+GET http:x HTTP/1.0
+GET http: HTTP/1.0
+GET http:/ HTTP/1.0
+GET http:// HTTP/1.0
+GET http:///x HTTP/1.0
+GET http:///x HTTP/1.1\r\nHost: a.example:81
+GET http://?x HTTP/1.0
+GET http://# HTTP/1.0
+GET http://a.example HTTP/1.0
+GET  http://a.example  HTTP/1.0
+GET HTTP://A.EXAMPLE/x HTTP/1.0
+GET hTTp://a.example:81/x HTTP/1.0
+GET ftp://a.example/x HTTP/1.0
+GET https://a.example/x HTTP/1.0
+GET ws://a.example/x HTTP/1.0
+GET ftp:/x HTTP/1.1\r\nHost: a.example
+GET http://a.example/x?q=dropped HTTP/1.0
+GET http://a.example/x#f HTTP/1.0
+GET http://a.example?q HTTP/1.0
+GET http://u@a.example:81/x HTTP/1.0
+GET http://u:p@a.example:81/x HTTP/1.0
+GET http://a.example:81@b.example:82/x HTTP/1.0
+GET http://a.example:81@b.example/x HTTP/1.0
+GET http://%61.example:81/x HTTP/1.0
+GET http://a%2eexample:81/x HTTP/1.0
+GET http://[2001:db8::8]/x HTTP/1.0
+GET http://[2001:db8::8]:81/x HTTP/1.0
+GET http://[2001:DB8:0::8]:81/x HTTP/1.0
+GET http://[2001:db8::8]:/x HTTP/1.0
+GET http://[2001:db8::8]:4294967377/x HTTP/1.0
+GET http://[2001:db8::8]:0/x HTTP/1.0
+GET http://u@[2001:db8::8]:4294967377/x HTTP/1.0
+GET http://[2001:db8::8]x:81/ HTTP/1.0
+GET http://2001:db8::8:81/x HTTP/1.0
+GET http://a.example:/x HTTP/1.0
+GET http://a.example:0/x HTTP/1.0
+GET http://a.example:00/x HTTP/1.0
+GET http://a.example:1/x HTTP/1.0
+GET http://a.example:00081/x HTTP/1.0
+GET http://a.example:000081/x HTTP/1.0
+GET http://a.example:65535/x HTTP/1.0
+GET http://a.example:065535/x HTTP/1.0
+GET http://a.example:65536/x HTTP/1.0
+GET http://a.example:99999/x HTTP/1.0
+GET http://a.example:100000/x HTTP/1.0
+GET http://a.example:2147483647/x HTTP/1.0
+GET http://a.example:2147483648/x HTTP/1.0
+GET http://a.example:4294967295/x HTTP/1.0
+GET http://a.example:4294967296/x HTTP/1.0
+GET http://a.example:4294967376/x HTTP/1.0
+GET http://a.example:4294967377/x HTTP/1.0
+GET http://a.example:4294967377 HTTP/1.0
+GET http://a.example:4294967377?q HTTP/1.0
+GET http://a.example:4294967377#f HTTP/1.0
+GET http://a.example:18446744073709551697/x HTTP/1.0
+GET http://a.example:+81/x HTTP/1.0
+GET http://a.example:-81/x HTTP/1.0
+GET http://a.example:81a/x HTTP/1.0
+GET http://a.example:0x51/x HTTP/1.0
+GET http://a.example:81:82/x HTTP/1.0
+GET http://a.example:81;x/ HTTP/1.0
+GET http://a.example:81,/ HTTP/1.0
+GET http://a.example:8%31/x HTTP/1.0
+GET http://a.example:4294967377/x:81 HTTP/1.0
+GET http://a.example/x:99999 HTTP/1.0
+GET http://a.example?x:99999 HTTP/1.0
+GET http://a.example#x:99999 HTTP/1.0
+GET http://a.example:81?x@b:99999 HTTP/1.0
+GET http://a.example:81/x@b:99999 HTTP/1.0
+GET http://u:4294967377@a.example:81/x HTTP/1.0
+GET http://u:99999@a.example/x HTTP/1.0
+GET /x HTTP/1.1\r\nHost: a.example:
+GET /x HTTP/1.1\r\nHost: a.example:0
+GET /x HTTP/1.1\r\nHost: a.example:00081
+GET /x HTTP/1.1\r\nHost: a.example:000081
+GET /x HTTP/1.1\r\nHost: a.example:065535
+GET /x HTTP/1.1\r\nHost: a.example:65536
+GET /x HTTP/1.1\r\nHost: a.example:+81
+GET /x HTTP/1.1\r\nHost: a.example:4294967377
+GET /x HTTP/1.1\r\nHost: [2001:db8::8]:81
+GET /x HTTP/1.1\r\nHost: [2001:db8::8]:4294967377
+GET /x HTTP/1.1\r\nHost: 2001:db8::8:81
+GET /x HTTP/1.1\r\nHost: 2001:db8::8
+GET /x HTTP/1.1\r\nHost: u@a.example:81
+GET /x HTTP/1.1\r\nHost: a.example:81/y
+GET /x HTTP/1.1\r\nHost: a.example:81?y
+GET /x HTTP/1.1\r\nHost: 
+GET /x HTTP/1.1
+GET http://a.example:81/x HTTP/1.1\r\nHost: a.example:81
+GET http://a.example:81/x HTTP/1.1\r\nHost: A.EXAMPLE:81
+GET http://a.example:81/x HTTP/1.1\r\nHost: a.example:00081
+GET http://a.example:00081/x HTTP/1.1\r\nHost: a.example:81
+GET http://a.example:81/x HTTP/1.1\r\nHost: b.example:81
+GET http://a.example:81/x HTTP/1.1\r\nHost: a.example
+GET http://a.example/x HTTP/1.1\r\nHost: a.example:80
+GET http://a.example:80/x HTTP/1.1\r\nHost: a.example
+GET http://a.example:65536/x HTTP/1.1\r\nHost: a.example
+GET http://a.example:4294967377/x HTTP/1.1\r\nHost: a.example:81
+GET http://a.example:81/x HTTP/1.1\r\nHost: a.example:4294967377
+GET http://[2001:db8::8]:81/x HTTP/1.1\r\nHost: 2001:db8::8:81
+GET http://[2001:db8::8]:81/x HTTP/1.1\r\nHost: [2001:db8::8]:81
+CONNECT a.example:81 HTTP/1.0
+CONNECT  a.example:81  HTTP/1.0
+CONNECT a.example:81 HTTP/1.1\r\nHost: a.example:81
+CONNECT a.example:81 HTTP/1.1\r\nHost: a.example
+CONNECT a.example:81 HTTP/1.1\r\nHost: A.EXAMPLE
+CONNECT a.example:81 HTTP/1.1\r\nHost: b.example
+CONNECT a.example:81 HTTP/1.1\r\nHost: a.example:82
+CONNECT a.example:81 HTTP/1.1\r\nHost: a.example:00081
+CONNECT a.example:81 HTTP/1.1\r\nHost: a.example:+81
+CONNECT a.example:81 HTTP/1.1\r\nHost: a.example:4294967377
+CONNECT a.example HTTP/1.0
+CONNECT a.example: HTTP/1.0
+CONNECT a.example:0 HTTP/1.0
+CONNECT a.example:00081 HTTP/1.0
+CONNECT a.example:000081 HTTP/1.0
+CONNECT a.example:+81 HTTP/1.0
+CONNECT a.example:65535 HTTP/1.0
+CONNECT a.example:65536 HTTP/1.0
+CONNECT a.example:4294967377 HTTP/1.0
+CONNECT a.example:81/x HTTP/1.0
+CONNECT a.example:81/x:82 HTTP/1.0
+CONNECT a.example:81?x HTTP/1.0
+CONNECT a.example:81#x HTTP/1.0
+CONNECT a.example:4294967377/x:82 HTTP/1.0
+CONNECT a.example:4294967377?x:82 HTTP/1.0
+CONNECT a.example:4294967377#x:82 HTTP/1.0
+CONNECT u@a.example:81 HTTP/1.0
+CONNECT u:p@a.example:81 HTTP/1.0
+CONNECT a.example:81@b.example:82 HTTP/1.0
+CONNECT a.example:4294967377@b.example:82 HTTP/1.0
+CONNECT http://a.example:81 HTTP/1.0
+CONNECT http://a.example:81/ HTTP/1.0
+CONNECT /x HTTP/1.0
+CONNECT * HTTP/1.0
+CONNECT : HTTP/1.0
+CONNECT :81 HTTP/1.0
+connect a.example:81 HTTP/1.0
+Connect a.example:81 HTTP/1.1\r\nHost: a.example:81
+connect [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:81
+CONNECT [2001:db8::8]:81 HTTP/1.0
+CONNECT [2001:db8::8] HTTP/1.0
+CONNECT [2001:db8::8]: HTTP/1.0
+CONNECT [2001:db8::8]:4294967377 HTTP/1.0
+CONNECT [2001:db8::8]:65536 HTTP/1.0
+CONNECT [2001:db8::8]:+81 HTTP/1.0
+CONNECT [2001:db8::8]:00081 HTTP/1.0
+CONNECT [2001:db8::8]:000081 HTTP/1.0
+CONNECT [2001:db8::8]:81/x HTTP/1.0
+CONNECT 2001:db8::8:81 HTTP/1.0
+CONNECT 2001:db8::8 HTTP/1.0
+CONNECT ::1 HTTP/1.0
+CONNECT ::ffff:127.0.0.1:81 HTTP/1.0
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:81
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: [2001:db8::8]
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:DB8::8:81
+CONNECT [2001:DB8::8]:81 HTTP/1.1\r\nHost: 2001:DB8::8:81
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8:0::8:81
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:82
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:00081
+CONNECT [2001:db8::8] HTTP/1.1\r\nHost: 2001:db8::8
+CONNECT [2001:db8::8]:00081 HTTP/1.1\r\nHost: 2001:db8::8:00081
+CONNECT [2001:db8::8]:+81 HTTP/1.1\r\nHost: 2001:db8::8:+81
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:81:
+CONNECT [::1]:81 HTTP/1.1\r\nHost: ::1:81
+CONNECT [::]:81 HTTP/1.1\r\nHost: :::81
+CONNECT [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:81\r\nHost: b.example
+GET [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:81
+POST [2001:db8::8]:81 HTTP/1.1\r\nHost: 2001:db8::8:81\r\nContent-Length: 0
+PRI * HTTP/2.0
+get http://a.example/x HTTP/1.0
+GÉT http://a.example/x HTTP/1.0
+GET http://a.example/x HTTP/1.2
+GET http://a.example/x http/1.0
+GET http://a.example/x\tHTTP/1.0
+GET\thttp://a.example/x HTTP/1.0
+GET http://a.example/x HTTP/1.0 
+ GET http://a.example/x HTTP/1.0
