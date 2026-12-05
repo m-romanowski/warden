@@ -1,4 +1,7 @@
+import dev.marcinromanowski.warden.buildlogic.KernelGate
 import dev.marcinromanowski.warden.buildlogic.KernelTestsExtension
+
+apply(plugin = "dev.marcinromanowski.warden.payload-loader")
 
 description = "Platform enforcement (macOS Seatbelt, Linux AppArmor+bwrap network bridge) implementing the warden-api contracts"
 
@@ -16,6 +19,34 @@ dependencies {
 
 configure<KernelTestsExtension> {
   processStartHelpers.from("src/test/java/dev/marcinromanowski/warden/core/TestProcesses.java")
+}
+
+val testPayloads = providers.exec {
+  commandLine(rootProject.file("scripts/provision-macos-test-payloads.sh").absolutePath, "--print-directory")
+}.standardOutput.asText.map { directory -> directory.trim() }
+
+tasks.named<Test>("test") {
+  inputs.file(rootProject.file("scripts/provision-macos-test-payloads.sh"))
+      .withPropertyName("payloadProvisioningScript")
+      .withPathSensitivity(PathSensitivity.NONE)
+}
+
+tasks.named<Jar>("jar") {
+  manifest {
+    attributes("Automatic-Module-Name" to "dev.marcinromanowski.warden.core")
+  }
+}
+
+tasks.withType<Test>().configureEach {
+  val coreJar = tasks.named<Jar>("jar").flatMap { jar -> jar.archiveFile }
+  inputs.file(coreJar)
+      .withPropertyName("coreJar")
+      .withPathSensitivity(PathSensitivity.NONE)
+  jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dwarden.coreJar=${coreJar.get().asFile.absolutePath}") })
+}
+
+tasks.withType<KernelGate>().configureEach {
+  jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dwarden.testPayloads=${testPayloads.get()}") })
 }
 
 tasks.register<Test>("benchmark") {

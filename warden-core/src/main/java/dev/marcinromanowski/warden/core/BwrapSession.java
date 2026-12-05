@@ -1,16 +1,32 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.SandboxEndScanKind;
+import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 record BwrapSession(
     Path root,
     BwrapSessionLock lock,
-    SandboxTimeouts timeouts
+    SandboxTimeouts timeouts,
+    Runnable unload,
+    SessionScan scan,
+    CloseDiagnostics diagnostics
 ) implements AutoCloseable {
 
   private static final String SESSION_SUBDIRECTORY = "session";
   private static final String TOOLS_SUBDIRECTORY = "tools";
+
+  BwrapSession(Path root, BwrapSessionLock lock, SandboxTimeouts timeouts, Consumer<String> diagnostics, Path sudo) {
+    this(root, lock, timeouts, () -> AppArmorSessionPolicy.unload(
+        root.getFileName()
+            .toString(),
+        timeouts,
+        sudo
+    ), SessionProcesses.onThisHost(), CloseDiagnostics.over(diagnostics));
+  }
 
   Path sessionDirectory() {
     return root.resolve(SESSION_SUBDIRECTORY);
@@ -22,12 +38,64 @@ record BwrapSession(
 
   @Override
   public void close() {
-    AppArmorSessionPolicy.unload(
-        root.getFileName()
-            .toString(),
-        timeouts
-    );
-    SandboxSessionDirectories.deleteQuietly(root);
-    lock.close();
+    close(outcome -> {});
+  }
+
+  void close(Consumer<SandboxEndScanOutcome> recorded) {
+    close(recorded, Optional.empty());
+  }
+
+  void close(Consumer<SandboxEndScanOutcome> recorded, Optional<String> keptThoughEmpty) {
+    release(recorded, keptThoughEmpty)
+        .ifPresent(why -> diagnostics.accept(keptReport(why)));
+  }
+
+  Optional<String> release() {
+    return release(outcome -> {});
+  }
+
+  Optional<String> release(Consumer<SandboxEndScanOutcome> recorded) {
+    return release(recorded, Optional.empty());
+  }
+
+  private Optional<String> release(Consumer<SandboxEndScanOutcome> recorded, Optional<String> keptThoughEmpty) {
+    SandboxEndScanOutcome outcome;
+    try {
+      outcome = scan.scan(String.valueOf(root.getFileName()));
+    } catch (RuntimeException | Error scanFailure) {
+      LaunchCleanup.releaseOnto(scanFailure, () -> recorded.accept(SandboxEndScanOutcome.unreadable("the scan threw " + scanFailure)),
+          lock::close);
+      throw scanFailure;
+    }
+    recorded.accept(outcome);
+    if (outcome.kind() != SandboxEndScanKind.EMPTY) {
+      lock.close();
+      return Optional.of(outcome.reason());
+    }
+    if (keptThoughEmpty.isPresent()) {
+      lock.close();
+      return keptThoughEmpty;
+    }
+    try {
+      unload.run();
+    } catch (RuntimeException | Error unloadFailure) {
+      LaunchCleanup.releaseOnto(unloadFailure, lock::close);
+      throw unloadFailure;
+    }
+    LaunchCleanup.runEach(() -> SandboxSessionDirectories.deleteQuietly(root), lock::close);
+    return Optional.empty();
+  }
+
+  static SandboxEndScanOutcome scanOf(SessionScan scan, String sessionId) {
+    try {
+      return scan.scan(sessionId);
+    } catch (RuntimeException scanFailure) {
+      return SandboxEndScanOutcome.unreadable("the scan threw " + scanFailure);
+    }
+  }
+
+  String keptReport(String why) {
+    return "kept sandbox session " + root.getFileName() + ": its profile stays loaded and its directory stays, because " + why
+        + ". A later open retries it.";
   }
 }

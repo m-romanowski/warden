@@ -9,9 +9,26 @@ says so. What each shape costs on each platform, row by row, is in [limits.md](l
 and there is no spelling that is safe to guess at. `/home/me/My*Project/**` is a rule over four
 hundred sibling directories if the `*` is a wildcard and a rule over one directory if it is part of
 that directory's real name. A translator handed the bare string picks one and says nothing.
-`RulePath.tree` is everything under one exact directory and not the directory entry itself, which is a
-rule of its own written with `literal`. `literal` and `tree` quote for the caller, and
-`quote` is public for a caller composing a pattern out of its own fragments and wildcards.
+`RulePath.tree` is everything under one exact directory. An ordinary allow carrying `READ` over a
+pattern ending in `/**` that names a directory's contents, a tree among them and `/**` itself not,
+also reads that directory, on both platforms, because a listing names only children the pattern
+already covers. Without it an agent cannot list the top of its own workspace. On macOS every ordinary
+allow over a tree but a `LOCK`-only one also gives that directory's metadata, see
+[macos-seatbelt.md](macos-seatbelt.md). On Linux a tree's directory inside the sandbox root can be
+entered and stat'ed under a `WRITE`-only tree, with no rule of its own, and is not listed. Writing,
+running or locking it stays a rule of its own written with `literal`. `literal` and `tree` quote for
+the caller, and `quote` is public for a caller composing a pattern out of its own fragments and
+wildcards.
+
+> `AppArmorTreeRootEnforcementTest.writeOnlyTreeRootIsAddressedWithoutRuleOfItsOwnButNotListed` in
+> Lima
+
+> `TreeRootReadTest`, whose rows are
+> `seatbeltReadsTheRootOfEveryReadTreeAsDirectoryAloneAfterTheOrdinaryAllowsAndBeforeTheFirstDeny`,
+> `appArmorListsTheRootOfEveryReadTreeWithTheListingModeAloneWhateverTheTreeCarries`,
+> `readsNoRootOfTreesThatCarryNoRead`, `readsNoRootFromDeniesAsksOrExceptions` and
+> `readsNoRootForTheTreeOverTheFileSystemRootOrPatternsWithoutContainer`, and in tart
+> `SeatbeltWorkingDirectoryEnforcementTest.shellEntersAndNamesItsGrantedRootWhetherOrNotTheCallerAddressesTheAncestorsOrGrantsTheRootItself`
 
 > `literalAndGlobDisagreeAboutTheWildcardAndAboutNothingElse`,
 > `readsTheEscapedWildcardAsTheCharacterItNames`,
@@ -76,9 +93,10 @@ pins against being renamed or removed, and against being created at that name, o
 pinned directory and on macOS where it is one exact path. Why the lock does not look at the deny's
 kinds is in [decisions.md](decisions.md).
 
-A pattern over a directory's contents never covers the directory itself, on either platform, so a
-deny over `<dir>/**` also carries a clause over `<dir>`, with the deny's own kinds: a write deny
-refuses creating or renaming onto it, and a read deny refuses listing it.
+A pattern over a directory's contents never covers the directory itself, on either platform, beyond
+the read and, on macOS, the metadata an ordinary allow derives for it above. So a deny over
+`<dir>/**` also carries a clause over `<dir>`, with the deny's own kinds: a write deny refuses
+creating or renaming onto it, and a read deny refuses listing it, the derived read included.
 
 What a deny naming `READ` or `EXTERNAL_DIRECTORY` adds on top, refusing deletion and creation at the
 names it covers, depends on whether it names one exact path and differs by platform. That table is in
@@ -147,9 +165,15 @@ whatever name the kernel presents still ends that way. See [deny-spellings.md](d
 
 ## The access kinds
 
-**`EXTERNAL_DIRECTORY`** over one exact path is addressable, not listable: grant it for the
-directories a confined process walks through on the way to somewhere allowed, and `READ` beside it
-for a listing. On an allow it hands out a file's bytes on Linux and its metadata alone on macOS.
+**`EXTERNAL_DIRECTORY`** over one exact path is addressable, not listable, and `READ` beside it
+gives a listing. The directories a confined process walks through on the way to an allowed path need
+no grant of it on macOS, where the profile addresses each directory above an ordinary allow itself,
+see [macos-seatbelt.md](macos-seatbelt.md). On an allow it hands out a file's bytes on Linux and its
+metadata alone on macOS.
+
+> `addressesEveryDirectoryFromTheTreeGrantUpToTheFileSystemRootAsDirectoryAlone`, and
+> `SeatbeltAncestorMetadataEnforcementTest.everyShellEntersAndListsItsGrantedRootWithNoAncestorTheCallerWrote`
+> in tart
 
 **`EXECUTE`** is distinct from `READ`: a readable path without it does not run. On a `DENY` it
 refuses running the path where it sits and leaves reading, copying and moving the file alone, so

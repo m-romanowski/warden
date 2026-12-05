@@ -1146,17 +1146,21 @@ class AppArmorProfileGeneratorEnforcementTest {
     Path tempDir = tempDirParameter.toRealPath();
     Path granted = Files.createDirectory(tempDir.resolve("granted"));
     Files.writeString(granted.resolve("inside.txt"), "CONTENT");
+    Path named = Files.createDirectory(tempDir.resolve("named"));
+    Files.writeString(named.resolve("inside.txt"), "CONTENT");
     Path elsewhere = Files.createDirectory(tempDir.resolve("elsewhere"));
     List<FilesystemRule> rules = List.of(
         rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.literal(granted.toString()), Decision.ALLOW),
         rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(granted), Decision.ALLOW),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.literal(named.toString()), Decision.ALLOW),
         rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.literal(elsewhere.toString()), Decision.ALLOW),
         rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(elsewhere), Decision.ALLOW)
     );
 
     try (LoadedAppArmorProfile profile = LoadedAppArmorProfile.load(rules)) {
       SandboxExecResult relocated = profile.run(MOVE_EXECUTABLE, granted.toString(), elsewhere + "/stolen");
-      SandboxExecResult listing = profile.run(LIST_EXECUTABLE, granted.toString());
+      SandboxExecResult namedRelocated = profile.run(MOVE_EXECUTABLE, named.toString(), elsewhere + "/stolen-named");
+      SandboxExecResult listing = profile.run(LIST_EXECUTABLE, named.toString());
       SandboxExecResult insideWork = profile.run(
           SHELL_EXECUTABLE, "-c",
           "mkdir " + granted + "/sub && touch " + granted + "/file && mv " + granted + "/file "
@@ -1167,12 +1171,41 @@ class AppArmorProfileGeneratorEnforcementTest {
           .matches(outcome -> outcome.exitCode() != 0);
       assertThat(granted)
           .exists();
+      assertThat(namedRelocated)
+          .matches(outcome -> outcome.exitCode() != 0);
+      assertThat(named)
+          .exists();
       assertThat(listing)
           .hasFieldOrPropertyWithValue("exitCode", 0);
       assertThat(listing.output())
           .contains("inside.txt");
       assertThat(insideWork)
           .hasFieldOrPropertyWithValue("exitCode", 0);
+    }
+  }
+
+  @Test
+  void readOverLiteralSpelledWithTrailingSeparatorListsTheDirectoryAndReadsNoFileInIt(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path directory = Files.createDirectory(tempDir.resolve("spelled"));
+    Files.writeString(directory.resolve("inside.txt"), "NOT-READ");
+    List<FilesystemRule> rules = List.of(
+        rule(Set.of(AccessKind.READ), RulePath.literal(directory + "/"), Decision.ALLOW)
+    );
+
+    try (LoadedAppArmorProfile profile = LoadedAppArmorProfile.load(rules)) {
+      SandboxExecResult listing = profile.run(LIST_EXECUTABLE, directory.toString());
+      SandboxExecResult read = profile.run(CAT_EXECUTABLE, directory.resolve("inside.txt")
+          .toString());
+
+      assertThat(listing)
+          .hasFieldOrPropertyWithValue("exitCode", 0);
+      assertThat(listing.output())
+          .contains("inside.txt");
+      assertThat(read.output())
+          .doesNotContain("NOT-READ");
     }
   }
 
@@ -1187,7 +1220,8 @@ class AppArmorProfileGeneratorEnforcementTest {
     Files.writeString(listed.resolve("inside.txt"), "ALSO-REACHED");
     List<FilesystemRule> rules = List.of(
         rule(Set.of(AccessKind.EXTERNAL_DIRECTORY), RulePath.literal(traversed.toString()), Decision.ALLOW),
-        rule(Set.of(AccessKind.READ), RulePath.tree(traversed), Decision.ALLOW),
+        rule(Set.of(AccessKind.READ), RulePath.literal(traversed.resolve("inside.txt")
+            .toString()), Decision.ALLOW),
         rule(Set.of(AccessKind.READ), RulePath.literal(listed.toString()), Decision.ALLOW)
     );
 
@@ -1314,7 +1348,7 @@ class AppArmorProfileGeneratorEnforcementTest {
   void carriesTheBraceInThePathWithoutPuttingOneInTheBodyThePrivilegedHelperReads() {
     String body = AppArmorProfileGenerator.sessionProfileBody(
         "warden-sandbox-test", List.of(allowRule(RulePath.tree("/workspace/e{f}g"))),
-        Optional.empty(), Optional.empty(), Optional.empty(),
+        Optional.empty(), Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
 

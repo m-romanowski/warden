@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -13,6 +14,8 @@ record AppArmorSessionProfileNames(
 ) {
 
   private static final String STACK_SEPARATOR = "//&";
+  private static final String SUBPROFILE_SEPARATOR = "//";
+  private static final String LABEL_MODE_OPENING = " (";
   private static final Pattern SESSION_ID = Pattern.compile("[0-9a-f]{32}");
 
   AppArmorSessionProfileNames {
@@ -25,9 +28,12 @@ record AppArmorSessionProfileNames(
   }
 
   static AppArmorSessionProfileNames forNewSession() {
-    String sessionId = UUID.randomUUID()
+    return of(UUID.randomUUID()
         .toString()
-        .replace("-", "");
+        .replace("-", ""));
+  }
+
+  static AppArmorSessionProfileNames of(String sessionId) {
     return new AppArmorSessionProfileNames(
         sessionId,
         "warden-bwrap-" + sessionId,
@@ -39,6 +45,15 @@ record AppArmorSessionProfileNames(
   static boolean isSessionId(String candidate) {
     return SESSION_ID.matcher(candidate)
         .matches();
+  }
+
+  boolean carriedBy(String label) {
+    String stripped = label.strip();
+    int mode = stripped.lastIndexOf(LABEL_MODE_OPENING);
+    String stack = mode < 0 ? stripped : stripped.substring(0, mode);
+    return Arrays.stream(stack.split(STACK_SEPARATOR))
+        .map(component -> component.split(SUBPROFILE_SEPARATOR, 2)[0])
+        .anyMatch(profile -> profile.equals(bwrapProfile) || profile.equals(unprivilegedProfile) || profile.equals(sessionProfile));
   }
 
   String stackedLabel() {

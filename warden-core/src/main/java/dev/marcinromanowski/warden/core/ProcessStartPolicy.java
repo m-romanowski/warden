@@ -13,9 +13,13 @@ final class ProcessStartPolicy {
   }
 
   static void refuseWhereForbidden(Class<?> site, List<String> command) {
+    refuseWhereForbidden(site, command.getFirst());
+  }
+
+  static void refuseWhereForbidden(Class<?> site, String executable) {
     if (REFUSE.equals(System.getProperty(PROPERTY))) {
       throw new SandboxEstablishmentException(
-          PROPERTY + "=" + REFUSE + " forbids " + site.getSimpleName() + " starting " + Path.of(command.getFirst())
+          PROPERTY + "=" + REFUSE + " forbids " + site.getSimpleName() + " starting " + Path.of(executable)
               .getFileName()
       );
     }

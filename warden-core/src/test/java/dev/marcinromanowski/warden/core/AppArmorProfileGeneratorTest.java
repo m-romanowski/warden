@@ -267,7 +267,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ), RulePath.glob("/unrelated/**"), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
@@ -279,7 +278,6 @@ class AppArmorProfileGeneratorTest {
         .contains("/tmp/warden-session-xyz/control.sock rw,")
         .contains(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY + "/bridge-entrypoint.sh r,")
         .contains(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY + "/proxy.sock rw,")
-        .contains("/opt/tools/socat rix,")
         .doesNotContain("/tmp/warden-session-xyz/**")
         .doesNotContain(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY + "/**")
         .contains("deny /unrelated/** r,");
@@ -292,7 +290,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(),
         Optional.of(new BwrapSessionPaths(Path.of("/var/my sessions/xyz"), false)),
-        Optional.of(Path.of("/opt/my tools/soc*at")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
@@ -300,8 +297,7 @@ class AppArmorProfileGeneratorTest {
     assertThat(profile)
         .contains("/var/my\\040sessions/xyz/target-shell mrix,")
         .contains("/var/my\\040sessions/xyz/payload-shell mrix,")
-        .contains("/var/my\\040sessions/xyz/proxy.sock rw,")
-        .contains("/opt/my\\040tools/soc\\052at rix,");
+        .contains("/var/my\\040sessions/xyz/proxy.sock rw,");
   }
 
   @Test
@@ -310,7 +306,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), false)),
-        Optional.empty(),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
@@ -326,7 +321,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ), RulePath.glob("**/tmp/**"), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -342,7 +336,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(kind), RulePath.glob("/tmp/**"), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -356,7 +349,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ), RulePath.glob("/tmp/*/.env"), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
@@ -373,7 +365,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ), RulePath.glob(pattern), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -387,11 +378,41 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.glob(pattern), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
         .doesNotThrowAnyException();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"**/sleep", "**/socat", "/tmp/warden-sandbox-bridge/sleep", "/tmp/warden-session-xyz/socat"})
+  void carriesTheCallerDenyOverThePlumbingToolsTheBridgeBindsInPlace(String pattern) {
+    assertThatCode(() -> AppArmorProfileGenerator.generate(
+        PROFILE_NAME,
+        List.of(rule(Set.of(AccessKind.READ, AccessKind.EXECUTE), RulePath.glob(pattern), Decision.DENY)),
+        Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
+        Optional.empty(),
+        BwrapArgvGenerator.pathsThisBootstrapMountsOver()
+    ))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void carriesTheCallerDenyOverTheInstalledSocatAndGrantsItNothing() {
+    String profile = AppArmorProfileGenerator.generate(
+        PROFILE_NAME,
+        List.of(rule(Set.of(AccessKind.READ, AccessKind.EXECUTE), RulePath.literal("/usr/bin/socat1"), Decision.DENY)),
+        Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
+        Optional.empty(),
+        BwrapArgvGenerator.pathsThisBootstrapMountsOver()
+    );
+
+    assertThat(profile.lines()
+        .filter(line -> line.contains("/usr/bin/socat1"))
+        .toList())
+        .isNotEmpty()
+        .allMatch(line -> line.strip()
+            .startsWith("deny "));
   }
 
   @Test
@@ -402,7 +423,6 @@ class AppArmorProfileGeneratorTest {
             Set.of(AccessKind.READ), RulePath.literal("/tmp/warden-session-xyz/payload-shell"), Decision.DENY
         )),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -420,7 +440,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ), RulePath.literal(target), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -434,7 +453,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ), RulePath.glob("/tmp/*/proxy.sock"), Decision.DENY)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -448,7 +466,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
@@ -522,7 +539,6 @@ class AppArmorProfileGeneratorTest {
             Decision.ALLOW_EXCEPTION
         )),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
@@ -535,7 +551,6 @@ class AppArmorProfileGeneratorTest {
     String profile = AppArmorProfileGenerator.generate(
         PROFILE_NAME,
         List.of(),
-        Optional.empty(),
         Optional.empty(),
         Optional.of("a-bwrap//&" + PROFILE_NAME + "//&z-unpriv"),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
@@ -584,13 +599,14 @@ class AppArmorProfileGeneratorTest {
   }
 
   @Test
-  void leavesRecursivePatternsAloneBecauseTheyAlreadySpanDirectoryNames() {
+  void readTreeListsItsContainerAndGivesTheRecursivePatternNoDirectoryForm() {
     FilesystemRule recursive = rule(Set.of(AccessKind.READ), RulePath.glob("/workspace/**"), Decision.ALLOW);
 
     String profile = generate(List.of(recursive));
 
     assertThat(profile)
         .contains("allow /workspace/** r,")
+        .contains("allow /workspace/ r,")
         .doesNotContain("allow /workspace/**/ r,");
   }
 
@@ -761,7 +777,6 @@ class AppArmorProfileGeneratorTest {
             rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(Path.of("/workspace")), Decision.ALLOW)
         ),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.empty(),
         keptWithTheWorkspaceRootTheWayEveryLaunchSuppliesIt()
     );
@@ -1151,7 +1166,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         List.of(rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree("/workspace"), Decision.ALLOW)),
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.of("stacked-label"),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
@@ -1409,7 +1423,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         rules,
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.of("warden-bwrap-xyz//&warden-unpriv-xyz//&warden-sandbox-xyz"),
         Set.copyOf(kept)
     );
@@ -1666,7 +1679,6 @@ class AppArmorProfileGeneratorTest {
         PROFILE_NAME,
         rules,
         Optional.of(new BwrapSessionPaths(Path.of("/tmp/warden-session-xyz"), true)),
-        Optional.of(Path.of("/opt/tools/socat")),
         Optional.of("warden-bwrap-xyz//&warden-unpriv-xyz//&warden-sandbox-xyz"),
         keptWithTheWorkspaceRootTheWayEveryLaunchSuppliesIt()
     );

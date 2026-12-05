@@ -2,11 +2,10 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
-import dev.marcinromanowski.warden.core.SeatbeltProfileGenerator.ServiceAccess;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,8 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -27,8 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class SeatbeltSignalScopeEnforcementTest {
 
-  private static final List<String> SIGNAL_TARGETS =
-      List.of("self", "children", "same-sandbox", "others");
+  private static final List<SeatbeltSignalTarget> SIGNAL_TARGETS = List.of(SeatbeltSignalTarget.values());
   private static final String SIGNAL_PROBE =
       """
       #include <errno.h>
@@ -60,10 +56,12 @@ class SeatbeltSignalScopeEnforcementTest {
           close(pipefd[0]);
           pid_t grandchild = fork();
           if (grandchild == 0) {
-            setsid();
+            if (setsid() < 0) _exit(67);
+            pid_t self = getpid();
+            write(pipefd[1], &self, sizeof(self));
+            close(pipefd[1]);
             rest();
           }
-          write(pipefd[1], &grandchild, sizeof(grandchild));
           close(pipefd[1]);
           rest();
         }
@@ -71,6 +69,8 @@ class SeatbeltSignalScopeEnforcementTest {
         pid_t grandchild = -1;
         if (read(pipefd[0], &grandchild, sizeof(grandchild)) != sizeof(grandchild)) return 66;
         close(pipefd[0]);
+        printf("grandchild-session-leader=%d\\n", getsid(grandchild) == grandchild);
+        fflush(stdout);
         send_signal("own-child", child, SIGTERM);
         send_signal("own-grandchild-setsid", grandchild, SIGKILL);
         send_signal("sibling-session", (pid_t)strtol(argv[1], NULL, 10), SIGTERM);
@@ -80,62 +80,73 @@ class SeatbeltSignalScopeEnforcementTest {
       }
       """;
 
-  private ServiceAccess previousAccess;
-  private String previousSignalTarget;
-
-  @BeforeEach
-  void rememberProfileSettings() {
-    previousAccess = SeatbeltProfileGenerator.serviceAccess;
-    previousSignalTarget = SeatbeltProfileGenerator.signalTarget;
-  }
-
-  @AfterEach
-  void restoreProfileSettings() {
-    SeatbeltProfileGenerator.serviceAccess = previousAccess;
-    SeatbeltProfileGenerator.signalTarget = previousSignalTarget;
-  }
-
   @Test
-  void sameSandboxLetsAPayloadStopItsChildAndSetsidGrandchildButNothingOutsideItsSession(
-      @TempDir Path scratchParameter) throws IOException {
+  void sameSandboxSignalReachesThePayloadsChildAndSetsidGrandchildAndNothingOutsideItsSession(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
     Path probe = ServiceRoutes.compile(scratch, "signal-probe", SIGNAL_PROBE);
     SignalOutcome control = runControl(probe);
-    SignalOutcome sandboxed = runSandboxed(probe, scratch, "same-sandbox");
+    SignalOutcome sandboxed = runSandboxed(probe, scratch, SeatbeltServiceGrants.DECIDED);
 
     assertThat(control.probe())
+        .contains("grandchild-session-leader=1")
         .contains("own-child=0 errno=0")
         .contains("own-grandchild-setsid=0 errno=0")
         .contains("sibling-session=0 errno=0")
         .contains("outside-session=0 errno=0");
     assertThat(sandboxed.probe())
+        .contains("grandchild-session-leader=1")
         .contains("own-child=0 errno=0")
         .contains("own-grandchild-setsid=0 errno=0")
         .contains("sibling-session=-1 errno=1")
         .contains("outside-session=-1 errno=1");
-    assertThat(sandboxed.siblingAlive()).isTrue();
-    assertThat(sandboxed.outsideAlive()).isTrue();
+    assertThat(sandboxed.siblingAlive())
+        .isTrue();
+    assertThat(sandboxed.outsideAlive())
+        .isTrue();
   }
 
   @Test
-  void everyAcceptedSignalTargetIsClassifiedAgainstDescendantsAndOutsideProcesses(
-      @TempDir Path scratchParameter) throws IOException {
+  void everyAcceptedSignalTargetIsClassifiedAgainstDescendantsAndOutsideProcesses(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
     Path probe = ServiceRoutes.compile(scratch, "signal-target-survey", SIGNAL_PROBE);
     Map<String, String> accepted = new LinkedHashMap<>();
-    for (String target : SIGNAL_TARGETS) {
+    for (SeatbeltSignalTarget target : SIGNAL_TARGETS) {
       try {
-        SignalOutcome outcome = runSandboxed(probe, scratch, target);
-        accepted.put(target, outcome.probe());
-        System.out.println("[signal target=" + target + "] " + outcome.probe().replace('\n', ' '));
-      } catch (dev.marcinromanowski.warden.api.SandboxEstablishmentException rejected) {
+        SignalOutcome outcome =
+            runSandboxed(probe, scratch, ServiceGrants.signalling(SeatbeltServiceGrants.DECIDED, target));
+        accepted.put(target.sbplName(), outcome.probe());
+        String flattened = outcome.probe()
+            .replace('\n', ' ');
+        System.out.println("[signal target=" + target + "] " + flattened);
+      } catch (SandboxEstablishmentException rejected) {
         System.out.println("[signal target=" + target + "] rejected=" + rejected.getMessage());
       }
     }
 
-    assertThat(accepted).containsKeys("self", "children");
+    assertThat(accepted)
+        .containsOnlyKeys("self", "children", "same-sandbox", "others");
+    assertThat(accepted.values())
+        .allSatisfy(row -> assertThat(row)
+            .contains("grandchild-session-leader=1"));
+    assertThat(accepted.get("self"))
+        .contains("own-child=-1 errno=1")
+        .contains("own-grandchild-setsid=-1 errno=1")
+        .contains("sibling-session=-1 errno=1")
+        .contains("outside-session=-1 errno=1");
+    assertThat(accepted.get("children"))
+        .contains("own-child=0 errno=0")
+        .contains("own-grandchild-setsid=-1 errno=1")
+        .contains("sibling-session=-1 errno=1")
+        .contains("outside-session=-1 errno=1");
     assertThat(accepted.get("same-sandbox"))
         .contains("own-child=0 errno=0")
+        .contains("own-grandchild-setsid=0 errno=0")
+        .contains("sibling-session=-1 errno=1")
+        .contains("outside-session=-1 errno=1");
+    assertThat(accepted.get("others"))
+        .contains("own-child=-1 errno=1")
         .contains("own-grandchild-setsid=0 errno=0")
         .contains("sibling-session=-1 errno=1")
         .contains("outside-session=-1 errno=1");
@@ -146,9 +157,7 @@ class SeatbeltSignalScopeEnforcementTest {
     Process outside = TestProcesses.start(List.of("/bin/sleep", "30"));
     try {
       SandboxExecResult result =
-          TestProcesses.run(
-              List.of(
-                  probe.toString(), Long.toString(sibling.pid()), Long.toString(outside.pid())));
+          TestProcesses.run(List.of(probe.toString(), Long.toString(sibling.pid()), Long.toString(outside.pid())));
       return new SignalOutcome(result.output(), sibling.isAlive(), outside.isAlive());
     } finally {
       sibling.destroyForcibly();
@@ -156,34 +165,37 @@ class SeatbeltSignalScopeEnforcementTest {
     }
   }
 
-  private static SignalOutcome runSandboxed(Path probe, Path workspace, String target)
-      throws IOException {
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.signalTarget = target;
+  private static SignalOutcome runSandboxed(Path probe, Path workspace, SeatbeltServiceGrants grants) throws IOException {
     Process outside = TestProcesses.start(List.of("/bin/sleep", "30"));
     Path siblingLog = Files.createTempFile(workspace, "signal-sibling-", ".log");
-    SandboxLaunchRequestBuilder siblingRequest =
-        SandboxLaunchRequest.command(List.of("/bin/sleep", "30"))
-            .sandboxRoot(workspace)
-            .workingDirectory(workspace.toFile())
-            .logFile(siblingLog.toFile());
-    ServiceRoutes.workspaceRules(workspace).forEach(siblingRequest::filesystemRule);
-    try (SandboxedProcess sibling =
-        new OsSandboxedProcessLauncher().launch(siblingRequest.build())) {
+    SandboxLaunchRequestBuilder siblingRequest = SandboxLaunchRequest.command(List.of("/bin/sleep", "30"))
+        .sandboxRoot(workspace)
+        .workingDirectory(workspace.toFile())
+        .logFile(siblingLog.toFile());
+    ServiceRoutes.workspaceRules(workspace)
+        .forEach(siblingRequest::filesystemRule);
+    OsSandboxedProcessLauncher launcher = ServiceRoutes.launcher(grants);
+    try (SandboxedProcess sibling = launcher.launch(siblingRequest.build())) {
+      ServiceRoutes.awaitExecutable(sibling.pid(), "/bin/sleep");
       List<String> command = new ArrayList<>();
       command.add(probe.toString());
       command.add(Long.toString(sibling.pid()));
       command.add(Long.toString(outside.pid()));
-      Outcome result =
-          ServiceRoutes.launch(
-              workspace, ServiceRoutes.workspaceRules(workspace), List.of(), Map.of(), command);
-      assertThat(result.exitCode()).isEqualTo(Optional.of(0));
+      ServiceRouteOutcome result = ServiceRoutes.launch(
+          grants,
+          workspace,
+          ServiceRoutes.workspaceRules(workspace),
+          List.of(),
+          Map.of(),
+          command
+      );
+
+      assertThat(result.exitCode())
+          .isEqualTo(Optional.of(0));
       return new SignalOutcome(result.output(), sibling.isAlive(), outside.isAlive());
     } finally {
       outside.destroyForcibly();
       Files.deleteIfExists(siblingLog);
     }
   }
-
-  private record SignalOutcome(String probe, boolean siblingAlive, boolean outsideAlive) {}
 }

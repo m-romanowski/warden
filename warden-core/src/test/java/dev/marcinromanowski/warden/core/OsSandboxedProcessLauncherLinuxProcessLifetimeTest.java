@@ -23,6 +23,9 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
 
+  @TempDir
+  static Path logs;
+
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
   private static final Duration BRIDGE_TIMEOUT = Duration.ofSeconds(20);
   private static final Duration TEARDOWN_GRACE = Duration.ofSeconds(5);
@@ -58,7 +61,7 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
   void leavesNothingRunningWhenTheCallerTearsTheSessionDownForcibly(
       @TempDir Path tempDirParameter
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-lifetime-forcible-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-lifetime-forcible-", ".log");
     String namespace;
 
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, Optional.empty(), "sleep 60")) {
@@ -78,7 +81,7 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
   void leavesNoHostProcessNameableFromInsideTheSandbox(
       @TempDir Path tempDirParameter
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-lifetime-pid-space-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-lifetime-pid-space-", ".log");
     long hostPid = ProcessHandle.current()
         .pid();
     String probe = String.join(
@@ -106,7 +109,7 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
       Optional<URI> controlPlaneHint,
       int expectedBridgeCount
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-lifetime-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-lifetime-", ".log");
 
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, controlPlaneHint, "sleep 3")) {
       String namespace = awaitSessionNamespace(process, logFile);
@@ -130,7 +133,7 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
             .sandboxRoot(workspaceRoot)
             .logFile(logFile.toFile());
     controlPlaneHint.ifPresent(builder::controlPlaneHint);
-    return new OsSandboxedProcessLauncher()
+    return new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
         .launch(builder.build());
   }
 

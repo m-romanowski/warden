@@ -2,14 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import static dev.marcinromanowski.warden.core.ServiceRoutes.DECOY;
 
-import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
-import dev.marcinromanowski.warden.api.RulePath;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
-import dev.marcinromanowski.warden.core.TlsProbeServer.Credentials;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -18,55 +11,9 @@ final class TlsPayloads {
 
   static final String COMMAND_LINE_TOOLS = ServicePayloads.COMMAND_LINE_TOOLS;
   static final String HOMEBREW = ServicePayloads.HOMEBREW;
-  static final String PROVISIONED = "/Users/admin/services-challenge-2";
-  static final String TOOLS = PROVISIONED + "/tools";
-  static final String PROBES = PROVISIONED + "/probes";
+  private static final String USER = System.getProperty("user.name");
 
-  private static final String AWAIT_THE_SERVER =
-      """
-      P=${HTTPS_PROXY##*:}; echo "$P" > tls-port; i=0
-      while [ ! -s tls-ready ] && [ $i -lt 150 ]; do /bin/sleep 0.1; i=$((i+1)); done
-      echo "server=$(cat tls-ready 2>/dev/null)"
-      unset HTTP_PROXY HTTPS_PROXY; export PROBE_PORT=$P
-      """;
-
-  private TlsPayloads() {}
-
-  record TlsPayload(
-      String name,
-      List<String> executables,
-      List<FilesystemRule> grants,
-      Map<String, String> environment,
-      Map<String, String> files,
-      String script,
-      List<String> expected) {
-
-    Outcome runIn(Path workspace, Credentials credentials) throws IOException {
-      credentials.copyInto(workspace);
-      for (Map.Entry<String, String> file : files.entrySet()) {
-        Files.writeString(workspace.resolve(file.getKey()), file.getValue());
-      }
-      List<FilesystemRule> rules = new ArrayList<>(ServiceRoutes.workspaceRules(workspace));
-      rules.addAll(grants);
-      rules.addAll(traversalOf(workspace));
-      grants.stream()
-          .filter(rule -> rule.target().namesOneExactPath())
-          .forEach(rule -> rules.addAll(traversalOf(rule.target().onlyPathNamed())));
-      try (TlsProbeServer server = TlsProbeServer.awaitingThePortIn(workspace, credentials)) {
-        Outcome raw =
-            ServiceRoutes.launch(
-                workspace,
-                rules,
-                List.of(),
-                environment,
-                List.of("/bin/sh", "-c", AWAIT_THE_SERVER + script + "\necho end=$?"));
-        String output = raw.output().replace(workspace.toString(), "WS");
-        if (server.port().isPresent()) {
-          output = output.replaceAll("\\b" + server.port().get() + "\\b", "PORT");
-        }
-        return new Outcome(raw.pid(), raw.lastPid(), raw.exitCode(), output);
-      }
-    }
+  private TlsPayloads() {
   }
 
   static List<TlsPayload> all() {
@@ -81,19 +28,23 @@ final class TlsPayloads {
         Map.of(),
         Map.of(),
         """
+        first_error() { "$@" 2> curl.err; status=$?; head -n 1 curl.err; return $status; }
         U="https://[::1]:$PROBE_PORT/probe"
-        /usr/bin/curl -sS -m 5 --cacert ca.pem "$U"; echo " curl-pinned=$?"
-        /usr/bin/curl -sS -m 5 -o /dev/null "$U"; echo "curl-default=$?"
+        first_error /usr/bin/curl -sS -m 5 --cacert ca.pem "$U"; echo " curl-pinned=$?"
+        first_error /usr/bin/curl -sS -m 5 -o /dev/null "$U"; echo "curl-default=$?"
         N="https://localhost:$PROBE_PORT/probe"; R="localhost:$PROBE_PORT:[::1]"
-        CURL_SSL_BACKEND=secure-transport /usr/bin/curl -sS -m 5 --resolve "$R" --cacert ca.pem "$N"; echo " curl-st-pinned=$?"
-        CURL_SSL_BACKEND=secure-transport /usr/bin/curl -sS -m 5 --resolve "$R" -o /dev/null "$N"; echo "curl-st-default=$?"
+        CURL_SSL_BACKEND=secure-transport first_error /usr/bin/curl -sS -m 5 --resolve "$R" --cacert ca.pem "$N"; echo " curl-st-pinned=$?"
+        CURL_SSL_BACKEND=secure-transport first_error /usr/bin/curl -sS -m 5 --resolve "$R" -o /dev/null "$N"; echo "curl-st-default=$?"
         """,
-        List.of("server=listening", "ok curl-pinned=0", "curl-default=60"));
+        List.of("server=listening", "ok curl-pinned=0", "curl-default=60"),
+        List.of("^ok curl-st-pinned=0$", "Invalid certificate chain$"),
+        List.of("^ curl-st-pinned=60$", "Couldn't understand the server certificate format$")
+    );
   }
 
   static TlsPayload git() {
-    String git = COMMAND_LINE_TOOLS + "/usr/bin/git";
-    String helper = COMMAND_LINE_TOOLS + "/usr/libexec/git-core/git-credential-osxkeychain";
+    String git = TestPayloads.git();
+    String helper = TestPayloads.provisioned(COMMAND_LINE_TOOLS + "/usr/libexec/git-core/git-credential-osxkeychain");
     return new TlsPayload(
         "git-tls",
         List.of(git, helper),
@@ -110,22 +61,34 @@ final class TlsPayloads {
         printf 'protocol=https\\nhost=example.invalid\\nusername=%3$s\\n\\n' | %2$s get; echo "osxkeychain-get=$?"
         """
             .formatted(git, helper, DECOY),
-        List.of("server=listening", "git-pinned=0", "git-default=128"));
+        List.of("server=listening", "git-pinned=0", "git-default=128"),
+        List.of("^git-st-pinned=0$", "Invalid certificate chain$", "^osxkeychain-get=0$"),
+        List.of(
+            "^git-st-pinned=128$",
+            "Couldn't understand the server certificate format$",
+            "^fatal: failed to get: -50$",
+            "^osxkeychain-get=128$"
+        )
+    );
   }
 
   static TlsPayload python() {
+    String python = TestPayloads.python();
     return new TlsPayload(
         "python-tls",
-        List.of(HOMEBREW + "/bin/python3"),
+        List.of(python),
         ServicePayloads.installGrants(HOMEBREW),
         Map.of(),
         Map.of("probe.py", PYTHON_PROBE),
-        HOMEBREW + "/bin/python3 -I probe.py",
-        List.of("server=listening", "https-pinned=200 ok", "truststore-pinned=200 ok"));
+        python + " -I probe.py",
+        List.of("server=listening", "https-pinned=200 ok", "truststore-pinned=200 ok", "user=" + USER),
+        List.of("^truststore-pinned=200 ok$", "^truststore-system=error .*certificate is not trusted"),
+        List.of("^truststore-(pinned|system)=error SSLCertVerificationError: \\('OSStatus -26276',\\)$")
+    );
   }
 
   static TlsPayload node() {
-    String node = HOMEBREW + "/opt/node@24/bin/node";
+    String node = TestPayloads.node();
     return new TlsPayload(
         "node-tls",
         List.of(node),
@@ -136,30 +99,38 @@ final class TlsPayloads {
             + " probe.cjs; "
             + node
             + " --use-system-ca -e \"console.log('use-system-ca-default-count=' +"
-            + " require('tls').getCACertificates('default').length)\"",
-        List.of("server=listening", "https-pinned=200 ok", "watch=event"));
+            + " require('tls')"
+            + ".getCACertificates('default').length)\"",
+        List.of("server=listening", "https-pinned=200 ok", "watch=event", "user=" + USER),
+        List.of("^watch=event$"),
+        List.of("^watch=error EMFILE$")
+    );
   }
 
   static TlsPayload bun() {
-    String bun = TOOLS + "/bun-darwin-aarch64/bun";
+    String bun = TestPayloads.bun();
     return new TlsPayload(
         "bun",
         List.of(bun),
-        installGrants(TOOLS),
-        Map.of(),
+        installGrants(TestPayloads.tools()),
+        Map.of("USER", USER),
         Map.of("probe.cjs", JS_PROBE),
         bun
             + " probe.cjs; NODE_USE_SYSTEM_CA=1 "
             + bun
             + " -e \"console.log('use-system-ca-default-count=' +"
-            + " require('tls').getCACertificates('default').length)\"",
-        List.of("server=listening", "https-pinned=200 ok", "watch=event"));
+            + " require('tls')"
+            + ".getCACertificates('default').length)\"",
+        List.of("server=listening", "https-pinned=200 ok", "watch=event", "user=" + USER),
+        List.of("^watch=event$"),
+        List.of("^watch=silent$")
+    );
   }
 
   static TlsPayload opencode() {
-    String opencode = TOOLS + "/opencode/opencode";
-    String git = COMMAND_LINE_TOOLS + "/usr/bin/git";
-    List<FilesystemRule> grants = new ArrayList<>(installGrants(TOOLS));
+    String opencode = TestPayloads.opencode();
+    String git = TestPayloads.git();
+    List<FilesystemRule> grants = new ArrayList<>(installGrants(TestPayloads.tools()));
     grants.addAll(ServicePayloads.installGrants(COMMAND_LINE_TOOLS));
     return new TlsPayload(
         "opencode",
@@ -178,44 +149,70 @@ final class TlsPayloads {
           OPENCODE_DISABLE_AUTOUPDATE=true /usr/bin/perl -e "$BOUNDED" 18 %1$s run --pure --print-logs \
           --log-level DEBUG "say hi" < /dev/null > ../run.log 2>&1
         echo "opencode-run=$?") 2>/dev/null
+        grep -q 'Error starting FSEvents stream' run.log && echo "fsevents-start-error=yes" || echo "fsevents-start-error=no"
         grep -o -i -E 'Error starting FSEvents stream|ERR_TLS[A-Z_]*|probe-unauthorized|watcher backend|failed to subscribe|failed to init watcher[a-z ]*|certificate[a-z ]*|unable to (get|verify)[a-z ]*|self.signed[a-z ]*|unknown authority|ECONNREFUSED|ECONNRESET|EPERM|EACCES|unable to connect' run.log | sort -u
-        (cd project && env HOME="$PWD/../home" TMPDIR="$PWD/../tmp" BUN_BE_BUN=1 /usr/bin/perl -e "$BOUNDED" 10 %1$s -e "console.log('be-bun-system-count=' + require('tls').getCACertificates('system').length)" 2>&1 | head -3) 2>/dev/null
+        (cd project && env HOME="$PWD/../home" TMPDIR="$PWD/../tmp" BUN_BE_BUN=1 /usr/bin/perl -e "$BOUNDED" 10 %1$s -e "console.log('be-bun-system-count=' + require('tls')\
+        .getCACertificates('system').length)" 2>&1 | head -3) 2>/dev/null
         """
             .formatted(opencode, git, DECOY, COMMAND_LINE_TOOLS),
-        List.of("server=listening", "watcher backend"));
+        List.of("server=listening", "watcher backend"),
+        List.of("^fsevents-start-error=no$"),
+        List.of("^fsevents-start-error=yes$", "^Error starting FSEvents stream$", "^failed to subscribe$")
+    );
   }
 
   static TlsPayload go() {
-    String probe = PROBES + "/goprobe";
+    String probe = TestPayloads.goProbe();
     return new TlsPayload(
         "go",
         List.of(probe),
-        installGrants(PROBES),
+        installGrants(TestPayloads.probes()),
         Map.of(),
         Map.of(),
-        "echo run=default; "
+        probe
+            + " | /usr/bin/sed 's/^/default /'; SSL_CERT_FILE=\"$PWD/ca.pem\" "
             + probe
-            + "; echo run=ssl-cert-file; SSL_CERT_FILE=\"$PWD/ca.pem\" "
-            + probe,
-        List.of("server=listening", "https-pinned=200 ok"));
+            + " | /usr/bin/sed 's/^/ssl-cert-file /'",
+        List.of(
+            "server=listening",
+            "default https-pinned=200 ok",
+            "ssl-cert-file https-system=200 ok",
+            "default user=" + USER + " groups="
+        ),
+        List.of("^default https-system=error .*x509: certificate signed by unknown authority$"),
+        List.of("^default https-system=error .*x509: OSStatus -26276$")
+    );
   }
 
   static TlsPayload rust() {
-    String probe = PROBES + "/rustprobe";
+    String probe = TestPayloads.rustProbe();
     return new TlsPayload(
         "rust",
         List.of(probe),
-        installGrants(PROBES),
+        installGrants(TestPayloads.probes()),
         Map.of(),
         Map.of(),
-        "echo run=default; "
+        probe
+            + " | /usr/bin/sed 's/^/default /'; SSL_CERT_FILE=\"$PWD/ca.pem\" "
             + probe
-            + "; echo run=ssl-cert-file; SSL_CERT_FILE=\"$PWD/ca.pem\" "
-            + probe,
+            + " | /usr/bin/sed 's/^/ssl-cert-file /'",
         List.of(
             "server=listening",
-            "webpki-pinned=HTTP/1.1 200 OK ok",
-            "platform-pinned=HTTP/1.1 200 OK ok"));
+            "default webpki-pinned=HTTP/1.1 200 OK ok",
+            "default platform-pinned=HTTP/1.1 200 OK ok",
+            "ssl-cert-file native-certs=1 errors=0"
+        ),
+        List.of(
+            "^(default|ssl-cert-file) platform-pinned=HTTP/1\\.1 200 OK ok$",
+            "^(default|ssl-cert-file) platform-system=error .*certificate is not trusted: -67843",
+            "^default native-certs=[1-9][0-9]* errors=0$"
+        ),
+        List.of(
+            "^(default|ssl-cert-file) platform-(pinned|system)=error invalid peer certificate: .*OSStatus -26276",
+            "^default native-certs=0 errors=2$",
+            "^default native-certs-error=failed to load (user|admin) trust settings: No keychain is available"
+        )
+    );
   }
 
   static TlsPayload java() {
@@ -227,21 +224,14 @@ final class TlsPayloads {
         Map.of(),
         Map.of("Probe.java", JAVA_PROBE),
         home + "/bin/java -Xshare:auto Probe.java",
-        List.of("server=listening", "https-pinned=200 ok"));
+        List.of("server=listening", "https-pinned=200 ok", "user=" + USER),
+        List.of("^KeychainStore-ROOT=[1-9][0-9]*$", "^tmpdir=/var/folders/"),
+        List.of("^KeychainStore-ROOT=0$", "^tmpdir=/var/tmp/$")
+    );
   }
 
   static List<FilesystemRule> installGrants(String tree) {
     return ServicePayloads.installGrants(tree);
-  }
-
-  private static List<FilesystemRule> traversalOf(Path directory) {
-    List<FilesystemRule> rules = new ArrayList<>();
-    for (Path ancestor = directory.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
-      rules.add(
-          FilesystemRule.allow(
-              RulePath.literal(ancestor), "payload: ancestor traversal", AccessKind.READ));
-    }
-    return rules;
   }
 
   static final String JS_PROBE =
@@ -270,11 +260,14 @@ final class TlsPayloads {
         try { count = tls.getCACertificates('system').length; } catch (e) { count = 'error ' + (e.code || e.message); }
         out.push('system-ca-count=' + count);
         await new Promise(done => dns.lookup('localhost', {all: true}, (e, addresses) => {
-          out.push('lookup-localhost=' + (e ? 'error ' + e.code : addresses.map(a => a.address).sort().join(',')));
+          out.push('lookup-localhost=' + (e ? 'error ' + e.code : addresses.map(a => a.address)\
+      .sort()\
+      .join(',')));
           done();
         }));
         try { out.push('user=' + os.userInfo().username); } catch (e) { out.push('user=error ' + e.code); }
-        out.push('tz=' + Intl.DateTimeFormat().resolvedOptions().timeZone);
+        out.push('tz=' + Intl.DateTimeFormat()\
+      .resolvedOptions().timeZone);
         await new Promise(done => {
           let finished = false, watcher;
           const finish = verdict => {
@@ -304,7 +297,8 @@ final class TlsPayloads {
               connection = http.client.HTTPSConnection("::1", port, context=context, timeout=5)
               connection.request("GET", "/probe")
               response = connection.getresponse()
-              print(f"{label}={response.status} {response.read().decode()}")
+              print(f"{label}={response.status} {response.read()\
+      .decode()}")
           except Exception as e:
               print(f"{label}=error {type(e).__name__}: {e}")
       get("https-pinned", ssl.create_default_context(cafile="ca.pem"))
@@ -376,7 +370,9 @@ final class TlsPayloads {
           System.out.println("locale=" + Locale.getDefault());
           try {
             System.out.println("lookup-localhost=" + Arrays.stream(InetAddress.getAllByName("localhost"))
-                .map(InetAddress::getHostAddress).sorted().toList());
+                .map(InetAddress::getHostAddress)\
+      .sorted()\
+      .toList());
           } catch (Exception e) {
             System.out.println("lookup-localhost=error " + e);
           }
@@ -385,14 +381,17 @@ final class TlsPayloads {
         static void get(String label, SSLSocketFactory factory, String port) {
           try {
             HttpsURLConnection connection = (HttpsURLConnection) URI.create("https://[::1]:" + port + "/probe")
-                .toURL().openConnection(Proxy.NO_PROXY);
+                .toURL()\
+      .openConnection(Proxy.NO_PROXY);
             connection.setSSLSocketFactory(factory);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(5000);
             int code = connection.getResponseCode();
-            System.out.println(label + "=" + code + " " + new String(connection.getInputStream().readAllBytes()));
+            System.out.println(label + "=" + code + " " + new String(connection.getInputStream()\
+      .readAllBytes()));
           } catch (Exception e) {
-            System.out.println(label + "=error " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            System.out.println(label + "=error " + e.getClass()\
+      .getSimpleName() + ": " + e.getMessage());
           }
         }
       }

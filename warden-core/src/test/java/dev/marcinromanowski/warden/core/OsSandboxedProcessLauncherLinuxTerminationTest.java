@@ -19,6 +19,9 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class OsSandboxedProcessLauncherLinuxTerminationTest {
 
+  @TempDir
+  static Path logs;
+
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
   private static final Duration READY_TIMEOUT = Duration.ofSeconds(20);
   private static final Duration POLL_INTERVAL = Duration.ofMillis(50);
@@ -48,7 +51,7 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
   void letsThePayloadsOwnTerminationHandlerRunToCompletion(
       @TempDir Path tempDirParameter
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-termination-handler-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-termination-handler-", ".log");
 
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, SHUTS_ITSELF_DOWN)) {
       awaitReady(logFile);
@@ -66,7 +69,7 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
   void reportsThePayloadsOwnExitCodeAfterItShutsItselfDown(
       @TempDir Path tempDirParameter
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-termination-exit-code-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-termination-exit-code-", ".log");
 
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, SHUTS_ITSELF_DOWN)) {
       awaitReady(logFile);
@@ -83,7 +86,7 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
   void runsThePayloadAsAnOrdinaryProcessBesideTheNamespacesOwnInit(
       @TempDir Path tempDirParameter
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-termination-pid-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-termination-pid-", ".log");
 
     try (
         SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, "echo " + READY_MARKER + "=$$")
@@ -99,7 +102,7 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
   void boundsTheGraceGivenToPayloadsThatNeverActOnTheRequest(
       @TempDir Path tempDirParameter
   ) throws IOException {
-    Path logFile = Files.createTempFile("warden-termination-ignored-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-termination-ignored-", ".log");
     SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, NEVER_ACTS_ON_THE_REQUEST);
 
     try {
@@ -117,7 +120,7 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
   }
 
   private static SandboxedProcess launch(Path workspaceRoot, Path logFile, String payload) {
-    return new OsSandboxedProcessLauncher()
+    return new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
         .launch(
             SandboxLaunchRequest.command("/bin/sh", "-c", payload)
                 .sandboxRoot(workspaceRoot)

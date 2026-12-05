@@ -33,23 +33,40 @@ final class AppArmorSessionPolicy {
       List<FilesystemRule> filesystemRules,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Path helperExecutable,
       SandboxTimeouts timeouts,
-      Set<Path> namespaceMountPoints
+      Set<Path> namespaceMountPoints,
+      Path sudo
+  ) {
+    load(filesystemRules, names, sessionPaths, timeouts, namespaceMountPoints, sudo, LoadedProfiles.ON_THIS_HOST);
+  }
+
+  static void load(
+      List<FilesystemRule> filesystemRules,
+      AppArmorSessionProfileNames names,
+      BwrapSessionPaths sessionPaths,
+      SandboxTimeouts timeouts,
+      Set<Path> namespaceMountPoints,
+      Path sudo,
+      Path loadedProfiles
   ) {
     String body = AppArmorProfileGenerator.sessionProfileBody(
         names.sessionProfile(),
         filesystemRules,
         Optional.of(sessionPaths),
-        Optional.of(helperExecutable),
         Optional.of(names.stackedLabel()),
         namespaceMountPoints
     );
-    PrivilegedProcesses.run(List.of(POLICY_HELPER.toString(), LOAD_ACTION, names.sessionId()), body, timeouts);
+    PrivilegedProcesses.run(sudo, List.of(POLICY_HELPER.toString(), LOAD_ACTION, names.sessionId()), body, timeouts);
+    LoadedProfiles.requireEnforced(loadedProfiles, names);
   }
 
-  static void unload(String sessionId, SandboxTimeouts timeouts) {
-    PrivilegedProcesses.run(List.of(POLICY_HELPER.toString(), UNLOAD_ACTION, sessionId), "", timeouts);
+  static void unload(String sessionId, SandboxTimeouts timeouts, Path sudo) {
+    unload(sessionId, timeouts, sudo, LoadedProfiles.ON_THIS_HOST);
+  }
+
+  static void unload(String sessionId, SandboxTimeouts timeouts, Path sudo, Path loadedProfiles) {
+    PrivilegedProcesses.runThroughInterrupts(sudo, List.of(POLICY_HELPER.toString(), UNLOAD_ACTION, sessionId), "", timeouts);
+    LoadedProfiles.requireAbsent(loadedProfiles, AppArmorSessionProfileNames.of(sessionId));
   }
 
   static void requireInstalled() {
@@ -150,6 +167,15 @@ final class AppArmorSessionPolicy {
 
   private static int uidOfThisProcess() throws IOException {
     return (int) Files.getAttribute(PROCESS_SELF, "unix:uid");
+  }
+
+  static int uidOfThisProcessOrRefuse() {
+    try {
+      return uidOfThisProcess();
+    } catch (IOException | UnsupportedOperationException unreadable) {
+      throw new SandboxEstablishmentException("warden cannot read which uid it runs as from " + PROCESS_SELF + ", so it cannot tell"
+          + " which host tools that uid could replace: " + unreadable);
+    }
   }
 
   static Optional<String> reachableOnlyByItsOwner(Path directory) {

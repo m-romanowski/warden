@@ -53,9 +53,10 @@ public final class RulePath {
   }
 
   /**
-   * Everything under one exact directory. The directory entry itself is a rule of its own - see
-   * {@link #literal} - because a pattern matching descendants does not match the directory a
-   * process has to open to reach them.
+   * Everything under one exact directory. An allow carrying {@code READ} also reads the directory
+   * itself, because listing it names only what the tree covers, and on macOS every allow over the
+   * tree but a {@code LOCK}-only one also gives the directory's metadata. Writing, running or locking
+   * the directory itself is a rule of its own - see {@link #literal}.
    */
   public static RulePath tree(String directory) {
     return glob(quote(Preconditions.nonBlank(directory, "directory")) + RECURSIVE_SUFFIX);
@@ -108,7 +109,10 @@ public final class RulePath {
         .allMatch(token -> token instanceof GlobLiteral);
   }
 
-  /** The one path {@link #namesOneExactPath} promises, escapes resolved back to characters. */
+  /**
+   * The one path {@link #namesOneExactPath} promises, escapes resolved back to characters, doubled
+   * separators collapsed and a trailing separator dropped.
+   */
   public Path onlyPathNamed() {
     if (!namesOneExactPath()) {
       throw new IllegalStateException(pattern + " carries a wildcard, so it names more than a path");

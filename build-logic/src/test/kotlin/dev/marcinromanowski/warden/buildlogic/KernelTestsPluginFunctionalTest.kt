@@ -89,6 +89,9 @@ class KernelTestsPluginFunctionalTest {
     )
   }
 
+  private fun perUserTemporaryDirectory(directory: File): String =
+      "tasks.withType(Test).configureEach { systemProperty 'java.io.tmpdir', '${directory.absolutePath}' }\n"
+
   private fun testClass(name: String, body: String) {
     write(
         "src/test/java/fx/$name.java",
@@ -118,6 +121,36 @@ class KernelTestsPluginFunctionalTest {
         "src/integrationTest/java/fx/$name.java",
         "package fx;\n\nimport dev.marcinromanowski.warden.kernelguard.KernelTest;\nimport org.junit.jupiter.api.*;\n\n$body\n",
     )
+  }
+
+  private fun libraryJar(vararg classesAndSources: String): File {
+    val sources = root.resolve("library-sources").apply { mkdirs() }
+    val outputs = root.resolve("library-classes").apply { mkdirs() }
+    val pairs = classesAndSources.toList().chunked(2)
+    val files = pairs.map { (classFile, source) ->
+      sources.resolve(classFile.removeSuffix(".class") + ".java")
+          .apply {
+            parentFile.mkdirs()
+            writeText(source)
+          }
+    }
+    val compiled = javax.tools.ToolProvider.getSystemJavaCompiler().run(
+        null,
+        null,
+        null,
+        *(listOf("-proc:none", "-d", outputs.absolutePath, "-cp", System.getProperty("fixture.test.libraries")) + files.map { file -> file.absolutePath })
+            .toTypedArray(),
+    )
+    assertThat(compiled).isZero()
+    val jar = root.resolve("library.jar")
+    java.util.jar.JarOutputStream(jar.outputStream()).use { out ->
+      pairs.forEach { (classFile, _) ->
+        out.putNextEntry(java.util.jar.JarEntry(classFile))
+        out.write(outputs.resolve(classFile).readBytes())
+        out.closeEntry()
+      }
+    }
+    return jar
   }
 
   private fun classesRunBy(task: String): Set<String> =
@@ -190,6 +223,130 @@ class KernelTestsPluginFunctionalTest {
         .isLessThan(output.indexOf("> Task :kernelEnforcementGate"))
   }
 
+  @ParameterizedTest(name = "{0}")
+  @CsvSource("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
+  fun `fails a gate whose JVM does not read as a gate, naming the marker arguments it reported`(variable: String) {
+    fixture()
+
+    val result = forked(githubHostedRunner + (variable to "-Dwarden.enforcementGate=false"), "kernelEnforcementGate")
+        .buildAndFail()
+
+    assertThat(result.output)
+        .contains(":kernelEnforcementGate ran in a JVM that does not read as a gate")
+        .containsPattern("reported 2 marker arguments: \\[-Dwarden.enforcementGate=\\w+, -Dwarden.enforcementGate=\\w+\\]")
+    assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
+  }
+
+  @Test
+  fun `passes a gate whose JVM reads as a gate and runs its kernel classes`() {
+    fixture()
+
+    forked(githubHostedRunner, "kernelEnforcementGate").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate"))
+        .containsExactlyInAnyOrder("KernelClassTest", "SubTest", "ContractTest", "OuterTest", "OuterTest\$Inner")
+  }
+
+  @Test
+  fun `fails a gate that runs nothing of a kernel class due on this platform, naming the class`() {
+    fixture()
+    listOf("KernelClassTest", "TaggedBase", "SubTest", "KernelContract", "ContractTest", "OuterTest")
+        .forEach { name -> root.resolve("src/test/java/fx/$name.java").delete() }
+    testClass("IdleKernelTest", "@KernelTest\nclass IdleKernelTest {\n  @Disabled @Test void idle() {}\n}")
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate").buildAndFail()
+
+    assertThat(result.output).contains(":kernelEnforcementGate ran nothing of fx.IdleKernelTest, which is due on")
+  }
+
+  @Test
+  fun `fails a gate whose JVM wrote its marker report somewhere else, after a run that left a report behind`() {
+    fixture()
+    forked(githubHostedRunner, "kernelEnforcementGate").build()
+    val elsewhere = root.resolve("elsewhere")
+        .apply { mkdirs() }
+
+    val result = forked(
+        githubHostedRunner + ("_JAVA_OPTIONS" to "-D${KernelEnvironment.ENFORCEMENT_GATE_REPORTS_PROPERTY}=${elsewhere.absolutePath}"),
+        "kernelEnforcementGate",
+    ).buildAndFail()
+
+    assertThat(result.output).contains(":kernelEnforcementGate has no report of the marker arguments its JVM received")
+  }
+
+  @Test
+  fun `fails a gate one of whose forked JVMs reports marker arguments that do not read as a gate, the first one passing`() {
+    fixture("tasks.named('kernelEnforcementGate') { forkEvery = 1 }\n")
+    testClass(
+        "LastReportTest",
+        "@KernelTest\nclass LastReportTest {\n  @Test void reports() throws Exception {\n" +
+            "    java.nio.file.Files.write(java.nio.file.Path.of(System.getProperty(\"" +
+            KernelEnvironment.ENFORCEMENT_GATE_REPORTS_PROPERTY + "\")).resolve(\"~last.markers\"),\n" +
+            "        java.util.List.of(\"-Dwarden.enforcementGate=true\", \"-Dwarden.enforcementGate=false\"));\n  }\n}",
+    )
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate").buildAndFail()
+
+    assertThat(result.output).contains(
+        "ran in a JVM that does not read as a gate: it reported 2 marker arguments: " +
+            "[-Dwarden.enforcementGate=true, -Dwarden.enforcementGate=false]",
+    )
+    assertThat(root.resolve("build/enforcement-gate-markers/kernelEnforcementGate")
+        .list()
+        .orEmpty()
+        .filter { name -> name != "~last.markers" })
+        .hasSizeGreaterThan(1)
+  }
+
+  @Test
+  fun `fails a gate that runs nothing of a kernel class enabled only on this platform, and passes one enabled only on the other`() {
+    val thisPlatform = if (System.getProperty("os.name").startsWith("Mac")) "MAC" else "LINUX"
+    val otherPlatform = if (thisPlatform == "MAC") "LINUX" else "MAC"
+    fixture()
+    testClass(
+        "ThisPlatformTest",
+        "@KernelTest\n@org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.$thisPlatform)\n" +
+            "class ThisPlatformTest {\n  @Disabled @Test void idle() {}\n}",
+    )
+    testClass(
+        "OtherPlatformTest",
+        "@KernelTest\n@org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.$otherPlatform)\n" +
+            "class OtherPlatformTest {\n  @Test void elsewhere() {}\n}",
+    )
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate").buildAndFail()
+
+    assertThat(result.output).contains(":kernelEnforcementGate ran nothing of fx.ThisPlatformTest, which is due on $thisPlatform")
+  }
+
+  @Test
+  fun `passes a gate whose kernel class runs only nested tests, read through their nest host`() {
+    fixture()
+    listOf("KernelClassTest", "TaggedBase", "SubTest", "KernelContract", "ContractTest", "OuterTest", "SweepTest")
+        .forEach { name -> root.resolve("src/test/java/fx/$name.java").delete() }
+    testClass("OnlyNestedTest", "@KernelTest\nclass OnlyNestedTest {\n  @Nested class Inner {\n    @Test void inner() {}\n  }\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).containsExactly("OnlyNestedTest\$Inner")
+  }
+
+  @Test
+  fun `passes a gate whose only kernel class is disabled on this platform`() {
+    fixture()
+    listOf("KernelClassTest", "TaggedBase", "SubTest", "KernelContract", "ContractTest", "OuterTest", "SweepTest")
+        .forEach { name -> root.resolve("src/test/java/fx/$name.java").delete() }
+    testClass(
+        "WindowsKernelTest",
+        "@KernelTest\n@org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)\n" +
+            "class WindowsKernelTest {\n  @Test void windowsOnly() {}\n}",
+    )
+
+    forked(githubHostedRunner, "enforcementGate").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).containsExactly("WindowsKernelTest")
+  }
+
   @Test
   fun `passes a gate in a project that has no kernel class`() {
     fixture()
@@ -198,6 +355,728 @@ class KernelTestsPluginFunctionalTest {
 
     forked(githubHostedRunner, "enforcementGate").build()
 
+    assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
+  }
+
+  @Test
+  fun `fails a kernel class that leaves an entry in the gate's own temporary directory, naming the entry`() {
+    val perUser = root.resolve("per-user").apply { mkdirs() }
+    fixture(perUserTemporaryDirectory(perUser))
+    testClass(
+        "LeavingTest",
+        "@KernelTest\nclass LeavingTest {\n  @Test void leaves() throws Exception {\n" +
+            "    System.out.println(\"gateTemporary=\" + System.getProperty(\"java.io.tmpdir\"));\n" +
+            "    java.nio.file.Files.createFile(java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"), \"left-by-the-class\"));\n" +
+            "  }\n}",
+    )
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.LeavingTest").buildAndFail()
+
+    val report = reportOf("kernelEnforcementGate", "LeavingTest")
+    val gateTemporary = File(Regex("gateTemporary=(\\S+)").find(report)!!.groupValues[1])
+    assertThat(report).contains("fx.LeavingTest left [left-by-the-class] in its temporary directory $gateTemporary")
+    assertThat(gateTemporary.parentFile.toPath()).isEqualTo(GateTemporaryDirectories.ROOT.toRealPath())
+    assertThat(gateTemporary.name).startsWith(GateTemporaryDirectories.PREFIX).doesNotContain(".")
+    assertThat(gateTemporary.toString().toByteArray().size).isLessThanOrEqualTo(45)
+    assertThat(gateTemporary).doesNotExist()
+    assertThat(perUser.list()).isEmpty()
+  }
+
+  private fun entryIn(name: String) =
+      "java.nio.file.Files.createFile(java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"), \"$name\"));"
+
+  private fun staticEntry(name: String) =
+      "static {\n    try {\n      ${entryIn(name)}\n    } catch (java.io.IOException failure) {\n" +
+          "      throw new java.io.UncheckedIOException(failure);\n    }\n  }\n"
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "static initializer beside a static TempDir",
+      "static initializer beside a static RegisterExtension",
+      "static initializer read by a condition",
+      "constructor of a per-class instance",
+      "static TempDir JUnit is told to keep",
+      "test that also fails",
+      "test JVM that halts",
+  )
+  fun `fails the gate naming every entry left once its test JVM ended, whatever made it and whatever became of the JVM`(shape: String) {
+    fixture()
+    val name = "left-by-the-shape"
+    val body = when (shape) {
+      "static initializer beside a static TempDir" ->
+        "@KernelTest\nclass ShapeTest {\n  ${staticEntry(name)}  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path own;\n  @Test void a() {}\n}"
+      "static initializer beside a static RegisterExtension" ->
+        "@KernelTest\nclass ShapeTest {\n  ${staticEntry(name)}  @org.junit.jupiter.api.extension.RegisterExtension " +
+            "static org.junit.jupiter.api.extension.Extension none = new org.junit.jupiter.api.extension.Extension() {};\n  @Test void a() {}\n}"
+      "static initializer read by a condition" ->
+        "@KernelTest\n@org.junit.jupiter.api.condition.EnabledIf(\"go\")\nclass ShapeTest {\n  ${staticEntry(name)}" +
+            "  static boolean go() { return true; }\n  @Test void a() {}\n}"
+      "constructor of a per-class instance" ->
+        "@KernelTest\n@TestInstance(TestInstance.Lifecycle.PER_CLASS)\nclass ShapeTest {\n" +
+            "  ShapeTest() throws Exception { ${entryIn(name)} }\n  @Test void a() {}\n}"
+      "static TempDir JUnit is told to keep" ->
+        "@KernelTest\nclass ShapeTest {\n  @org.junit.jupiter.api.io.TempDir(cleanup = org.junit.jupiter.api.io.CleanupMode.NEVER, " +
+            "factory = KeptDirectory.class) static java.nio.file.Path kept;\n  @Test void a() {}\n" +
+            "  static final class KeptDirectory implements org.junit.jupiter.api.io.TempDirFactory {\n" +
+            "    @Override public java.nio.file.Path createTempDirectory(" +
+            "org.junit.jupiter.api.extension.AnnotatedElementContext element, org.junit.jupiter.api.extension.ExtensionContext context)" +
+            " throws Exception {\n      return java.nio.file.Files.createDirectory(java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"), \"$name\"));\n    }\n  }\n}"
+      "test that also fails" ->
+        "@KernelTest\nclass ShapeTest {\n  ${staticEntry(name)}  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path own;\n" +
+            "  @Test void a() { Assertions.fail(\"expected\"); }\n}"
+      else ->
+        "@KernelTest\nclass ShapeTest {\n  @Test void a() throws Exception {\n    ${entryIn(name)}\n    Runtime.getRuntime().halt(3);\n  }\n}"
+    }
+    testClass("ShapeTest", body)
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ShapeTest").buildAndFail()
+
+    assertThat(result.output).containsPattern(
+        ":kernelEnforcementGate left \\[$name] in its temporary directory \\S+warden-gate-\\d+ after its test JVM ended",
+    )
+    assertThat(result.task(":kernelEnforcementGate")?.outcome).isEqualTo(TaskOutcome.FAILED)
+    val directory = Regex("temporary directory (\\S+warden-gate-\\d+)").find(result.output)!!.groupValues[1]
+    assertThat(File(directory)).doesNotExist()
+  }
+
+  @Test
+  fun `keeps naming the failing tests beside the entries a failing gate left`() {
+    fixture()
+    testClass(
+        "ShapeTest",
+        "@KernelTest\nclass ShapeTest {\n  ${staticEntry("left-beside-a-failure")}" +
+            "  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path own;\n  @Test void a() { Assertions.fail(\"expected\"); }\n}",
+    )
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ShapeTest").buildAndFail()
+
+    assertThat(result.output)
+        .contains("left [left-beside-a-failure]")
+        .contains("There were failing tests")
+  }
+
+  @Test
+  fun `passes a gate whose BeforeAll takes a TempDir parameter, a static File TempDir and a per-class TempDir field`() {
+    fixture()
+    testClass(
+        "ParameterTest",
+        "@KernelTest\nclass ParameterTest {\n  @BeforeAll static void setUp(@org.junit.jupiter.api.io.TempDir java.nio.file.Path own) {}\n  @Test void a() {}\n}",
+    )
+    testClass(
+        "StaticFileTest",
+        "@KernelTest\nclass StaticFileTest {\n  @org.junit.jupiter.api.io.TempDir static java.io.File own;\n  @Test void a() {}\n}",
+    )
+    testClass(
+        "PerClassFieldTest",
+        "@KernelTest\n@TestInstance(TestInstance.Lifecycle.PER_CLASS)\nclass PerClassFieldTest {\n" +
+            "  @org.junit.jupiter.api.io.TempDir java.nio.file.Path own;\n  @Test void a() {}\n}",
+    )
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ParameterTest", "--tests", "fx.StaticFileTest", "--tests", "fx.PerClassFieldTest").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).contains("ParameterTest", "StaticFileTest", "PerClassFieldTest")
+  }
+
+  @Test
+  fun `blames only the class that left an entry, not the class after it`() {
+    fixture()
+    testClass("AaLeavingTest", "@KernelTest\nclass AaLeavingTest {\n  @Test void leaves() throws Exception {\n    ${entryIn("left-by-the-first")}\n  }\n}")
+    testClass("ZzInnocentTest", "@KernelTest\nclass ZzInnocentTest {\n  @Test void innocent() {}\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.AaLeavingTest", "--tests", "fx.ZzInnocentTest").buildAndFail()
+
+    assertThat(reportOf("kernelEnforcementGate", "AaLeavingTest")).contains("fx.AaLeavingTest left [left-by-the-first]")
+    assertThat(reportOf("kernelEnforcementGate", "ZzInnocentTest")).doesNotContain("left [")
+  }
+
+  @Test
+  fun `gives each gate an owner-only directory of its own`() {
+    fixture()
+    val mode = "java.nio.file.attribute.PosixFilePermissions.toString(java.nio.file.Files.getPosixFilePermissions(" +
+        "java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"))))"
+    testClass("ModeTest", "@KernelTest\nclass ModeTest {\n  @Test void mode() throws Exception {\n    System.out.println(\"mode=\" + $mode);\n  }\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ModeTest").build()
+
+    assertThat(reportOf("kernelEnforcementGate", "ModeTest")).contains("mode=rwx------")
+  }
+
+  private val movedTemporaryRow = "@KernelTest\nclass MovedTest {\n  @Test void runs() {}\n}"
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource("argument provider", "a doFirst")
+  fun `fails a kernel class whose build moved java io tmpdir away from the gate's directory`(shape: String) {
+    val elsewhere = root.resolve("elsewhere").apply { mkdirs() }.absolutePath
+    fixture()
+    testClass("MovedTest", movedTemporaryRow)
+    write(
+        "moving.init.gradle",
+        "allprojects {\n  tasks.withType(Test).configureEach { task ->\n" + when (shape) {
+          "argument provider" ->
+            "    task.jvmArgumentProviders.add({ ['-Djava.io.tmpdir=$elsewhere'] } as org.gradle.process.CommandLineArgumentProvider)\n"
+          else -> "    task.doFirst { task.systemProperty 'java.io.tmpdir', '$elsewhere' }\n"
+        } + "  }\n}\n",
+    )
+
+    forked(
+        githubHostedRunner,
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.MovedTest",
+        "-I",
+        root.resolve("moving.init.gradle").absolutePath,
+    ).buildAndFail()
+
+    assertThat(reportOf("kernelEnforcementGate", "MovedTest"))
+        .contains("fx.MovedTest runs with java.io.tmpdir $elsewhere")
+        .containsPattern("not the gate's directory \\S+warden-gate-\\d+")
+  }
+
+  @Test
+  fun `fails a kernel class whose JVM reads java io tmpdir from _JAVA_OPTIONS`() {
+    val elsewhere = root.resolve("elsewhere").apply { mkdirs() }.absolutePath
+    fixture()
+    testClass("MovedTest", movedTemporaryRow)
+
+    forked(
+        githubHostedRunner + ("_JAVA_OPTIONS" to "-Djava.io.tmpdir=$elsewhere"),
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.MovedTest",
+    ).buildAndFail()
+
+    assertThat(reportOf("kernelEnforcementGate", "MovedTest")).contains("fx.MovedTest runs with java.io.tmpdir $elsewhere")
+  }
+
+  @Test
+  fun `fails a kernel class that sets java io tmpdir itself, naming what it left`() {
+    fixture()
+    testClass(
+        "MovedTest",
+        "@KernelTest\nclass MovedTest {\n  @Test void moves() throws Exception {\n    ${entryIn("before-the-move")}\n" +
+            "    System.setProperty(\"java.io.tmpdir\", \"${root.absolutePath}\");\n  }\n}",
+    )
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.MovedTest").buildAndFail()
+
+    assertThat(reportOf("kernelEnforcementGate", "MovedTest")).contains("fx.MovedTest runs with java.io.tmpdir ${root.absolutePath}")
+    assertThat(result.output).contains("left [before-the-move]")
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "both properties in a doFirst",
+      "the gate's property removed in a doFirst",
+      "both through an argument provider",
+      "both through _JAVA_OPTIONS",
+  )
+  fun `fails the gate when java io tmpdir moved together with the property naming the gate's directory`(shape: String) {
+    val elsewhere = root.resolve("elsewhere").apply { mkdirs() }.absolutePath
+    fixture()
+    testClass("MovedTest", movedTemporaryRow)
+    val moving = when (shape) {
+      "both properties in a doFirst" ->
+        "task.doFirst { task.systemProperty('java.io.tmpdir', '$elsewhere')\n" +
+            "      task.systemProperty('warden.gateTemporaryDirectory', '$elsewhere') }"
+      "the gate's property removed in a doFirst" ->
+        "task.doFirst { task.systemProperty('java.io.tmpdir', '$elsewhere')\n" +
+            "      task.systemProperties.remove('warden.gateTemporaryDirectory') }"
+      "both through an argument provider" ->
+        "task.jvmArgumentProviders.add({ ['-Djava.io.tmpdir=$elsewhere', '-Dwarden.gateTemporaryDirectory=$elsewhere'] }" +
+            " as org.gradle.process.CommandLineArgumentProvider)"
+      else -> ""
+    }
+    write("moving.init.gradle", "allprojects {\n  tasks.withType(Test).configureEach { task ->\n    $moving\n  }\n}\n")
+    val environment = if (shape.contains("_JAVA_OPTIONS")) {
+      githubHostedRunner + ("_JAVA_OPTIONS" to "-Djava.io.tmpdir=$elsewhere -Dwarden.gateTemporaryDirectory=$elsewhere")
+    } else {
+      githubHostedRunner
+    }
+
+    val result = forked(
+        environment,
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.MovedTest",
+        "-I",
+        root.resolve("moving.init.gradle").absolutePath,
+    ).buildAndFail()
+
+    assertThat(result.output).containsPattern(
+        ":kernelEnforcementGate ran with java.io.tmpdir \\[?$elsewhere]?, not the directory \\S+warden-gate-\\d+ it created",
+    )
+  }
+
+  @Test
+  fun `fails the gate naming a moved java io tmpdir when the JVM halts before its class ends`() {
+    val elsewhere = root.resolve("elsewhere").apply { mkdirs() }.absolutePath
+    fixture()
+    testClass("HaltingTest", "@KernelTest\nclass HaltingTest {\n  @Test void halts() {\n    Runtime.getRuntime().halt(3);\n  }\n}")
+    write(
+        "moving.init.gradle",
+        "allprojects {\n  tasks.withType(Test).configureEach { task ->\n" +
+            "    task.jvmArgumentProviders.add({ ['-Djava.io.tmpdir=$elsewhere'] } as org.gradle.process.CommandLineArgumentProvider)\n  }\n}\n",
+    )
+
+    val result = forked(
+        githubHostedRunner,
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.HaltingTest",
+        "-I",
+        root.resolve("moving.init.gradle").absolutePath,
+    ).buildAndFail()
+
+    assertThat(result.output).contains("ran with java.io.tmpdir").contains(elsewhere)
+  }
+
+  @Test
+  fun `fails the gate when a class clears the property naming the gate's directory and moves java io tmpdir`() {
+    val elsewhere = root.resolve("elsewhere").apply { mkdirs() }.absolutePath
+    fixture()
+    testClass(
+        "ClearingTest",
+        "@KernelTest\nclass ClearingTest {\n  @Test void clears() {\n    System.clearProperty(\"warden.gateTemporaryDirectory\");\n" +
+            "    System.setProperty(\"java.io.tmpdir\", \"$elsewhere\");\n  }\n}",
+    )
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ClearingTest").buildAndFail()
+
+    assertThat(result.output).contains("ran with java.io.tmpdir").contains(elsewhere)
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource("removed", "closed to its owner")
+  fun `fails the gate saying what became of its directory and keeps naming the failing test`(shape: String) {
+    fixture()
+    val directory = "java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"))"
+    val change = if (shape == "removed") {
+      "java.nio.file.Files.delete($directory);"
+    } else {
+      "java.nio.file.Files.setPosixFilePermissions($directory, java.nio.file.attribute.PosixFilePermissions.fromString(\"---------\"));"
+    }
+    testClass("ChangingTest", "@KernelTest\nclass ChangingTest {\n  @Test void changes() throws Exception {\n    $change\n    Assertions.fail(\"the real failure\");\n  }\n}")
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ChangingTest").buildAndFail()
+
+    assertThat(result.output)
+        .contains("There were failing tests")
+        .containsPattern(":kernelEnforcementGate could not read its temporary directory \\S+warden-gate-\\d+ after its test JVM ended")
+    assertThat(result.output).doesNotContain("could not be removed")
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "@BeforeEach void helper() {}",
+      "@AfterEach void helper() {}",
+      "@AfterAll static void helper() {}",
+      "@Deprecated void helper() {}",
+      "@Timeout(5) void helper() {}",
+  )
+  fun `leaves a class not due when a filter excludes every test method, whatever else it annotates`(helper: String) {
+    fixture(excludingFromTheBuildScript("fx.HelperTest.only"))
+    testClass("HelperTest", "@KernelTest\nclass HelperTest {\n  $helper\n  @Test void only() {}\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate"))
+        .contains("KernelClassTest")
+        .doesNotContain("HelperTest")
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "@RepeatedTest(2) void selected() {}",
+      "@org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(ints = 1) void selected(int value) {}",
+      "@TestFactory java.util.List<DynamicTest> selected() { return java.util.List.of(); }",
+      "@Composed void selected() {}",
+  )
+  fun `counts every kind of test method a filter can select`(method: String) {
+    fixture()
+    testClass("Composed", "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n@Test\n@interface Composed {}")
+    testClass("KindTest", "@KernelTest\nclass KindTest {\n  $method\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.KindTest.selected").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).contains("KindTest")
+  }
+
+  @Test
+  fun `fails a filter naming only a setup method with the filter reason`() {
+    fixture()
+    testClass("SetupTest", "@KernelTest\nclass SetupTest {\n  @BeforeEach void setup() {}\n  @Test void only() {}\n}")
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.SetupTest.setup").buildAndFail()
+
+    assertThat(result.output).contains("selects no kernel class due")
+  }
+
+  @Test
+  fun `reads a marker quoted in an option variable when a filter selects nothing`() {
+    fixture()
+
+    val result = forked(
+        githubHostedRunner + ("JAVA_TOOL_OPTIONS" to "'-Dwarden.enforcementGate=false'"),
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.NoSuchTest",
+    ).buildAndFail()
+
+    assertThat(result.output).contains(":kernelEnforcementGate's JVM would not read as a gate")
+  }
+
+  @Test
+  fun `leaves java io tmpdir with the gate when the build or the environment only tries a system property`() {
+    val elsewhere = root.resolve("elsewhere").apply { mkdirs() }.absolutePath
+    fixture(perUserTemporaryDirectory(root.resolve("elsewhere")))
+    testClass("MovedTest", movedTemporaryRow)
+
+    forked(
+        githubHostedRunner + ("JAVA_TOOL_OPTIONS" to "-Djava.io.tmpdir=$elsewhere"),
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.MovedTest",
+    ).build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).containsExactly("MovedTest")
+  }
+
+  @Test
+  fun `removes every gate's directory it can and names what it could not, after both gates`() {
+    fixture()
+    val locked = "java.nio.file.Path locked = java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"), \"locked\");\n" +
+        "    java.nio.file.Files.createDirectory(locked);\n    java.nio.file.Files.createFile(locked.resolve(\"held\"));\n" +
+        "    java.nio.file.Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString(\"---------\"));\n" +
+        "    System.out.println(\"lockedAt=\" + locked);"
+    testClass("SweepTest", "@KernelTest\n@Tag(\"session-sweep\")\nclass SweepTest {\n  @Test void locks() throws Exception {\n    $locked\n  }\n}")
+    testClass(
+        "KernelClassTest",
+        "@KernelTest\nclass KernelClassTest {\n  @Test void kernel() {\n    System.out.println(\"cleanAt=\" + System.getProperty(\"java.io.tmpdir\"));\n  }\n}",
+    )
+
+    val result = forked(githubHostedRunner, "sessionSweepEnforcementGate", "kernelEnforcementGate", "--continue").buildAndFail()
+
+    val lockedEntry = File(Regex("lockedAt=(\\S+)").find(reportOf("sessionSweepEnforcementGate", "SweepTest"))!!.groupValues[1])
+    val clean = File(Regex("cleanAt=(\\S+)").find(reportOf("kernelEnforcementGate", "KernelClassTest"))!!.groupValues[1])
+    try {
+      assertThat(clean).doesNotExist()
+      assertThat(result.output)
+          .contains("could not be removed")
+          .contains(lockedEntry.parent)
+          .contains("locked")
+    } finally {
+      lockedEntry.toPath().let { path ->
+        java.nio.file.Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        java.nio.file.Files.deleteIfExists(path.resolve("held"))
+        java.nio.file.Files.deleteIfExists(path)
+        java.nio.file.Files.deleteIfExists(path.parent)
+      }
+    }
+  }
+
+  @Test
+  fun `passes a kernel class while an entry appears in the per-user temporary directory, and removes the gate's own after it`() {
+    val perUser = root.resolve("per-user").apply { mkdirs() }
+    fixture(perUserTemporaryDirectory(perUser))
+    testClass(
+        "SharingTest",
+        "@KernelTest\nclass SharingTest {\n  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path logs;\n" +
+            "  @Test void writesBesideItsOwn() throws Exception {\n" +
+            "    System.out.println(\"gateTemporary=\" + System.getProperty(\"java.io.tmpdir\"));\n" +
+            "    java.nio.file.Files.writeString(logs.resolve(\"launch.log\"), \"logged\");\n" +
+            "    java.nio.file.Files.createFile(java.nio.file.Path.of(\"${perUser.absolutePath}\", \"com.apple.service-cache\"));\n" +
+            "  }\n}",
+    )
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.SharingTest").build()
+
+    val gateTemporary = File(Regex("gateTemporary=(\\S+)").find(reportOf("kernelEnforcementGate", "SharingTest"))!!.groupValues[1])
+    assertThat(perUser.list()).containsExactly("com.apple.service-cache")
+    assertThat(gateTemporary.toPath()).isNotEqualTo(perUser.toPath())
+    assertThat(gateTemporary).doesNotExist()
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "repeated tags",
+      "tags container",
+      "composed annotation",
+      "composed annotations in a cycle",
+      "superclass",
+      "interface",
+      "main sources annotation",
+      "jar annotation",
+      "tag with blanks JUnit strips",
+  )
+  fun `runs a sweep class in the sweep gate alone and passes both gates, whichever way JUnit reads its tag`(shape: String) {
+    fixture("dependencies {\n  implementation files($libraries)\n}\n")
+    listOf("KernelClassTest", "TaggedBase", "SubTest", "KernelContract", "ContractTest", "OuterTest", "SweepTest")
+        .forEach { name -> root.resolve("src/test/java/fx/$name.java").delete() }
+    testClass("PlainKernelTest", "@KernelTest\nclass PlainKernelTest {\n  @Test void plain() {}\n}")
+    when (shape) {
+      "repeated tags" -> testClass("SweepShapeTest", "@KernelTest\n@Tag(\"session-sweep\")\n@Tag(\"extra\")\n" +
+          "class SweepShapeTest {\n  @Test void sweeps() {}\n}")
+      "tags container" -> testClass("SweepShapeTest", "@KernelTest\n@Tags({@Tag(\"extra\"), @Tag(\"session-sweep\")})\n" +
+          "class SweepShapeTest {\n  @Test void sweeps() {}\n}")
+      "composed annotation" -> {
+        testClass("Sweeping", "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n" +
+            "@java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)\n@Tag(\"session-sweep\")\n@interface Sweeping {}")
+        testClass("SweepShapeTest", "@KernelTest\n@Sweeping\nclass SweepShapeTest {\n  @Test void sweeps() {}\n}")
+      }
+      "composed annotations in a cycle" -> {
+        val retained = "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n"
+        testClass("Sweeping", "$retained@Tag(\"session-sweep\")\n@Other\n@interface Sweeping {}")
+        testClass("Other", "$retained@Sweeping\n@interface Other {}")
+        testClass("SweepShapeTest", "@KernelTest\n@Other\nclass SweepShapeTest {\n  @Test void sweeps() {}\n}")
+      }
+      "superclass" -> {
+        testClass("SweepingBase", "@Tag(\"session-sweep\")\nabstract class SweepingBase {}")
+        testClass("SweepShapeTest", "@KernelTest\nclass SweepShapeTest extends SweepingBase {\n  @Test void sweeps() {}\n}")
+      }
+      "interface" -> {
+        testClass("SweepingContract", "@Tag(\"session-sweep\")\ninterface SweepingContract {}")
+        testClass("SweepShapeTest", "@KernelTest\nclass SweepShapeTest implements SweepingContract {\n  @Test void sweeps() {}\n}")
+      }
+      "main sources annotation" -> {
+        write(
+            "src/main/java/fx/Sweeping.java",
+            "package fx;\n\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n" +
+                "@java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)\n" +
+                "@org.junit.jupiter.api.Tag(\"session-sweep\")\npublic @interface Sweeping {}\n",
+        )
+        testClass("SweepShapeTest", "@KernelTest\n@Sweeping\nclass SweepShapeTest {\n  @Test void sweeps() {}\n}")
+      }
+      "jar annotation" -> {
+        val jar = libraryJar(
+            "fx/Sweeping.class",
+            "package fx;\n\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n" +
+                "@java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)\n" +
+                "@org.junit.jupiter.api.Tag(\"session-sweep\")\npublic @interface Sweeping {}\n",
+        )
+        root.resolve("build.gradle").appendText("dependencies {\n  testImplementation files('${jar.absolutePath}')\n}\n")
+        testClass("SweepShapeTest", "@KernelTest\n@Sweeping\nclass SweepShapeTest {\n  @Test void sweeps() {}\n}")
+      }
+      "tag with blanks JUnit strips" -> testClass(
+          "SweepShapeTest",
+          "@KernelTest\n@Tag(\" session-sweep \")\nclass SweepShapeTest {\n  @Test void sweeps() {}\n}",
+      )
+    }
+
+    forked(githubHostedRunner, "enforcementGate").build()
+
+    assertThat(classesRunBy("sessionSweepEnforcementGate")).containsExactly("SweepShapeTest")
+    assertThat(classesRunBy("kernelEnforcementGate")).containsExactly("PlainKernelTest")
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource("sessionSweepEnforcementGate, SweepShapeTest", "kernelEnforcementGate, PlainKernelTest")
+  fun `fails each gate that runs nothing of a class whose tag JUnit reads through a composed annotation`(
+      gate: String,
+      idle: String,
+  ) {
+    fixture()
+    listOf("KernelClassTest", "TaggedBase", "SubTest", "KernelContract", "ContractTest", "OuterTest", "SweepTest")
+        .forEach { name -> root.resolve("src/test/java/fx/$name.java").delete() }
+    testClass("PlainKernelTest", "@KernelTest\nclass PlainKernelTest {\n  @Disabled @Test void plain() {}\n}")
+    testClass("Sweeping", "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n" +
+        "@java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)\n@Tag(\"session-sweep\")\n@interface Sweeping {}")
+    testClass("SweepShapeTest", "@KernelTest\n@Sweeping\nclass SweepShapeTest {\n  @Disabled @Test void sweeps() {}\n}")
+
+    val result = forked(githubHostedRunner, gate).buildAndFail()
+
+    assertThat(result.output).contains(":$gate ran nothing of fx.$idle, which is due on")
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "fx.KernelClassTest, KernelClassTest",
+      "KernelClassTest, KernelClassTest",
+      "fx.SubTest.fromBase, SubTest",
+      "fx.OuterTest.inner, OuterTest\$Inner",
+      "fx.ContractTest.fromContract, ContractTest",
+  )
+  fun `passes a gate whose test filter selects one due class and runs it, leaving the others it does not select`(
+      filter: String,
+      selected: String,
+  ) {
+    fixture()
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", filter).build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).containsExactly(selected)
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource("fx.NoSuchTest", "fx.WindowsKernelTest", "fx.SweepTest")
+  fun `fails a gate whose test filter selects no class due on this platform, naming the filter, before any test runs`(
+      filter: String,
+  ) {
+    fixture()
+    testClass(
+        "WindowsKernelTest",
+        "@KernelTest\n@org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)\n" +
+            "class WindowsKernelTest {\n  @Test void windowsOnly() {}\n}",
+    )
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", filter).buildAndFail()
+
+    assertThat(result.output).containsPattern(
+        ":kernelEnforcementGate's test filter \\[$filter] selects no kernel class due on (MAC|LINUX), so it would prove nothing",
+    )
+    assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      "fx.MainInheritTest.fromMain, MainInheritTest",
+      "fx.MainContractTest.fromMainContract, MainContractTest",
+      "fx.JarInheritTest.fromJar, JarInheritTest",
+      "fx.JarContractTest.fromJarContract, JarContractTest",
+  )
+  fun `passes a gate whose test filter selects a method inherited from the main sources or a jar`(
+      filter: String,
+      selected: String,
+  ) {
+    fixture("dependencies {\n  implementation files($libraries)\n}\n")
+    write(
+        "src/main/java/lib/MainBase.java",
+        "package lib;\n\npublic abstract class MainBase {\n  @org.junit.jupiter.api.Test void fromMain() {}\n}\n",
+    )
+    write(
+        "src/main/java/lib/MainContract.java",
+        "package lib;\n\npublic interface MainContract {\n  @org.junit.jupiter.api.Test default void fromMainContract() {}\n}\n",
+    )
+    val jar = libraryJar(
+        "jarred/JarBase.class",
+        "package jarred;\n\npublic abstract class JarBase {\n  @org.junit.jupiter.api.Test void fromJar() {}\n}\n",
+        "jarred/JarContract.class",
+        "package jarred;\n\npublic interface JarContract {\n  @org.junit.jupiter.api.Test default void fromJarContract() {}\n}\n",
+    )
+    root.resolve("build.gradle").appendText("dependencies {\n  testImplementation files('${jar.absolutePath}')\n}\n")
+    testClass("MainInheritTest", "@KernelTest\nclass MainInheritTest extends lib.MainBase {\n  @Test void own() {}\n}")
+    testClass("MainContractTest", "@KernelTest\nclass MainContractTest implements lib.MainContract {\n  @Test void own() {}\n}")
+    testClass("JarInheritTest", "@KernelTest\nclass JarInheritTest extends jarred.JarBase {\n  @Test void own() {}\n}")
+    testClass("JarContractTest", "@KernelTest\nclass JarContractTest implements jarred.JarContract {\n  @Test void own() {}\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate", "--tests", filter).build()
+
+    assertThat(classesRunBy("kernelEnforcementGate")).containsExactly(selected)
+  }
+
+  private fun excludingFromTheBuildScript(vararg patterns: String) =
+      "tasks.named('kernelEnforcementGate') {\n" +
+          patterns.joinToString("") { pattern -> "  filter.excludeTestsMatching('$pattern')\n" } + "}\n"
+
+  @Test
+  fun `leaves a class not due when a filter excludes every test method it has, its constructor and helpers counting for nothing`() {
+    fixture(excludingFromTheBuildScript("fx.SingleTest.only", "fx.WithHelperTest.tested"))
+    testClass("SingleTest", "@KernelTest\nclass SingleTest {\n  @Test void only() {}\n}")
+    testClass("WithHelperTest", "@KernelTest\nclass WithHelperTest {\n  @Test void tested() {}\n  void helper() {}\n}")
+
+    forked(githubHostedRunner, "kernelEnforcementGate").build()
+
+    assertThat(classesRunBy("kernelEnforcementGate"))
+        .contains("KernelClassTest")
+        .doesNotContain("SingleTest", "WithHelperTest")
+  }
+
+  @Test
+  fun `fails a gate whose excludes leave no class due, naming them`() {
+    fixture(excludingFromTheBuildScript("*"))
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate").buildAndFail()
+
+    assertThat(result.output).containsPattern(
+        ":kernelEnforcementGate's test filter \\[] excluding \\[\\*] selects no kernel class due on (MAC|LINUX), so it would prove nothing",
+    )
+    assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
+  }
+
+  @Test
+  fun `reads the sweep gate's own classes when it checks a filter`() {
+    fixture()
+
+    forked(githubHostedRunner, "sessionSweepEnforcementGate", "--tests", "fx.SweepTest").build()
+
+    assertThat(classesRunBy("sessionSweepEnforcementGate")).containsExactly("SweepTest")
+
+    val refused = forked(githubHostedRunner, "sessionSweepEnforcementGate", "--tests", "fx.KernelClassTest").buildAndFail()
+
+    assertThat(refused.output).containsPattern(
+        ":sessionSweepEnforcementGate's test filter \\[fx.KernelClassTest] selects no kernel class due on (MAC|LINUX)",
+    )
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
+  fun `fails a filter selecting nothing with the marker reason when the JVM does not read as a gate`(variable: String) {
+    fixture()
+
+    val result = forked(
+        githubHostedRunner + (variable to "-Dwarden.enforcementGate=false"),
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.NoSuchTest",
+    ).buildAndFail()
+
+    assertThat(result.output)
+        .contains(":kernelEnforcementGate's JVM would not read as a gate")
+        .doesNotContain("selects no kernel class due")
+    assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
+  }
+
+  @Test
+  fun `fails a filter selecting nothing with the marker reason when the build adds a marker to the JVM`() {
+    fixture("tasks.withType(Test).configureEach {\n  jvmArgs '-Dwarden.enforcementGate=false'\n}\n")
+
+    val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.NoSuchTest").buildAndFail()
+
+    assertThat(result.output)
+        .contains(":kernelEnforcementGate's JVM would not read as a gate")
+        .doesNotContain("selects no kernel class due")
+  }
+
+  @Test
+  fun `runs a filter qualified by its project, and an unqualified one fails in a project with no kernel class`() {
+    write("settings.gradle", "rootProject.name = 'fixture'\ninclude 'kernel', 'plain'\n")
+    listOf("kernel", "plain").forEach { project ->
+      write(
+          "$project/build.gradle",
+          "plugins {\n  id 'java'\n  id 'dev.marcinromanowski.warden.kernel-tests'\n}\n" +
+              "dependencies {\n  testImplementation files($libraries)\n}\n",
+      )
+    }
+    write(
+        "kernel/src/test/java/fx/KernelOneTest.java",
+        "package fx;\n\nimport dev.marcinromanowski.warden.kernelguard.KernelTest;\nimport org.junit.jupiter.api.*;\n\n" +
+            "@KernelTest\nclass KernelOneTest {\n  @Test void one() {}\n}\n",
+    )
+    write(
+        "plain/src/test/java/fx/PlainOneTest.java",
+        "package fx;\n\nimport org.junit.jupiter.api.*;\n\nclass PlainOneTest {\n  @Test void one() {}\n}\n",
+    )
+
+    forked(githubHostedRunner, ":kernel:kernelEnforcementGate", "--tests", "fx.KernelOneTest").build()
+
+    val unqualified = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.KernelOneTest", "--continue").buildAndFail()
+
+    assertThat(unqualified.output).contains(":plain:kernelEnforcementGate's test filter [fx.KernelOneTest] selects no kernel class due")
+  }
+
+  @Test
+  fun `fails a filtered gate whose JVM does not read as a gate with the marker reason, not as a filter that matched nothing`() {
+    fixture()
+
+    val result = forked(
+        githubHostedRunner + ("JAVA_TOOL_OPTIONS" to "-Dwarden.enforcementGate=false"),
+        "kernelEnforcementGate",
+        "--tests",
+        "fx.KernelClassTest",
+    ).buildAndFail()
+
+    assertThat(result.output)
+        .contains(":kernelEnforcementGate ran in a JVM that does not read as a gate")
+        .doesNotContain("No tests found for given includes")
     assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
   }
 
@@ -243,14 +1122,150 @@ class KernelTestsPluginFunctionalTest {
   }
 
   @Test
-  fun `tells every test JVM outside a guest to refuse a process start, and leaves one on a runner alone`() {
+  fun `permits kernel tool starts in the gates' test JVMs on a runner and in no test task's JVM`() {
+    fixture()
+    val reads = "System.out.println(\"kernelToolStarts=\" + dev.marcinromanowski.warden.kernelguard.KernelEnvironment" +
+        ".permitsKernelToolStarts());"
+    testClass("ToolStartsKernelTest", "@KernelTest\nclass ToolStartsKernelTest {\n  @Test void reads() {\n    $reads\n  }\n}")
+    testClass(
+        "ToolStartsSweepTest",
+        "@KernelTest\n@Tag(\"session-sweep\")\nclass ToolStartsSweepTest {\n  @Test void reads() {\n    $reads\n  }\n}",
+    )
+    testClass("ToolStartsPlainTest", "class ToolStartsPlainTest {\n  @Test void reads() {\n    $reads\n  }\n}")
+
+    forked(githubHostedRunner, "test", "enforcementGate").build()
+
+    assertThat(reportOf("kernelEnforcementGate", "ToolStartsKernelTest")).contains("kernelToolStarts=true")
+    assertThat(reportOf("sessionSweepEnforcementGate", "ToolStartsSweepTest")).contains("kernelToolStarts=true")
+    assertThat(reportOf("test", "ToolStartsPlainTest")).contains("kernelToolStarts=false")
+  }
+
+  private val readsTheGate = "System.out.println(\"kernelToolStarts=\" + dev.marcinromanowski.warden.kernelguard" +
+      ".KernelEnvironment.permitsKernelToolStarts() + \" processStart=\" + System.getProperty(\"warden.processStart\"));"
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = [
+        "JAVA_TOOL_OPTIONS|-Dwarden.enforcementGate=true",
+        "JDK_JAVA_OPTIONS|-Dwarden.enforcementGate=true",
+        "JDK_JAVA_OPTIONS|@ROOT/marker.args",
+        "_JAVA_OPTIONS|-Dwarden.enforcementGate=true",
+      ],
+  )
+  fun `refuses kernel tool starts in a runner's test task whose environment adds the marker to the plugin's false`(
+      variable: String,
+      value: String,
+  ) {
+    fixture()
+    write("marker.args", "-Dwarden.enforcementGate=true\n")
+    testClass("MarkedPlainTest", "class MarkedPlainTest {\n  @Test void reads() {\n    $readsTheGate\n  }\n}")
+
+    forked(githubHostedRunner + (variable to value.replace("ROOT", root.path)), "test", "--tests", "fx.MarkedPlainTest").build()
+
+    assertThat(reportOf("test", "MarkedPlainTest")).contains("kernelToolStarts=false processStart=refuse")
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = [
+        "@ROOT/marker.args",
+        "-XX:VMOptionsFile=ROOT/marker.options",
+      ],
+  )
+  fun `refuses kernel tool starts in a runner's test task whose build adds the marker to the plugin's false`(argument: String) {
+    fixture("tasks.named('test') { jvmArgs('${argument.replace("ROOT", root.path)}') }\n")
+    write("marker.args", "-Dwarden.enforcementGate=true\n")
+    write("marker.options", "-Dwarden.enforcementGate=true\n")
+    testClass("MarkedPlainTest", "class MarkedPlainTest {\n  @Test void reads() {\n    $readsTheGate\n  }\n}")
+
+    forked(githubHostedRunner, "test", "--tests", "fx.MarkedPlainTest").build()
+
+    assertThat(reportOf("test", "MarkedPlainTest")).contains("kernelToolStarts=false processStart=refuse")
+  }
+
+  @Test
+  fun `reads a runner's test task as a gate when its build sets the marker itself, which replaces the plugin's false`() {
+    fixture("tasks.named('test') { jvmArgs('-Dwarden.enforcementGate=true') }\n")
+    testClass("MarkedPlainTest", "class MarkedPlainTest {\n  @Test void reads() {\n    $readsTheGate\n  }\n}")
+
+    forked(githubHostedRunner, "test", "--tests", "fx.MarkedPlainTest").build()
+
+    assertThat(reportOf("test", "MarkedPlainTest")).contains("kernelToolStarts=true processStart=null")
+  }
+
+  private fun forkingFixture() {
+    fixture("kernelTests { processStartHelpers.from('src/test/java/fx/Forks.java') }\n")
+    testClass(
+        "Forks",
+        "final class Forks {\n  static String child() throws Exception {\n" +
+            "    ProcessBuilder builder = new ProcessBuilder(System.getProperty(\"java.home\") + \"/bin/java\", \"-cp\"," +
+            " System.getProperty(\"java.class.path\"), \"fx.Child\").redirectErrorStream(true);\n" +
+            "    builder.environment().put(\"JAVA_TOOL_OPTIONS\", \"-Dwarden.enforcementGate=true\");\n" +
+            "    Process child = builder.start();\n    String output = new String(child.getInputStream().readAllBytes());\n" +
+            "    child.waitFor();\n    return output;\n  }\n}",
+    )
+    testClass("Child", "public class Child {\n  public static void main(String[] arguments) {\n    $readsTheGate\n  }\n}")
+    testClass("ForkingTest", "class ForkingTest {\n  @Test void forks() throws Exception {\n" +
+        "    System.out.println(\"child: \" + Forks.child());\n  }\n}")
+  }
+
+  @Test
+  fun `reads a JVM a test forks with the marker only in its environment as a gate on a runner, unrefused`() {
+    forkingFixture()
+
+    forked(githubHostedRunner, "test", "--tests", "fx.ForkingTest").build()
+
+    assertThat(reportOf("test", "ForkingTest")).contains("Picked up JAVA_TOOL_OPTIONS: -Dwarden.enforcementGate=true\nkernelToolStarts=true processStart=null")
+  }
+
+  @Test
+  fun `refuses kernel tool starts in that forked JVM on a machine that permits no kernel work`() {
+    forkingFixture()
+
+    forked(machine, "test", "--tests", "fx.ForkingTest").build()
+
+    assertThat(reportOf("test", "ForkingTest")).contains("Picked up JAVA_TOOL_OPTIONS: -Dwarden.enforcementGate=true\nkernelToolStarts=false processStart=null")
+  }
+
+  @Test
+  fun `leaves out a kernel class of a bare JUnit launcher on a runner, where every other reader refuses its starts`() {
+    fixture()
+
+    val output = forked(githubHostedRunner, "ideLike").build().output
+
+    assertThat(output)
+        .contains("RAN [engine:junit-jupiter]/[class:fx.PlainTest]/[method:plain()] SUCCESSFUL")
+        .doesNotContain("[class:fx.KernelClassTest]")
+        .doesNotContain("[class:fx.SweepTest]")
+  }
+
+  @Test
+  fun `tells every test JVM outside a guest to refuse a process start, a runner's test task's too`() {
     fixture()
 
     forked(machine, "test").build()
     assertThat(reportOf("test", "PlainTest")).contains("processStart=refuse")
 
     forked(githubHostedRunner, "test", "--rerun").build()
-    assertThat(reportOf("test", "PlainTest")).contains("processStart=null")
+    assertThat(reportOf("test", "PlainTest")).contains("processStart=refuse")
+  }
+
+  @Test
+  fun `leaves a process start unrefused in both gates' test JVMs on a runner`() {
+    fixture()
+    val reads = "System.out.println(\"processStart=\" + System.getProperty(\"warden.processStart\"));"
+    testClass("StartsKernelTest", "@KernelTest\nclass StartsKernelTest {\n  @Test void reads() {\n    $reads\n  }\n}")
+    testClass(
+        "StartsSweepTest",
+        "@KernelTest\n@Tag(\"session-sweep\")\nclass StartsSweepTest {\n  @Test void reads() {\n    $reads\n  }\n}",
+    )
+
+    forked(githubHostedRunner, "enforcementGate").build()
+
+    assertThat(reportOf("kernelEnforcementGate", "StartsKernelTest")).contains("processStart=null")
+    assertThat(reportOf("sessionSweepEnforcementGate", "StartsSweepTest")).contains("processStart=null")
   }
 
   @Test
@@ -529,6 +1544,16 @@ class KernelTestsPluginFunctionalTest {
           .listFiles()
           .orEmpty()
           .map { file -> file.name }
+
+  @Test
+  fun `fails a test task on a runner that starts a decoy named like a kernel tool, as it fails one elsewhere`() {
+    fixture()
+    decoyTest("DecoyTest", "sudo")
+
+    val output = forked(githubHostedRunner, "test").buildAndFail().output
+
+    assertThat(output).containsPattern("process-start-\\d+\\.jfr started sudo: /\\S+/sudo\n")
+  }
 
   @Test
   fun `fails a test task that starts a decoy named like any kernel tool, naming each command`() {

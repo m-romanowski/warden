@@ -11,13 +11,17 @@ import java.util.Optional;
  */
 public interface SandboxedProcess extends AutoCloseable {
 
-  /** Whether the process is still running. */
+  /**
+   * Whether the process is still running. On Linux the sandbox has a pid namespace of its own, and
+   * this stays true until that namespace's init has ended, which the kernel lets happen only once
+   * every other process of the namespace has ended, so it can outlast the process itself.
+   */
   boolean isAlive();
 
   /** The process's own operating-system process id. */
   long pid();
 
-  /** The process's exit code, if it has already terminated. */
+  /** The process's exit code, once {@link #isAlive()} is false. */
   Optional<Integer> exitCode();
 
   /**
@@ -28,10 +32,22 @@ public interface SandboxedProcess extends AutoCloseable {
    */
   void destroy();
 
-  /** Forcibly terminates the process and any descendants. */
+  /**
+   * Sends a kill to the process and its descendants and returns without waiting for them to end.
+   * On Linux it kills the sandbox's pid-namespace init, whose end makes the kernel end every other
+   * process of the namespace, and a process of the namespace can run until the kernel has ended it,
+   * so it may still be running when this returns. {@link
+   * #waitFor(Duration)} returns true once every one has ended. On macOS a double-forked child, and
+   * any child of a direct process that exited before this call, has launchd as its parent, so the
+   * kill does not reach it and {@link #waitFor(Duration)} returns true while it may still run.
+   */
   void destroyForcibly();
 
-  /** Blocks until the process terminates or the given timeout elapses, whichever comes first. */
+  /**
+   * Blocks until {@link #isAlive()} is false or the given timeout elapses, whichever comes first,
+   * and returns whether it is false. When the calling thread is interrupted before that, it
+   * returns false and keeps the interrupt status.
+   */
   boolean waitFor(Duration timeout);
 
   /**
@@ -41,7 +57,15 @@ public interface SandboxedProcess extends AutoCloseable {
    */
   Optional<URI> controlPlaneUri();
 
-  /** Tears down the sandbox (proxy, generated profile, and any bridging processes) and the process itself. */
+  /**
+   * Tears down the sandbox (proxy, generated profile, and any bridging processes) and the process itself.
+   *
+   * <p>On Linux every call ends with a verdict on the sandbox's end, and throws {@link SandboxEndUnconfirmedException}
+   * when the end cannot be confirmed: its pid-namespace init or the process itself did not end within the close's bound,
+   * or processes carrying the session's label were found after it. The sandbox's processes may then still be running.
+   * macOS does not throw it. Diagnostics lines produced while a close runs are delivered after its verdict, on a closing
+   * thread, which may be another caller's for lines produced on other threads.
+   */
   @Override
   void close();
 

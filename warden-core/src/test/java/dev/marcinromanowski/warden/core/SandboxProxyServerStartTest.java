@@ -1,0 +1,166 @@
+package dev.marcinromanowski.warden.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import org.eclipse.jetty.server.Server;
+import org.eclipse.jetty.server.ServerConnector;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class SandboxProxyServerStartTest {
+
+  @Test
+  void serverHoldingConnectorWithoutAcceptorThreadIsRefusedBeforeItListens() {
+    Server server = new Server();
+    ServerConnector connector = new ServerConnector(server, 0, 1);
+    connector.setHost(InetAddress.getLoopbackAddress()
+        .getHostAddress());
+    server.addConnector(connector);
+
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.startServer(server));
+
+    assertThat(thrown)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("has no acceptor thread of its own");
+    assertThat(server.isStarted())
+        .isFalse();
+    assertThat(connector.isOpen())
+        .isFalse();
+  }
+
+  @Test
+  void proxyStartsItsTcpAndUnixConnectorsEachWithAnAcceptorThread(@TempDir Path scratch) {
+    SandboxProxyServer proxy = SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {},
+        Optional.of(scratch.resolve("proxy.sock")));
+    try {
+      assertThat(listening(proxy.port()))
+          .isTrue();
+    } finally {
+      proxy.close();
+    }
+  }
+
+  @Test
+  void startWhoseDiagnosticsFailAfterItBoundStopsListeningBeforeItThrows() {
+    List<Integer> ports = new ArrayList<>();
+    IllegalStateException diagnosticsFailure = new IllegalStateException("embedder diagnostics failed");
+
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+        throw diagnosticsFailure;
+      }
+    }));
+
+    assertThat(thrown)
+        .isSameAs(diagnosticsFailure);
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+  }
+
+  private static boolean listening(int port) {
+    try (Socket probe = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      return probe.isConnected();
+    } catch (IOException refused) {
+      return false;
+    }
+  }
+
+  @Test
+  void startWhoseUnixSocketConnectorFailsLeavesNoListenerAndNoJettyThreadBehind() throws IOException {
+    List<String> before = ListeningPorts.ofThisJvm();
+    long threadsBefore = ListeningPorts.jettyPoolThreads();
+
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {},
+        Optional.of(Path.of("/nonexistent-warden-proxy/proxy.sock"))));
+
+    assertThat(thrown)
+        .isNotNull();
+    assertThat(ListeningPorts.ofThisJvm())
+        .isEqualTo(before);
+    assertThat(ListeningPorts.jettyPoolThreads())
+        .isEqualTo(threadsBefore);
+  }
+
+  @Test
+  void startWhoseDiagnosticsFailWithAnErrorStopsListening() {
+    List<Integer> ports = new ArrayList<>();
+    StubError failure = new StubError();
+
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+        throw failure;
+      }
+    }));
+
+    assertThat(thrown)
+        .isSameAs(failure);
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+  }
+
+  @Test
+  void startWhoseDiagnosticsFailWithCheckedFailureStopsListening() {
+    List<Integer> ports = new ArrayList<>();
+    CheckedFailure checked = new CheckedFailure("a consumer written in Kotlin may throw this");
+
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {
+      ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+          .split(" ")[0]));
+      checked.throwUndeclared();
+    }));
+
+    assertThat(thrown)
+        .isSameAs(checked);
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+  }
+
+  @Test
+  void startWhoseUnixSocketConnectorFailsWithAnErrorLeavesNoListenerAndNoJettyThreadBehind() throws IOException {
+    List<String> before = ListeningPorts.ofThisJvm();
+    long threadsBefore = ListeningPorts.jettyPoolThreads();
+    StubError failure = new StubError();
+
+    Throwable thrown = catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {},
+        Optional.of(FailingPaths.failingWith(failure))));
+
+    assertThat(thrown)
+        .isSameAs(failure);
+    assertThat(ListeningPorts.ofThisJvm())
+        .isEqualTo(before);
+    assertThat(ListeningPorts.jettyPoolThreads())
+        .isEqualTo(threadsBefore);
+  }
+
+  @Test
+  void startsWhoseUnixSocketConnectorFailsToBindLeaveOneUnixDescriptorEachThatJettyNeverCloses() throws IOException {
+    Optional<Path> missing = Optional.of(Path.of("/nonexistent-warden-proxy/proxy.sock"));
+    catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {}, missing));
+    long before = ListeningPorts.unixDescriptors();
+
+    for (int start = 0; start < 40; start++) {
+      catchThrowable(() -> SandboxProxyServer.start(List.of(), Optional.empty(), "test", message -> {}, missing));
+    }
+
+    assertThat(ListeningPorts.unixDescriptors())
+        .isEqualTo(before + 40);
+  }
+}

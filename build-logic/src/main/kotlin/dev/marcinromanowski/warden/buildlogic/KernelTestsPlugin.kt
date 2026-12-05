@@ -1,12 +1,17 @@
 package dev.marcinromanowski.warden.buildlogic
 
+import dev.marcinromanowski.warden.kernelguard.GateVerdict
 import dev.marcinromanowski.warden.kernelguard.KernelEnvironment
 import org.gradle.api.Action
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.Task
+import org.gradle.api.file.FileCollection
+import org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter
+import org.gradle.api.internal.tasks.testing.filter.TestSelectionMatcher
 import org.gradle.api.plugins.jvm.JvmTestSuite
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.SourceSet
 import org.gradle.api.tasks.SourceSetContainer
@@ -38,6 +43,7 @@ class KernelTestsPlugin : Plugin<Project> {
         dependsOn(processStartPoliciesOf(project, this))
         doFirst(RequireTheKernelGuard(guard))
         if (this !is EnforcementGate) {
+          systemProperty(KernelEnvironment.ENFORCEMENT_GATE_PROPERTY, KernelEnvironment.OUTSIDE_ENFORCEMENT_GATE)
           useJUnitPlatform { excludeTags(KERNEL) }
           recordProcessStarts(project, this)
         }
@@ -79,12 +85,37 @@ class KernelTestsPlugin : Plugin<Project> {
       if (suite.name == DEFAULT_SUITE) gate else suite.name + gate.replaceFirstChar { first -> first.uppercase() }
 
   private fun configureGate(gate: EnforcementGate, sourceSet: SourceSet, tagExpression: String) {
+    val temporaryDirectories = gate.project.gradle.sharedServices.registerIfAbsent(
+        GateTemporaryDirectories.NAME,
+        GateTemporaryDirectories::class.java,
+    ) {}
+    gate.usesService(temporaryDirectories)
+    gate.doFirst(GiveTheGateAFreshTemporaryDirectory(temporaryDirectories))
     gate.group = "verification"
     gate.testClassesDirs = sourceSet.output.classesDirs
     gate.classpath = sourceSet.runtimeClasspath
     gate.useJUnitPlatform { includeTags(tagExpression) }
     gate.doNotTrackState("A gate's verdict belongs to the kernel it ran on, never to an earlier run or another machine")
+    gate.filter.isFailOnNoMatchingTests = false
+    gate.doFirst(RequireTheFilterToSelectADueClass(sourceSet.output.classesDirs, gate.classpath, gate is SessionSweepGate))
     gate.doFirst(RefuseOutsideAKernelEnvironment())
+    gate.systemProperty(KernelEnvironment.ENFORCEMENT_GATE_PROPERTY, KernelEnvironment.IN_ENFORCEMENT_GATE)
+    val markerReports = gate.project.layout.buildDirectory
+        .dir("enforcement-gate-markers/${gate.name}")
+        .get()
+        .asFile
+    gate.systemProperty(KernelEnvironment.ENFORCEMENT_GATE_REPORTS_PROPERTY, markerReports.absolutePath)
+    gate.markerReports = markerReports
+    gate.doFirst(ClearMarkerReports(markerReports))
+    gate.doLast(RequireEveryJvmReadAsAGate(markerReports))
+    gate.doLast(
+        RequireEveryDueKernelClassRun(
+            sourceSet.output.classesDirs,
+            gate.classpath,
+            gate.reports.junitXml.outputLocation.get().asFile,
+            gate is SessionSweepGate,
+        ),
+    )
   }
 
   private fun registerProcessStartPolicy(project: Project, sourceSet: SourceSet, extension: KernelTestsExtension) {
@@ -148,6 +179,118 @@ class KernelTestsPlugin : Plugin<Project> {
     }
   }
 
+  internal class GiveTheGateAFreshTemporaryDirectory(
+      @get:Internal val directories: Provider<GateTemporaryDirectories>,
+  ) : Action<Task> {
+
+    override fun execute(task: Task) {
+      val directory = directories.get().create(task.path)
+      (task as EnforcementGate).temporaryDirectory = directory
+      task.systemProperty("java.io.tmpdir", directory.toString())
+      task.systemProperty(KernelEnvironment.GATE_TEMPORARY_DIRECTORY_PROPERTY, directory.toString())
+    }
+  }
+
+  internal class ClearMarkerReports(private val reports: File) : Action<Task> {
+
+    override fun execute(task: Task) {
+      reports.deleteRecursively()
+      reports.mkdirs()
+    }
+  }
+
+  internal class RequireEveryJvmReadAsAGate(private val reports: File) : Action<Task> {
+
+    override fun execute(task: Task) {
+      val gate = listOf(GATE_MARKER)
+      val reported = reports.listFiles { file -> file.name.endsWith(".markers") }
+          .orEmpty()
+          .sortedBy { file -> file.name }
+          .map { file -> file.readLines() }
+      if (reported.isEmpty()) {
+        throw GradleException("${task.path} has no report of the marker arguments its JVM received, so it cannot tell it ran as a gate.")
+      }
+      reported.firstOrNull { markers -> markers != gate }?.let { markers ->
+        throw GradleException(
+            "${task.path} ran in a JVM that does not read as a gate: it reported ${markers.size} marker arguments: $markers." +
+                " A gate's JVM reads as one only with exactly $gate, so a marker from JAVA_TOOL_OPTIONS," +
+                " JDK_JAVA_OPTIONS, _JAVA_OPTIONS or an argument file beside the gate's own leaves its kernel classes unrun.",
+        )
+      }
+    }
+  }
+
+  internal class RequireTheFilterToSelectADueClass(
+      @get:Internal val classesDirectories: FileCollection,
+      @get:Internal val classpath: FileCollection,
+      @get:Internal val sweep: Boolean,
+  ) : Action<Task> {
+
+    override fun execute(task: Task) {
+      val test = task as Test
+      val filter = test.filter as DefaultTestFilter
+      val includes = (filter.includePatterns + filter.commandLineIncludePatterns).sorted()
+      if (includes.isEmpty() && filter.excludePatterns.isEmpty()) {
+        return
+      }
+      val platform = platform()
+      val due = GateVerdict.dueClasses(
+          classesDirectories.files.map { file -> file.toPath() },
+          classpath.files.map { file -> file.toPath() },
+          platform,
+          sweep,
+          selectionOf(test),
+      )
+      if (due.isEmpty()) {
+        val excludes = if (filter.excludePatterns.isEmpty()) "" else " excluding ${filter.excludePatterns.sorted()}"
+        refuseAJvmThatWouldNotReadAsAGate(test)
+        throw GradleException(
+            "${task.path}'s test filter $includes$excludes selects no kernel class due on $platform, so it would prove nothing.",
+        )
+      }
+    }
+
+    private fun refuseAJvmThatWouldNotReadAsAGate(task: Test) {
+      val arguments = task.allJvmArgs + JVM_OPTION_VARIABLES.flatMap { variable ->
+        task.environment[variable]?.toString().orEmpty().replace("'", "").replace("\"", "").split(Regex("\\s+"))
+      }
+      val markers = KernelEnvironment.enforcementGateMarkers(arguments)
+      if (markers != listOf(GATE_MARKER)) {
+        throw GradleException(
+            "${task.path}'s JVM would not read as a gate: it would receive ${markers.size} marker arguments: $markers." +
+                " A gate's JVM reads as one only with exactly [$GATE_MARKER], so a marker from JAVA_TOOL_OPTIONS," +
+                " JDK_JAVA_OPTIONS, _JAVA_OPTIONS or the build beside the gate's own leaves its kernel classes unrun.",
+        )
+      }
+    }
+  }
+
+  internal class RequireEveryDueKernelClassRun(
+      @get:Internal val classesDirectories: FileCollection,
+      @get:Internal val classpath: FileCollection,
+      @get:Internal val results: File,
+      @get:Internal val sweep: Boolean,
+  ) : Action<Task> {
+
+    override fun execute(task: Task) {
+      val platform = platform()
+      val idle = GateVerdict.idleDueClasses(
+          classesDirectories.files.map { file -> file.toPath() },
+          classpath.files.map { file -> file.toPath() },
+          results.toPath(),
+          platform,
+          sweep,
+          selectionOf(task as Test),
+      )
+      if (idle.isNotEmpty()) {
+        throw GradleException(
+            "${task.path} ran nothing of ${idle.joinToString(", ")}, which ${if (idle.size == 1) "is" else "are"} due on " +
+                "$platform, so it proved nothing of ${if (idle.size == 1) "it" else "them"}.",
+        )
+      }
+    }
+  }
+
   internal class RequireTheKernelGuard(private val guard: File) : Action<Task> {
 
     override fun execute(task: Task) {
@@ -195,5 +338,21 @@ class KernelTestsPlugin : Plugin<Project> {
     const val KERNEL = "kernel"
     const val SESSION_SWEEP = "session-sweep"
     const val DEFAULT_SUITE = "test"
+    private const val GATE_MARKER = "-D${KernelEnvironment.ENFORCEMENT_GATE_PROPERTY}=${KernelEnvironment.IN_ENFORCEMENT_GATE}"
+    private val JVM_OPTION_VARIABLES = listOf("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
+
+    private fun platform(): String {
+      val osName = System.getProperty("os.name")
+      return if (osName.startsWith("Mac")) "MAC" else if (osName.startsWith("Linux")) "LINUX" else osName
+    }
+
+    private fun selectionOf(test: Test): GateVerdict.TestSelection {
+      val matcher = TestSelectionMatcher((test.filter as DefaultTestFilter).toSpec())
+      return object : GateVerdict.TestSelection {
+        override fun selectsClass(className: String) = matcher.matchesTest(className, null)
+
+        override fun selectsMethod(className: String, methodName: String) = matcher.matchesTest(className, methodName)
+      }
+    }
   }
 }

@@ -173,5 +173,7 @@ Each is a cost an existing rule list carries without asking for it.
   linked directory and assert which names the derived clauses cover.
 - **Seatbelt folds case and unicode normalisation before matching**, so a resolver can disagree with
   the caller about a spelling that does enforce, which is the second reason the expansion adds
-  rather than replaces. A test would deny a file in one case and read it in another on a
-  case-insensitive volume.
+  rather than replaces. For warden's own profile name the fold is held in tart by
+  `profileReachedThroughEverySpellingTheVolumeFoldsToIsRefusedWhereTheSiblingRuns` and
+  `payloadCreatesNoEntryOfTheProfilePrefixInAnySpellingWhereTheNearMissIsCreated`. No test denies a
+  caller's file in one case and reads it in another.

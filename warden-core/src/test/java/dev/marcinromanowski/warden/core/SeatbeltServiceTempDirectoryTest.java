@@ -3,21 +3,15 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.FilesystemRule;
-import dev.marcinromanowski.warden.core.SeatbeltProfileGenerator.ServiceAccess;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -30,10 +24,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 class SeatbeltServiceTempDirectoryTest {
 
   private static final String MEMBERSHIP = "com.apple.system.opendirectoryd.membership";
-  private static final String PYTHON = "/opt/homebrew/bin/python3";
-  private static final String NODE = "/opt/homebrew/opt/node@24/bin/node";
-  private static final String GO_ROOT = "/Users/admin/services-tests/go";
-  private static final String GO = GO_ROOT + "/bin/go";
   private static final String MEMBERSHIP_PROBE =
       """
       #include <membership.h>
@@ -44,13 +34,17 @@ class SeatbeltServiceTempDirectoryTest {
       int main(void) {
         gid_t groups[256];
         int count = getgroups(256, groups);
+        printf("groups=%d:", count);
+        for (int i = 0; i < count; i++) {
+          printf("%s%d", i == 0 ? "" : ",", groups[i]);
+        }
         uuid_t user;
         char uuid[37] = "unavailable";
         int result = mbr_uid_to_uuid(getuid(), user);
         if (result == 0) {
           uuid_unparse(user, uuid);
         }
-        printf("groups=%d user-uuid-result=%d user-uuid=%s\\n", count, result, uuid);
+        printf(" user-uuid-result=%d user-uuid=%s\\n", result, uuid);
         return count >= 0 && result == 0 ? 0 : 1;
       }
       """;
@@ -77,187 +71,180 @@ class SeatbeltServiceTempDirectoryTest {
       }
       """;
 
-  private ServiceAccess previousAccess;
-  private String previousExtraServices;
-
-  @BeforeEach
-  void rememberProfileSettings() {
-    previousAccess = SeatbeltProfileGenerator.serviceAccess;
-    previousExtraServices = SeatbeltProfileGenerator.withExtraServices;
-  }
-
-  @AfterEach
-  void restoreProfileSettings() {
-    SeatbeltProfileGenerator.serviceAccess = previousAccess;
-    SeatbeltProfileGenerator.withExtraServices = previousExtraServices;
-  }
-
   static Stream<RuntimeProbe> runtimes() {
-    String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    String javaHome = System.getProperty("java.home");
+    String java = javaHome + "/bin/java";
+    String python = TestPayloads.python();
+    String node = TestPayloads.node();
+    String go = TestPayloads.go();
     return Stream.of(
-        new RuntimeProbe(
-            "java",
-            java,
-            ServicePayloads.installGrants(System.getProperty("java.home")),
-            workspace -> List.of(java, "TempProbe.java"),
-            true),
+        new RuntimeProbe("java", java, ServicePayloads.installGrants(javaHome), _ -> List.of(java, "TempProbe.java"), true),
         new RuntimeProbe(
             "python",
-            PYTHON,
+            python,
             ServicePayloads.installGrants(ServicePayloads.HOMEBREW),
-            _ ->
-                List.of(
-                    PYTHON,
-                    "-c",
-                    "import tempfile; print('reported=' + tempfile.gettempdir()); "
-                        + "print('created=' + tempfile.NamedTemporaryFile(delete=False).name)"),
-            false),
+            _ -> List.of(
+                python,
+                "-c",
+                "import tempfile; print('reported=' + tempfile.gettempdir()); "
+                    + "print('created=' + tempfile.NamedTemporaryFile(delete=False).name)"
+            ),
+            false
+        ),
         new RuntimeProbe(
             "node",
-            NODE,
+            node,
             ServicePayloads.installGrants(ServicePayloads.HOMEBREW),
-            _ ->
-                List.of(
-                    NODE,
-                    "-e",
-                    "const fs=require('fs'),os=require('os'),path=require('path');"
-                        + " console.log('reported='+os.tmpdir());"
-                        + " console.log('created='+fs.mkdtempSync(path.join(os.tmpdir(),'warden-')));"),
-            false),
+            _ -> List.of(
+                node,
+                "-e",
+                "const fs=require('fs'),os=require('os'),path=require('path');"
+                    + " console.log('reported='+os.tmpdir());"
+                    + " console.log('created='+fs.mkdtempSync(path.join(os.tmpdir(),'warden-')));"
+            ),
+            false
+        ),
         new RuntimeProbe(
             "go",
-            GO,
-            ServicePayloads.installGrants(GO_ROOT),
-            workspace -> List.of(workspace.resolve("temp-go").toString()),
-            false));
+            go,
+            ServicePayloads.installGrants(TestPayloads.goRoot()),
+            workspace -> List.of(String.valueOf(workspace.resolve("temp-go"))),
+            false
+        )
+    );
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("runtimes")
   void payloadCreatesTemporaryFilesInsideItsGrantedTmpdirWithoutMembership(
-      RuntimeProbe runtime, @TempDir Path scratchParameter) throws IOException {
+      RuntimeProbe runtime,
+      @TempDir Path scratchParameter
+  ) throws IOException {
     Path scratch = scratchParameter.toRealPath();
     Path workspace = Files.createDirectory(scratch.resolve("workspace"));
-    Path temp = Files.createDirectory(workspace.resolve("tmp"));
     Files.writeString(workspace.resolve("TempProbe.java"), JAVA_PROBE);
-    if (runtime.name().equals("go")) {
+    if (runtime.name()
+        .equals("go")) {
       Files.writeString(workspace.resolve("temp.go"), GO_PROBE);
       compileGo(runtime.executable(), workspace);
     }
-    assertThat(Path.of(runtime.executable())).isExecutable();
+    TestPayloads.provisioned(runtime.executable());
+    Path temp = Files.createDirectory(workspace.resolve("tmp"));
     Map<String, String> environment = runtime.environment(temp);
     List<String> command = runtime.command(workspace);
-    SandboxExecResult control = runControl(workspace, environment, command);
+    final SandboxExecResult control = runControl(workspace, environment, command);
+    Path lookup = ServiceRoutes.compiledLookupProbe(workspace);
+    List<String> commandThenLookup = new ArrayList<>(List.of(
+        "/bin/sh",
+        "-c",
+        "\"$@\"; status=$?; " + lookup + " " + MEMBERSHIP + "; exit $status",
+        "sh"
+    ));
+    commandThenLookup.addAll(command);
 
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withExtraServices = null;
     List<FilesystemRule> rules = new ArrayList<>(ServiceRoutes.workspaceRules(workspace));
     rules.addAll(runtime.grants());
-    runtime.grants().stream()
-        .filter(rule -> rule.target().namesOneExactPath())
-        .forEach(rule -> rules.addAll(traversalOf(rule.target().onlyPathNamed())));
-    Outcome sandboxed = ServiceRoutes.launch(workspace, rules, List.of(), environment, command);
+    runtime.grants()
+        .stream()
+        .filter(rule -> rule.target()
+            .namesOneExactPath())
+        .forEach(rule -> rules.addAll(ServiceRoutes.traversalOf(rule.target()
+            .onlyPathNamed(), "temporary-directory runtime ancestor traversal")));
+    ServiceRouteOutcome sandboxed = ServiceRoutes.launch(
+        SeatbeltServiceGrants.DECIDED,
+        workspace,
+        rules,
+        List.of(),
+        environment,
+        commandThenLookup
+    );
     System.out.println("[tmpdir " + runtime.name() + "] control=" + control);
     System.out.println("[tmpdir " + runtime.name() + "] sandboxed=" + sandboxed);
 
     String prefix = temp + System.getProperty("file.separator");
-    assertThat(control.exitCode()).isZero();
-    assertThat(control.output()).contains("reported=" + temp).contains("created=" + prefix);
-    assertThat(sandboxed.exitCode()).contains(0);
-    assertThat(sandboxed.output()).contains("reported=" + temp).contains("created=" + prefix);
+    assertThat(control.exitCode())
+        .isZero();
+    assertThat(control.output())
+        .contains("reported=" + temp)
+        .contains("created=" + prefix);
+    assertThat(sandboxed.exitCode())
+        .contains(0);
+    assertThat(sandboxed.output())
+        .contains("reported=" + temp)
+        .contains("created=" + prefix)
+        .contains(MEMBERSHIP + "=0");
   }
 
   @Test
-  void membershipExposesTheSameGroupListAndUserUuidAsTheUnsandboxedControl(
-      @TempDir Path scratchParameter) throws IOException {
+  void decidedGrantsLeaveMembershipOut() {
+    assertThat(SeatbeltServiceGrants.DECIDED.machServices())
+        .doesNotContain(MEMBERSHIP);
+  }
+
+  @Test
+  void membershipExposesTheUserUuidWhileTheGroupListIsTheSameWithoutIt(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
     Path probe = ServiceRoutes.compile(scratch, "membership-probe", MEMBERSHIP_PROBE);
     SandboxExecResult control = TestProcesses.run(List.of(probe.toString()));
 
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withExtraServices = MEMBERSHIP;
-    Outcome sandboxed =
-        ServiceRoutes.launch(
-            scratch,
-            ServiceRoutes.workspaceRules(scratch),
-            List.of(),
-            Map.of(),
-            List.of(probe.toString()));
+    ServiceRouteOutcome sandboxed = ServiceRoutes.launch(
+        ServiceGrants.plus(SeatbeltServiceGrants.DECIDED, List.of(MEMBERSHIP)),
+        scratch,
+        ServiceRoutes.workspaceRules(scratch),
+        List.of(),
+        Map.of(),
+        List.of(probe.toString())
+    );
+    ServiceRouteOutcome withoutTheService = ServiceRoutes.launch(
+        SeatbeltServiceGrants.DECIDED,
+        scratch,
+        ServiceRoutes.workspaceRules(scratch),
+        List.of(),
+        Map.of(),
+        List.of(probe.toString())
+    );
+    System.out.println("[membership] control=" + control + " granted=" + sandboxed + " without=" + withoutTheService);
 
-    assertThat(control.exitCode()).isZero();
-    assertThat(sandboxed.exitCode()).contains(0);
-    assertThat(sandboxed.output()).isEqualTo(control.output());
+    assertThat(control.exitCode())
+        .isZero();
+    assertThat(sandboxed.exitCode())
+        .contains(0);
+    assertThat(sandboxed.output())
+        .isEqualTo(control.output());
     assertThat(sandboxed.output())
         .contains("groups=")
         .contains("user-uuid-result=0")
         .doesNotContain("user-uuid=unavailable");
+    assertThat(withoutTheService.output())
+        .isNotEqualTo(control.output())
+        .startsWith(groupListOf(control.output()))
+        .contains("user-uuid-result=0 user-uuid=FFFFEEEE-DDDD-CCCC-BBBB-AAAA");
+  }
+
+  private static String groupListOf(String output) {
+    return output.substring(0, output.indexOf(" user-uuid-result="));
   }
 
   private static void compileGo(String go, Path workspace) throws IOException {
-    assertThat(Path.of(go)).isExecutable();
-    SandboxExecResult built =
-        TestProcesses.run(
-            List.of(
-                go,
-                "build",
-                "-o",
-                workspace.resolve("temp-go").toString(),
-                workspace.resolve("temp.go").toString()));
-    assertThat(built.exitCode()).isZero();
+    TestPayloads.provisioned(go);
+    SandboxExecResult built = TestProcesses.run(List.of(
+        go,
+        "build",
+        "-o",
+        String.valueOf(workspace.resolve("temp-go")),
+        String.valueOf(workspace.resolve("temp.go"))
+    ));
+
+    assertThat(built.exitCode())
+        .isZero();
   }
 
-  private static SandboxExecResult runControl(
-      Path workspace, Map<String, String> environment, List<String> command) throws IOException {
+  private static SandboxExecResult runControl(Path workspace, Map<String, String> environment, List<String> command)
+      throws IOException {
     Process process = TestProcesses.start(command, workspace, environment);
-    process.getOutputStream().close();
-    boolean finished;
-    try {
-      finished = process.waitFor(Duration.ofSeconds(25).toMillis(), TimeUnit.MILLISECONDS);
-    } catch (InterruptedException _) {
-      Thread.currentThread().interrupt();
-      finished = false;
-    }
-    if (!finished) {
-      process.destroyForcibly();
-      throw new AssertionError("temporary-directory control did not complete: " + command);
-    }
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    return new SandboxExecResult(process.exitValue(), output);
-  }
-
-  private static List<FilesystemRule> traversalOf(Path directory) {
-    List<FilesystemRule> rules = new ArrayList<>();
-    for (Path ancestor = directory.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
-      rules.add(
-          FilesystemRule.allow(
-              dev.marcinromanowski.warden.api.RulePath.literal(ancestor),
-              "temporary-directory runtime ancestor traversal",
-              dev.marcinromanowski.warden.api.AccessKind.READ));
-    }
-    return rules;
-  }
-
-  private record RuntimeProbe(
-      String name,
-      String executable,
-      List<FilesystemRule> grants,
-      Command commandFactory,
-      boolean java) {
-
-    List<String> command(Path workspace) {
-      return commandFactory.create(workspace);
-    }
-
-    Map<String, String> environment(Path temp) {
-      if (java) {
-        return Map.of("TMPDIR", temp.toString(), "JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=" + temp);
-      }
-      return Map.of("TMPDIR", temp.toString());
-    }
-  }
-
-  private interface Command {
-
-    List<String> create(Path workspace);
+    process.getOutputStream()
+        .close();
+    return TestProcesses.completed(process, Duration.ofSeconds(25), command);
   }
 }

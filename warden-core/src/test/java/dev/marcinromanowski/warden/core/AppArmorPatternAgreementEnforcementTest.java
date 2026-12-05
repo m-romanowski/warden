@@ -86,10 +86,14 @@ class AppArmorPatternAgreementEnforcementTest {
     for (FilesystemRule rule : rules) {
       builder = builder.filesystemRule(rule);
     }
-    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher();
-    try (SandboxedProcess process = launcher.launch(builder.build())) {
-      process.waitFor(LAUNCH_TIMEOUT);
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost());
+    try {
+      try (SandboxedProcess process = launcher.launch(builder.build())) {
+        process.waitFor(LAUNCH_TIMEOUT);
+      }
+      return Files.readString(logFile);
+    } finally {
+      Files.deleteIfExists(logFile);
     }
-    return Files.readString(logFile);
   }
 }

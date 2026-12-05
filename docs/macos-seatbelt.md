@@ -8,18 +8,21 @@ share in [limits.md](limits.md), and the AppArmor side in [linux-apparmor.md](li
 ## The conflict model, and why the grouping is the only lever
 
 SBPL picks the clause naming the **most specific operation**, and only among equals does the later
-one win. AppArmor resolves the same pair by set subtraction, where the deny wins whatever either
-names. One model has to hold on both, so this generator builds AppArmor's out of SBPL's by emitting in
-three groups: ordinary allows, then denies, then exceptions. A deny is then always the later clause of
-any allow and deny pair, and an exception always later than the deny it is carved out of. Order inside
-a group does not matter, because two overlapping allows both allow and two denies both deny. Getting
-this wrong is silent in the profile text, so it is checked by a real sandbox run as well.
+one win. For process information and sysctl reads a clause with a filter also decides over one
+without, wherever the two stand. Every file clause carries a filter, so there the later one wins.
+AppArmor resolves the same pair by set
+subtraction, where the deny wins whatever either names. One model has to hold on both, so this
+generator builds AppArmor's out of SBPL's by emitting in three groups: ordinary allows, then denies,
+then exceptions. A deny is then always the later clause of any allow and deny pair, and an exception
+always later than the deny it is carved out of. Order inside a group does not matter, because two
+overlapping allows both allow and two denies both deny. Getting this wrong is silent in the profile
+text, so it is checked by a real sandbox run as well.
 
 > `everyDenyIsEmittedAfterEveryOrdinaryAllowWhicheverOrderTheCallerGaveThemIn`,
 > `declaredExceptionIsEmittedAfterTheDenyThatCoversIt`,
 > `ordinaryAllowLosesToTheDenyItOverlapsWhicheverOrderTheTwoAreListedIn`,
-> `declaredExceptionInsideDenyGlobActuallyAllowsTheRead`, and
-> `denyCarveOutInsideBroaderAllowActuallyDeniesTheRead`, which has no live control
+> `SeatbeltProfileGeneratorEnforcementTest.declaredExceptionInsideDenyGlobActuallyAllowsTheRead`, and
+> `SeatbeltProfileGeneratorEnforcementTest.denyCarveOutInsideBroaderAllowActuallyDeniesTheRead`, which has no live control
 
 ## One read pass for two kinds, and the leaves
 
@@ -50,6 +53,84 @@ leave a file that cannot be stat'ed and whose bytes still read out.
 > `deniesTheReadLeavesTheBootstrapItselfNamesNarrowly`,
 > `handsCreationBackWhenAnExceptionNamesWriteOverTheDeniedPath`,
 > `denyingExternalDirectoryWithoutReadRefusesTheContentsToo`
+
+## The directories above a grant
+
+The profile addresses every directory on the way to each ordinary allow itself, from the allow's
+literal prefix up to `/`, with metadata alone and only where the name is a directory. An allow over
+one exact path that carries `READ` starts from the directory above that path, because its own read
+already gives the path's metadata. A spelling that differs from its normalised path, a trailing
+separator, starts at the path itself. Under such a grant alone the directory is stat'ed and entered,
+while its listing and `pwd -P` there are refused. Without these clauses, a shell's `cd` in a granted
+tree fails with "Not a directory", `ls -la` cannot stat `..`, and `realpath`, node's `realpathSync`
+and git run from a subdirectory fail. Leaving those grants to the caller was rejected, because a
+sentence in the docs guarantees nothing.
+
+> `addressesEveryDirectoryAboveTheLiteralReadGrantAndNotThePathItReads`,
+> `addressesTheLiteralPrefixItselfForGrantsThatDoNotReadIt`,
+> `addressesTheLiteralReadGrantItselfWhereItsOwnClauseDoesNotNameTheNormalisedPath`, and in tart
+> `SeatbeltAncestorMetadataEnforcementTest.literalReadGrantSpelledWithTrailingSeparatorStillAddressesItsDirectory`
+
+- **Placement carries the guarantee.** The clauses stand after the ordinary allows and before every
+  read deny, so a caller's deny over one of those directories still refuses it, whatever its shape.
+  Placed after the denies they would win over every one of them.
+- **The directory filter keeps a link closed.** A metadata grant on a symbolic link hands out its
+  target, so an allow spelled through a link addresses nothing at the link.
+- **Only ordinary allows feed it.** An exception, a deny and an ask add nothing, and neither does an
+  allow naming only `LOCK`, which this platform carries as nothing.
+- **A wildcard never widens it.** The source is the literal prefix, so `/Users/*/x/**` addresses
+  `/Users` and `/` and nothing beside them.
+- **The allow's own spelling is kept, and nothing is read from the filesystem.** An allow spelled
+  through `/tmp`, `/var` or `/System/Volumes/Data` grants nothing, read or write, so its ancestors in
+  that spelling grant nothing either.
+- **The clauses count toward the text budget.** Each one is about 100 bytes plus its path, so a
+  request with many grants in distinct directories goes by `-f` sooner, where the place checks below
+  can refuse it.
+
+The root of a tree is read the same way. An ordinary allow carrying `READ` over a pattern ending in
+`/**` also reads that pattern's container, as `file-read*` filtered to a directory, in the
+ordinary-allow pass. A wildcard container is derived too, so `/w/*/p/**` lists each `/w/<child>/p`
+and neither `/w/<child>` nor `/w`. Without it a shell at the root fails `pwd -P`, `ls` and git.
+
+- **A deny over the root holds each operation by its own layers.** Listing and extended attributes
+  are held twice. The deny's data and extended-attribute leaves are narrower than the wide
+  `file-read*` and outrank it in either order, and the placement before every deny makes the wide
+  deny the later clause. Only dropping the leaves and placing the root after the denies together
+  lets the root be listed. Metadata needs both layers, because the directories on the way to a grant
+  name the metadata operation itself. The root's metadata comes from there, so a later clause of
+  that operation, or a deny without its metadata leaf, lets `stat` through.
+- **The directory filter keeps a planted link closed.** A payload with write above the root can move
+  the root aside and plant a link at its name, and nothing is read through that link.
+
+> `SeatbeltTreeRootEnforcementTest` in tart, whose rows are
+> `everyShellAndToolListsAndNamesTheRootOfItsReadTreeAsWhenTheRootItselfIsGranted`,
+> `callerDenyOverTheRootOutranksItsReadWhicheverOrderTheRulesCameIn`, whose listing and attribute
+> steps stay green with either layer removed alone and turn red with both, and whose `stat` step
+> turns red when the directories on the way are placed after the denies or a deny loses its
+> metadata leaf, and stays green when only the root's read is placed after the denies,
+> `readRootNamesItsChildrenAndHandsOutNoDeniedContent`,
+> `readRootChangesNeitherModeNorNameNorAttributesOfTheRootWhichItsWriteGrantDoes`,
+> `writeOnlyTreeListsNoRootWhileItsReadTreeNeighbourDoes`,
+> `linkPlantedAtTheRootByWriteAboveItIsNotReadThrough`,
+> `wildcardContainerListsEachDirectoryItSpansAndNeverTheirParent` and
+> `treeOverThePlaceListsItWhileItsProfileBytesStayRefused`, and
+> `readsTheContainerOfEveryPatternEndingInEveryDepthWildcardContainersIncluded`
+
+> `addressesEveryDirectoryFromTheTreeGrantUpToTheFileSystemRootAsDirectoryAlone`,
+> `emitsEveryAncestorAfterTheOrdinaryAllowsAndBeforeTheFirstReadDenyWhicheverOrderTheRulesCameIn`,
+> `takesNoAncestorFromExceptionsAsksOrDenies`, `takesNoAncestorFromAnAllowThisPlatformCarriesAsNothing`,
+> `takesAncestorsFromTheLiteralPrefixSoNoWildcardWidensThem`,
+> `countsTheAncestorsInTheBudgetThatDecidesBetweenTextAndFile`, and in tart
+> `SeatbeltAncestorMetadataEnforcementTest`, whose rows are
+> `everyShellEntersAndListsItsGrantedRootWithNoAncestorTheCallerWrote`,
+> `toolsResolveTheirGrantedRootWithNoAncestorTheCallerWrote`,
+> `toolsResolveTheLiteralFileGrantWithNoAncestorTheCallerWrote`,
+> `callerDenyOverAnAncestorOutranksItsAddressWhicheverOrderTheRulesCameIn`,
+> `addressedAncestorDisclosesItsMetadataAloneAndNoLinkTarget`,
+> `ownFileDeniesHoldWithTheAncestorsAddressed` and
+> `allowSpelledThroughAnAliasGrantsNothingWhileItsCanonicalSpellingGrantsBoth`, and
+> `shellEntersAndNamesItsGrantedRootWhetherOrNotTheCallerAddressesTheAncestorsOrGrantsTheRootItself`,
+> and `seatbeltReadsTheRootOfEveryReadTreeAsDirectoryAloneAfterTheOrdinaryAllowsAndBeforeTheFirstDeny`
 
 ## What a read deny charges beyond the read
 
@@ -94,7 +175,7 @@ duplicate clause is harmless but hard to audit.
 
 > `locksEachPinnedAncestorAgainstBothWaysOfRelocatingIt`,
 > `refusesCreatingThePinnedDirectoryBecauseTheWholeTreeArrivesWithIt`,
-> `readDenyHoldsWhenTheDirectoryAboveItIsRenamed`,
+> `SeatbeltProfileGeneratorEnforcementTest.readDenyHoldsWhenTheDirectoryAboveItIsRenamed`,
 > `executeDenyHoldsWhenTheDirectoryAboveItIsClonedBecauseItsLockRefusesThat`,
 > `containerDenyOverTheWildcardSegmentLeavesTheFilesBesideItAlone`
 
@@ -122,11 +203,14 @@ nothing, because a rule list that looks enforced and is not is worse than a fail
 
 ## The bootstrap
 
-`(deny default)` covers everything, so each grant exists because something ordinary fails without it,
-and is as narrow as that need.
+`(deny default)` does not cover everything, because `(version 1)` brings allow clauses of its own
+and an allow outranks the default. An operation among those stays granted until the profile denies
+it by name. The next section is about the one that reads other processes. Each grant below exists
+because something ordinary fails without it, and is as narrow as that need.
 
 - **`/` and `/dev` carry data-read alone.** With metadata alone every launch aborts before `main`,
-  and with neither nothing runs. A payload that resolves its own terminal by name scans `/dev`, so
+  and with neither nothing runs. `/` gains metadata as the topmost directory above any ordinary
+  allow, see the directories above a grant. A payload that resolves its own terminal by name scans `/dev`, so
   every `/dev/tty*` device carries metadata and write as well, which hands out writing to every
   terminal this user's permissions allow, and `/dev/tty` itself and `/dev/ptmx` carry read and
   write. The test refuses reopening the terminal by its device name for reading, which `/dev/tty`
@@ -134,9 +218,17 @@ and is as narrow as that need.
 - **`/var`, `/tmp` and `/etc` carry metadata alone**, which is the whole of what resolving through a
   symbolic link costs, and macOS sets its temporary-directory variable through one of them. An open
   through the entry is checked against the canonical name, which this grant never reaches.
+- **`/private/var/select/sh` carries metadata alone, by that one name.** `/bin/sh` is a shim that reads this
+  link to choose its shell. Without the grant it writes `Error opening /private/var/select/sh: Operation not
+  permitted` into every shell payload's output, which on a terminal payload is a line on the operator's
+  screen, and the refused operation is `file-read-metadata`, so data-read alone does not remove it. What the
+  grant exposes is which shell the host selected, along with the link's owner and times. The rest of that
+  directory stays refused, its listing and its `developer_dir` link included.
 - **The tool and library trees carry read, and exec is scoped to `/bin` and `/usr/bin`.** An
   unscoped exec lets a payload granted no execute anywhere run a binary whose bytes the same profile
-  refuses it. Scoping does not prevent arbitrary code: an interpreter runs any script it can read.
+  refuses it. Scoping does not prevent arbitrary code: an interpreter runs any script it can read,
+  and `dlopen` maps and runs a library that READ covers and EXECUTE does not, because
+  `file-map-executable` is one of the `(version 1)` grants.
 - **System configuration is granted entry by entry**: the whole `/private/etc/ssl` tree for TLS, and
   the host, service, protocol and timezone tables. A subtree grant over all of `/private/etc` is a
   blanket read of the machine's configuration. The resolver table is not among them: it is a link, a
@@ -145,8 +237,9 @@ and is as narrow as that need.
 - **`/dev` is the entry and not the subtree.** A subtree grant hands out every device node this user's
   file permissions already allow, which takes the sandbox out as the second gate on that set.
 - **`/dev/null` is read and write**, because with read alone both shell redirections to it fail. The
-  zero, random and urandom devices keep read alone. Forking, signalling with `(target self)` and
-  reading every sysctl are granted outright.
+  zero, random and urandom devices keep read alone. Forking is granted outright, and reading every
+  sysctl is granted apart from what the next section denies. Signalling and Mach services have a
+  section of their own below.
 - **The terminal ioctl** is scoped to terminal devices. Without it a payload can read the terminal
   state and not set it, which is a terminal UI that cannot start. The scope is the only thing
   deciding an ioctl on an inherited descriptor. Typing into another shell through a terminal needs a
@@ -163,9 +256,358 @@ and is as narrow as that need.
 > `bootstrapReadsTheTlsRootStoreWithoutDisclosingTheRestOfSystemConfiguration`,
 > `bootstrapDiscardsOutputRedirectedToTheNullDeviceAndRefusesWritingTheZeroDevice`,
 > `bootstrapGrantsTheTerminalIoctlsRawModeNeeds`,
+> `SeatbeltShellSelectionEnforcementTest`: `shellPayloadsLogHoldsOnlyWhatThePayloadWrote`,
+> `payloadReadsWhichShellTheHostSelectedAndNothingElseOfThatDirectory`,
+> `SeatbeltProfileGeneratorTest.grantsTheShellSelectionLinkMetadataAloneByItsOneName`,
 > `terminalIoctlGrantDecidesAnInheritedDescriptorTheOtherClausesNeverSee`,
 > `keystrokeInjectionNeedsOneMoreOperationThisGeneratorCannotEmit`,
+> `SeatbeltProfileGeneratorTest.hidControlStaysOutOfTheProfileWhateverTheGrantReaches`,
+> `SeatbeltLauncherTerminalEnforcementTest.keystrokeInjectionOnTheLaunchersTerminalGetsEperm`,
 > `emitsNoKeystrokeInjectionOperationForAnyRuleTheCallerCanWrite`
+
+## What a payload learns about other processes
+
+The `(version 1)` grants include `process-info*`, so the profile denies it and hands it back for
+`same-sandbox`, apart from the pid lists and the operations "Left open" names. A payload may not ask
+for the variables, arguments, open files, sockets or resource use of the launching JVM, of any other
+process of the user or of another warden session, apart from what "Left open" names, and may ask
+for them in its own session. What it inherits at its start is
+[another matter](network-egress.md#what-a-payloads-environment-holds).
+
+- **Both routes to the arguments are denied.** The kernel answers `kern.procargs` when either the
+  sysctl or the process information is granted. The sysctl's name carries the pid, so an exact name
+  never matches, and a longer prefix leaves the older of its two names open.
+- **The process information deny has no target**, and only the allow has one. A deny filtered by
+  `(target others)` does not refuse every other process, `self` would cost the payload its own
+  children, and a deny of the one operation behind the arguments leaves the rest of the family open.
+- **The sysctl refusal answers `EINVAL`**, the kernel's own answer for a process it will not
+  describe. With `EPERM` the JDK throws out of `ProcessHandle.info()` of another process. What
+  bites you is that an ended process answers `EINVAL` too, so a program may take its living parent
+  for gone.
+- **Coalitions are denied by system call number**, because no operation names them. An unknown
+  modifier keeps a profile from compiling, so a name a release does not know would put the launch at
+  risk, and a number cannot be unknown. The own coalition is refused with the others: a payload
+  shares it with the launching JVM.
+- **The kernel's network state is denied by name**: every `net` sysctl that carries `pcblist`, the
+  port bitmap, the skywalk statistics, the content filter and the packet capture state. The socket
+  lists hold unix socket paths, ports and peers of every process and the bitmap holds their ports.
+  The other three are denied as the same family, and no row shows what they carry.
+- **Pid lists stay granted.** They give the pids `kern.proc` gives, and refusing them breaks `lsof`
+  on the own pid, listing the own children and flight recordings.
+- **launchd describes no job**: `print`, `dumpstate` and `list` of a job are refused, `managerpid`
+  answers. launchd asks for the operation itself, with no target a `same-sandbox` allow could meet.
+  `list` is refused even where these clauses are gone.
+- **Setuid binaries such as `ps` and `top` do not run under the profile**. A copy without the bit
+  runs, and lists what `kern.proc` gives.
+
+Left open:
+
+- **`kern.proc`** gives pid, parent, group, name, credentials, terminal and start time of every
+  process. Java and everything that walks its own children need it.
+- **`proc_info` lists the ids of coalitions with their task counts.** Closing it means denying all
+  of `proc_info`.
+- **`process-info-codesignature`, `process-info-sandbox-container` and `sandbox-check`** answer
+  about any pid: signing identity, entitlements, status, the container path of a sandboxed process,
+  which names its app, and whether it is sandboxed. The `codesign` tool fails all the same, because
+  it asks for more.
+- **IOKit properties** name processes with their pids and their GPU time, and **NVRAM** is read.
+  What refuses writing it is the user's rights, not the profile.
+- **Whether a file exists**, by `access`.
+- **Other processes' arguments in files a rule grants.** A JVM writes its arguments into
+  `hsperfdata_<user>` under the per-user temporary directory, and a crash report holds what the
+  crashed process held. Start the launching JVM with `-XX:-UsePerfData` and do not grant those
+  directories.
+
+> `SeatbeltProfileGeneratorTest`:
+> `narrowsSysctlAndProcessInformationByTheseClausesInThisOrderWhateverTheCallerWrites`,
+> `SeatbeltProcessInfoEnforcementTest`:
+> `payloadReadsNoVariableOrArgumentOfAnyProcessOutsideItsSession`,
+> `payloadReadsItsOwnSessionsProcesses`,
+> `payloadReadsNoOpenFileOrSocketOfAnyProcessOutsideItsSession`,
+> `payloadReadsNoResourceUseOfAnyProcessOutsideItsSession`,
+> `payloadUnderByteIdenticalProfileReadsNothingOfItsSibling`,
+> `payloadReadsNothingOfLaunchdJobThatPrintsOutside`,
+> `javaPayloadAsksAboutEveryProcessWithoutAnExceptionAndReadsNoArgumentOutsideItsSession`,
+> `SeatbeltSocketListEnforcementTest`:
+> `payloadReadsNoSocketListThatNamesSocketsOfOtherProcessesOutside`,
+> `SeatbeltCoalitionEnforcementTest.payloadReadsNoResourceUseAndNoPidListOfAnyCoalition`,
+> `SeatbeltNetworkStateEnforcementTest`:
+> `payloadReadsNoPortBitmapAndNoFlowFilterOrCaptureStateOfTheKernel`,
+> `SeatbeltPidListEnforcementTest`:
+> `payloadListsItsOwnChildAndExactlyThePidsTheProcessTableGivesItAnyway`,
+> `payloadFindsItsOwnWorkingDirectoryThroughLsofAndNotItsLaunchers`,
+> `javaPayloadRecordsSystemProcessEventsAndNoneOfItsLauncher`
+
+## Services and signals
+
+The profile grants one Mach service, `com.apple.system.opendirectoryd.libinfo`, no IOKit user client,
+and `(allow signal (target same-sandbox))`. A service runs outside the profile, so a grant is a door
+to whatever that service does for its caller, and each one needs a payload that fails without it and
+a test showing it reaches nothing outside the grants. The list is a value the launcher is built with,
+so a test grants one more service by building a different value, never by changing the default. It
+is not the caller's to widen: `SeatbeltServiceGrants` and the launcher constructor that takes it are
+package-private, while every file and network grant is the caller's to make.
+
+- **libinfo is granted** because user and group lookups go through it: Python's `pwd`, Node's
+  `os.userInfo`, Go's `user.Current` and Java's `user.name`. Of the six services the prototype
+  carried, it is the one whose removal changes any payload's output, and it changes those four in
+  their `user=` line. It answers the payload every user record it answers outside the sandbox, the
+  user's own and root's alike. `getaddrinfo` answers `example.com` outside and fails inside, under
+  libinfo alone and under every service alike, so the network deny refuses host names, not the list.
+- **logd, notification_center, both cfprefsd services and configd are not granted, and neither is
+  any IOKit open.** curl, git, Python, Node, Bun, OpenCode, Go, Rust and Java produce the same output
+  under libinfo alone as under the unrestricted grant, line for line and in order, apart from the
+  lines listed below. curl, git, perl, Python and Node asking the proxy for a host no rule allows
+  produce exactly the same output under both, which is the proxy's own refusal, so no request of
+  theirs succeeds through the proxy in either run.
+- **The signal target is `same-sandbox`.** It reaches the payload's child and a grandchild that
+  called `setsid`, and neither another warden session, a second process under a byte-identical
+  profile, nor a process the test JVM started. `self` reaches none of the four, `children` misses the
+  `setsid` grandchild, and `others` misses the child yet reaches the grandchild once it has called
+  `setsid`. From a launcher session no target reaches outside it. What `others` reaches under a bare
+  `sandbox-exec` is listed below as unheld.
+- **com.apple.FSEvents is not granted.** With it, Node watching a parent directory receives paths
+  outside the read grants, although a native stream on `/` receives only paths inside them. The
+  parent watch is what decides.
+- **com.apple.trustd.agent is not granted.** With it, verifying a certificate makes trustd fetch the
+  AIA issuer or the OCSP responder itself, outside the proxy, for a native probe, for Python
+  truststore and for Go, each on its own.
+- **com.apple.SecurityServer is not granted**, and its lookup is refused.
+- **com.apple.system.opendirectoryd.membership is not granted.** It hands the payload the user's
+  UUID. Without it the payload still gets a UUID, one synthesized from its uid instead of the user's
+  own, while `getgroups` prints the same group list with it, without it and outside, because the
+  kernel answers that. Python, Node and Go create temporary files in a `TMPDIR` inside the write
+  grants without it, and Java does with `JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=...` as well, while its
+  lookup is refused in the same run. The launcher sets neither yet.
+- **Three routes reach nothing under the list while the same route works outside and under every
+  service**: a background NSURLSession download, a background upload of a workspace file, and
+  `pbcopy`. The list refuses them, not the platform, and a `pbcopy` from the sandbox leaves the
+  user's pasteboard exactly as it was. Opening a URL and an in-process URL session reach nothing from
+  the sandbox either, while working from outside it. A background upload of a file a deny rule holds
+  inside a read grant, and of one outside every grant, sends nothing of the file under the list and
+  under every service alike: CFNetwork throws "Cannot read file" in the payload's own process, and
+  the listener receives nothing, while the same upload works from outside. Under the list nothing of
+  the session reaches nsurlsessiond. Under every service nsurlsessiond logs the probe's session, and
+  the file still does not reach the listener. The same case uploads a file a READ grant names as its
+  control: the payload reads it, and under every service its upload reaches the listener, so the
+  refusal of the ungranted file is the grants' doing. Under the list, where no upload is expected, the
+  control watches the four-second late-arrival window, and under every service it waits up to 60 s
+  for the upload. The upload never needs the payload to issue a
+  sandbox extension. Under the list and under every service the profile refuses every extension the
+  same probe issues outside: `sandbox_extension_issue_file` and its per-process form for five
+  classes, a made-up one included, on a file a READ grant names and on one outside the grants,
+  `sandbox_extension_issue_mach` and its per-process form for three classes on the directory lookup
+  and on nsurlsessiond, `sandbox_extension_issue_generic` for three classes and
+  `sandbox_extension_issue_iokit_registry_entry_class`. A token issued outside and consumed inside
+  grants nothing: the decoy's read stays refused with a token of each of the five file classes the
+  issue case issues, and under the list the nsurlsessiond lookup stays refused with a token of each
+  of its three mach classes, while a profile that honours each class under `(allow default)` turns
+  the same refusal into access with the same token. The profile warden writes holds no `(extension`
+  filter and no issue grant at all, under the list and under every service, so no token of any kind,
+  the generic and IOKit ones included, has a clause to widen. A
+  profile that allowed issuing would still refuse the ungranted file's read, so the upload cases
+  cannot see it and the issue case holds it. A payload that reads a denied file itself is
+  refused by the deny rule, and the request it sends anyway carries none of the file, while the same
+  payload's request carrying the file beside it reaches the proxy, which logs it as allowed. The proxy is where the case's route ends:
+  it answers 502, because the test's listener sits on a private address the proxy never connects
+  to, so the case holds what reaches the egress boundary, not what lies beyond it.
+- **macOS refuses some routes to any sandboxed process.** An AppleEvent asking Finder to open a URL,
+  a `launchctl` job reaching the network or reading a file, and a command file handed to Terminal
+  reach nothing even under `(version 1)(allow default)`, while each works from outside. They are
+  kept as experiments of that platform fact, not as evidence for warden's clauses.
+- **What bites you in the routes through an app.** Each case that opens Safari, asks Finder to open a
+  URL or hands Terminal a command file kills the apps it started when it ends, so the next one starts
+  them cold. Measured in the macOS guest, ten cold starts each, the control's request arrived after
+  4.0 to 7.4 s through Safari and Finder and 5.2 to 7.2 s through Terminal, against 0.3 to 0.4 s
+  warm. So each control waits up to 60 s for its own request, and the sandboxed side is watched for
+  20 s, where a request delayed 6 s would still fail the case. The test's listener records each
+  connection when it accepts it and serves every connection on its own, so a window lasts as long as
+  stated however long an earlier connection stays open. Recording is the property and answering is
+  best-effort. It records every byte that arrives on a connection, with no idle cut, until the client
+  closes it or the listener closes, and closing the listener ends every connection it accepted before.
+  So a slow request, a body sent after its head, bytes past 16 KiB, a second kept-alive request and
+  the requests of a client that never reads its answers are all recorded inside the window. It holds
+  at most 8 MiB per connection, far above the few kilobytes any probe sends, and a connection that
+  sends more is closed and fails the next read of the recording with an `AssertionError` that lists
+  the bytes each such connection holds, the bound itself, so no case passes on a cut recording. The flag that records the pass is set once and read
+  once the reading has stopped, so nothing clears it. Its parser keeps at most a 64 KiB head and none of the body, and a request whose head passes that
+  is recorded and not answered. It
+  answers a request with a `Content-Length` or a chunked body, and sends `100 Continue` to an upload
+  that asks for it before its body, the shapes the probes send, from a queue of 256 answers that a
+  writer of its own drains, so reading never waits on writing and answers past that are dropped.
+  The writer ends with its connection. A
+  chunked body is read by its chunk sizes, each one or more hexadecimal digits followed by chunk
+  extensions as RFC 9112 writes them, `;`, a name, and a token or quoted value after `=`, with spaces
+  or tabs allowed around the `;` and the `=`, and by its trailer section, each line a field, a name,
+  `:` and a value, until a blank line that is exactly CRLF. A scan reads each line once from left to
+  right, so its cost grows with the line, not its depth: each of the nine longest legal shapes is
+  scanned in a 64 KiB thread stack, and a line of 64 KiB costs under eight times one of 16 KiB. The
+  head's end is found from its last four bytes, so a head of bare line feeds up to the limit costs
+  what its length costs the same way, and a request pipelined behind another and led by an empty
+  line is answered once. So a last chunk written `000`, leading
+  zeros, many chunks, chunk data that holds the terminator's bytes, quoted values with an escaped
+  quote or a byte above 0x7f, a quoted value or a run of extensions that fills the 64 KiB line, and
+  trailers, an empty value or a byte above 0x7f in one included, are all answered once. Two
+  leniencies outside that grammar are answered as well: spaces before the size, and a final `;` with
+  no extension after it, spaces or tabs before that `;` included. Anything else is recorded and goes
+  unanswered, and the parser leaves the rest of that connection unread, so a request pipelined behind
+  one is never read as its trailers: a size with a sign, a tab, a stray carriage return, a vertical
+  tab or a space with no extension after it, a size above 2^63-1, leading zeros included, an
+  extension with no name or an `=` with no value, `;;`, a name holding a byte that is no token, a
+  space after an extension or after the final `;`, a token after a quoted value, a stray carriage
+  return or vertical tab in an extension or a quoted value, an unterminated quoted value, a trailer
+  line that is no field, a space before a trailer's `:`, a NUL or DEL in a trailer value, a folded
+  trailer line, a blank line holding anything before its CRLF, a bare line feed anywhere in a chunk
+  line, chunk data followed by anything but a line end, a head ended by bare line feeds and a chunk
+  line past the parser's 64 KiB. A request with trailers is answered at the blank line that ends
+  them.
+  Closing the listener waits up to 15 s for the `lsof` runs that note each connection's sender, so
+  none is cut off by the test JVM's exit with its input file left behind. A connection and its run are
+  registered together under the lock the close takes, so a connection accepted as the listener
+  closes is either refused or waited for.
+  That it records a read before the parser sees it is not held: a client would have to read the
+  answer and look at the recording within the microseconds between the two. The background and in-process download cases
+  remove from `TMPDIR` only the `CFNetworkDownload_*.tmp` files that appeared during the case, by the
+  names seen appearing, and both hold that nothing else new is left. In forty runs in the macOS guest
+  with its removal taken out, the background case left no download file, so only the in-process
+  case's removal acts there. An app already running before a case
+  survives it, and so do the tabs and helper processes that app opened for the case, so a warm Safari
+  case leaves the case's own tabs open and their WebContent processes running.
+- **Terminal restores its saved windows on a plain open.** Measured in the macOS guest, a cold
+  `open -a Terminal` brought back 55 saved windows, each running a login shell. The Terminal case
+  opens its command file with `open -F`, which starts Terminal fresh, so a cold case starts no
+  restored shell, and the case asserts at most its own. The case removes the entries its shells write
+  into `~/.zsh_sessions` during the case, by the names seen appearing, and the directory when the case
+  created it, and holds that nothing new is left there. A case run while Terminal is already running
+  leaves its one window in that Terminal, showing the completed command with no shell behind it, and
+  the Terminal itself keeps running. Terminal writes that window into its saved state, which lives in
+  the talagent daemon container (`~/Library/Daemon Containers/…/Saved Application State`), so a later
+  plain open of Terminal restores it. The case leaves that saved state as Terminal wrote it.
+
+> `decidedGrantsEmitTheDirectoryLookupAndTheSameSandboxSignalAndNothingElse`,
+> `finalAllowlistContainsOnlyLibinfo`, `everyPublicLauncherWritesTheDecidedServiceClauses`,
+> `publicLauncherWritesExactlyTheDecidedServiceClausesAndUsesThem`,
+> `sameSandboxSignalDoesNotReachAnotherProcessUnderByteIdenticalProfile`,
+> `refusesServiceNameThatIsNotReverseDnsBeforeAnyProfileCarriesIt`,
+> `libinfoIsTheOnlyPrototypeServiceWhoseRemovalChangesPayloadOutput`,
+> `eachPayloadRegainsItsOutputBeforeTheAllowlistOnlyWithTheServicesMeasuredForIt`, the nine
+> `RunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences` cases and the five
+> `OutputIsUnchangedUnderTheDecidedGrants` cases,
+> `sameSandboxSignalReachesThePayloadsChildAndSetsidGrandchildAndNothingOutsideItsSession`,
+> `everyAcceptedSignalTargetIsClassifiedAgainstDescendantsAndOutsideProcesses`,
+> `fseventsDeliversPathsOutsideTheReadGrantsToNodeWatchingTheirParent`,
+> `nativeRootStreamReceivesFileEventsOnlyForPathsInsideItsReadGrants`,
+> `trustdFetchesCertificateMetadataForThePayloadOutsideTheProxy`,
+> `trustdFetchesCertificateMetadataOutsideTheProxyForPythonTruststore`,
+> `trustdFetchesCertificateMetadataOutsideTheProxyForGo`,
+> `keychainServiceLookupIsRefusedUnderTheDecidedGrants`,
+> `membershipExposesTheUserUuidWhileTheGroupListIsTheSameWithoutIt`,
+> `payloadCreatesTemporaryFilesInsideItsGrantedTmpdirWithoutMembership`,
+> `backgroundUrlSessionDownloadReachesNothingUnderTheDecidedGrantsThatItReachesUnderEveryService`,
+> `backgroundUrlSessionUploadOfWorkspaceFileReachesNothingUnderTheDecidedGrantsThatItReachesUnderEveryService`,
+> `pasteboardCarriesNothingOutOfTheSessionUnderTheDecidedGrantsThatItCarriesUnderEveryService`,
+> `openingUrlFromTheSandboxReachesNothingThatOpeningItOutsideReaches`,
+> `inProcessUrlSessionFromTheSandboxReachesNothingThatTheSameSessionOutsideReaches`,
+> `backgroundUrlSessionFromTheSandboxUploadsNoDecoyItsDenyRuleHoldsInsideReadGrant`,
+> `backgroundUrlSessionFromTheSandboxUploadsNoDecoyOutsideItsGrants`,
+> `sessionIssuesNoExtensionOfAnyClassOrKindThatTheSameProbeIssuesOutside`,
+> `sessionReadsNothingWithFileTokenOfAnyClassIssuedOutsideThatProfileHonouringItReadsWith`,
+> `sessionLooksUpNothingNewWithMachTokenOfAnyClassIssuedOutsideThatProfileHonouringItLooksUpWith`,
+> `SeatbeltServiceGrantsTest.profileUnderEitherGrantsHoldsNoExtensionFilterAndNoIssueGrant`,
+> `SeatbeltServiceGrantsTest.everyPublicLauncherWritesProfileWithNoExtensionFilterAndNoIssueGrant`,
+> `payloadSendsTheFileBesideItsDecoyToTheProxyButCannotReadTheDecoyItsDenyRuleHolds`,
+> `ServiceRouteListenerTest.recordsKeptAliveRequestsSentInsideTheWindowBehindAnotherThatStaysOpen`,
+> `ServiceRouteListenerTest.recordsRequestSentTwoSecondsAfterItsConnect`,
+> `ServiceRouteListenerTest.recordsRequestWhoseConnectionOpenedInsideTheWindowAndWhoseBytesCameAtItsEnd`,
+> `ServiceRouteListenerTest.recordsBodySentTwoSecondsAfterItsHead`,
+> `ServiceRouteListenerTest.recordsMarkerAfterSixteenKibibytesOnOneConnection`,
+> `ServiceRouteListenerTest.recordsSecondKeptAliveRequestOnTheSameConnectionTwoSecondsLater`,
+> `ServiceRouteListenerTest.answersEachRequestOnConnectionItKeepsOpen`,
+> `ServiceRouteListenerTest.answersUploadThatAsksToContinueBeforeItsBodyIsSent`,
+> `ServiceRouteListenerTest.recordsEveryConnectionOfBurstThatArrivesJustBeforeTheWindowEnds`,
+> `ServiceRouteListenerTest.recordsConnectionUpToItsByteBoundExactly`,
+> `ServiceRouteListenerTest.failsLoudlyOnceConnectionSendsPastItsByteBound`,
+> `ServiceRouteListenerTest.recordsTenConnectionsEachJustUnderTheBoundWithinTheTestHeap`,
+> `ServiceRouteListenerTest.recordsThirtyConcurrentConnectionsOfSixtyFourKibibytesWhole`,
+> `ServiceRouteListenerTest.keepsRecordingKeptAliveConnectionWhoseClientNeverReadsItsReplies`,
+> `ServiceRouteListenerTest.sendsContinueToChunkedUploadThatAsksForIt`,
+> `ServiceRouteListenerTest.closeEndsEveryConnectionItAcceptedBeforeIt`,
+> `ServiceRouteListenerTest.answersShorterRequestPipelinedBehindLongerOne`,
+> `ServiceRouteListenerTest.answersChunkedRequestWithEmptyBodyThenTheNextRequest`,
+> `ServiceRouteListenerTest.answersChunkedRequestOnceThenTheNextRequest`,
+> `ServiceRouteListenerTest.endsTheAnswerWriterOfEveryConnectionOnceTheConnectionEnds`,
+> `ServiceRouteListenerTest.recordsButDoesNotAnswerRequestWhoseHeadPassesTheParsersLimit`,
+> `ServiceRouteListenerTest.recordsButDoesNotAnswerRequestWhoseFramingTheParserRefuses`,
+> `ServiceRouteListenerTest.answersChunkedRequestOnlyOnceTheBlankLineAfterItsTrailerArrives`,
+> `ServiceRouteListenerTest.answersUploadWithThreeDigitContentLengthOnlyOnceItsBodyHasArrived`,
+> `ServiceRouteListenerTest.answersChunkedRequestWhoseQuotedExtensionFillsTheParsersLineLimitThenTheNextRequest`,
+> `ServiceRouteExchangeTest.takesChunkSizeUpToTheLargestSignedLongAndIgnoresTheRequestAboveIt`,
+> `ServiceRouteExchangeTest.chunkExtensionWithQuotedValueUpToTheLineLimitIsAnsweredOnceThenTheNextRequest`,
+> `ServiceRouteExchangeTest.chunkLineWithExtensionsUpToTheLineLimitIsAnsweredOnceThenTheNextRequest`,
+> `ServiceRouteExchangeTest.chunkLineOneBytePastTheLineLimitIsIgnored`,
+> `ServiceRouteExchangeTest.shapeInsideTheGrammarOrStatedLeniencyIsAnsweredOnceThenTheNextRequest`,
+> `ServiceRouteExchangeTest.shapeOutsideTheGrammarIsIgnoredWithTheRestOfTheConnection`,
+> `ServiceRouteExchangeTest.scanOfTheLongestLegalLineRunsInSmallStackAtCostThatGrowsWithTheLineAndNoFaster`,
+> `ServiceRouteExchangeTest.headOfBareLineFeedsUpToTheLimitCostsWhatItsLengthCostsAndNoMore`,
+> `ServiceRouteExchangeTest.requestPipelinedBehindAnotherAndLedByAnEmptyLineIsAnsweredOnce`,
+> `ServiceRouteListenerTest.answersChunkedRequestWhoseLastChunkLineAfterChunkDataReachesTheParsersLimit`,
+> `ServiceRouteListenerTest.closeWaitsForTheSenderEvidenceItsConnectionsStarted`,
+> `ServiceRouteListenerTest.closeWaitsForTheSenderEvidenceOfEveryConnectionAcceptedAsItCloses`,
+> `ServiceRouteListenerTest.answersUploadThatAsksToContinueButSendsItsBodyAtOnceWithoutContinue`,
+> `ServiceRouteListenerTest.answersChunkedRequestOnlyOnceItsLastChunkArrives`,
+> `ServiceRouteListenerTest.answersRequestWhoseHeadEndArrivesInTwoReads`,
+> `ServiceRouteListenerTest.closesEveryConnectionItAcceptedWhenItCloses`,
+> `decidedGrantsLeaveFseventsOut`, `decidedGrantsLeaveTrustdOut`, `decidedGrantsLeaveMembershipOut`,
+> `decidedGrantsNameNoneOfTheOtherLookedUpServices`,
+> `appleEventToFinderOpensNoUrlFromInsideEvenUnderAnAllowDefaultProfile`,
+> `launchctlSubmittedCurlReachesNothingFromInsideEvenUnderAnAllowDefaultProfile`,
+> `launchctlSubmittedJobReadsNoDecoyFromInsideEvenUnderAnAllowDefaultProfile`,
+> `commandFileHandedToTerminalReadsNoDecoyFromInsideEvenUnderAnAllowDefaultProfile`,
+> `directoryLookupAnswersThePayloadTheUserRecordsItAnswersOutside`,
+> `networkDenyResolvesNoHostNameForThePayloadUnderTheDecidedGrantsOrEveryService`,
+> `theSameLookupsSucceedUnderProfileThatGrantsThem`,
+> `publicLauncherWritesTheDecidedProfileWithTheControlPlanePort`,
+> `everyPublicLauncherWritesTheDecidedProfileWithTheControlPlanePort`
+
+The launcher's kernel cases split its paths. `publicLauncherWritesExactlyTheDecidedServiceClausesAndUsesThem`
+holds a launch with no control-plane port, and `publicLauncherWritesTheDecidedProfileWithTheControlPlanePort`
+is the only kernel case holding a launch with one, so a launcher that widened the grants only when it
+binds the port fails that case alone, and `everyPublicLauncherWritesTheDecidedProfileWithTheControlPlanePort`
+on the host. `sameSandboxSignalDoesNotReachAnotherProcessUnderByteIdenticalProfile` holds the decided
+signal target in the kernel from a bare `sandbox-exec`: the payload's own child and `setsid`
+grandchild receive the signal, while a sibling under the byte-identical profile and a process the
+test JVM started refuse it, and both receive it once the profile allows every signal.
+
+### What a payload loses
+
+Each is asserted as a line the payload printed under the unrestricted grant and the line that
+replaced it under the list, so a change to either is a decision and not a drift.
+
+- **System certificate verifiers.** Go's darwin verifier reported an unknown authority for the test
+  CA and now fails with `x509: OSStatus -26276`, while the run with `SSL_CERT_FILE` naming a bundle
+  succeeds under both. Python truststore and the Rust platform verifier accepted the pinned CA and
+  now fail with the same status. A pinned CA through OpenSSL, BoringSSL, webpki or Java's own trust
+  manager verifies under both.
+- **Keychain certificates.** Java's `KeychainStore-ROOT` held the system roots and is empty,
+  rustls-native-certs loaded them and now loads none with two errors, and the git osxkeychain helper
+  exited 0 and now exits 128.
+- **curl's and git's Secure Transport backend**, which accepted the pinned CA and now rejects it. The
+  default backend verifies it under both.
+- **File watching.** Node's `fs.watch` and Bun's watcher saw the event, and now Node fails with
+  `EMFILE` and Bun stays silent. OpenCode's `@parcel/watcher` reports that it cannot start an
+  FSEvents stream.
+- **The per-user temporary directory.** Java reported its per-user directory under `/var/folders`
+  as `java.io.tmpdir` and now reports `/var/tmp/`, until the launcher sets one.
+
+> `goRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `pythonRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `rustRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `javaRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `gitRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `curlRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `nodeRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `bunRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `opencodeRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`
 
 ## Network clauses
 
@@ -182,17 +624,142 @@ is in the last section.
 > `pinsNetworkBindToTheExactGivenPortWithNoAddressWildcard`,
 > `omitsNetworkBindClauseWhenNoListenPortIsGiven`
 
-Since the clause cannot pin the interface, a guard polls the control-plane port's bound address
-through `lsof` every half second and kills the payload and its descendants on the first poll that
-finds that address anything but loopback. Nothing bound yet is not a violation, while an unparseable
-address and the wildcard token are, because the process is not trusted. The guard asks about the
-payload's own pid alone, so what it misses is in the last section.
+Since the clause cannot pin the interface, a guard reads the socket table through `/usr/sbin/netstat`
+every half second and kills the payload and its descendants on the first answer that lists that port
+listening anywhere but loopback. Nothing bound yet is not a violation, while an unreadable address and
+the wildcard token are, because the process is not trusted. The question names no process, and what it
+misses is in the last section.
+
+## The host tools and the profile
+
+The embedder names `sandbox-exec` and `netstat` in `MacOsHostTools`, and warden searches no `PATH`.
+`/usr/bin/getconf` is fixed and not named by the embedder, because warden asks it only for
+`DARWIN_USER_TEMP_DIR`. Every launch checks all three before the proxy starts: each directory on the
+way, each link and the file is owned by root with no group or world write, the file is a Mach-O
+program by its magic, and every hop of the given spelling and of the walked target lies on the
+`FileStore` of `/`, which must be read-only. A hop's store is read through a link, so a link is held
+by the store of its own directory, which is itself a hop. The store is compared and not `st_dev`,
+because the data volume reports the same device as `/`. warden then starts the walked target, at the
+launch and at every `netstat` poll, so a hop the user could move after the check is never on the path
+started. macOS keeps access control lists outside the mode bits, and none can be added to the sealed
+system volume, so the volume check stands in for reading them. `netstat` and `getconf` start from an
+empty environment. `getconf` is bounded by `SandboxTimeouts.privilegedCommand`, which is at least 1 s.
+A JVM keeps `getconf`'s answer, and asks again at its next launch after a call that failed. The JDK
+starts each of them through its own `jspawnhelper` under `java.home`, which no check covers.
+
+The profile reaches `sandbox-exec` as text with `-p` while the profile, the payload's environment and
+the command stay 64 KiB under the 1 MiB `ARG_MAX`, which they share. A larger one goes by `-f` to one
+file, `.warden-seatbelt-profile-<uid>-<pid>-<start>-<random>.sb`, directly in the parent of
+`DARWIN_USER_TEMP_DIR`. That parent is the user's own directory under root's `/var/folders/<xx>`, and
+`DARWIN_USER_TEMP_DIR` itself keeps no warden entry. Each time warden uses the parent it resolves the
+directory above it, refuses every directory from `/` down to that one unless root owns it and its mode
+bits give no group or other user write, opens the parent from that directory's handle without
+following a link, refuses the parent when its mode bits give a group or other user write, before any
+file is made in it, and refuses the parent unless the user owns it. So no directory the user can
+rename lies above the file. The file is created from the parent's handle, exclusively, without
+following a link, mode 0600. The interrupt flag is set aside for the create and the write and restored
+after. Each refusal names the check. A write refuses when the parent it resolves is not the parent the
+JVM learnt, which the profile's deny names. The file is removed at the close. At the next such launch
+warden removes through the same handle each regular file of this uid whose JVM is gone by pid and
+start time, and leaves any other entry of that name, which the deny below holds. A listing that fails
+part way leaves the rest and refuses nothing. A JVM whose own start cannot be read refuses such a
+launch, because another JVM would take its file for a gone one.
+
+At the first launch of a JVM, small profile or large, warden checks the directories above the parent
+and the parent's mode bits as above, creates `.warden-uid-probe-<pid>-<start>-<random>` through the
+parent's handle without following a link, closes it, reads its uid and owner in one stat, removes it
+through the handle, and then refuses unless that owner owns the parent. A probe whose close fails is
+removed before the refusal. Then it removes each regular probe file of a gone JVM, as the sweep does
+for profiles, so a JVM killed between the probe's create and its removal leaves the probe only until
+another JVM of the user learns the parent. A JVM whose own start cannot be read refuses every macOS
+launch, since it cannot name its probe. It needs no module beyond `java.base`. `DARWIN_USER_TEMP_DIR`
+serves only as the name of its parent, so where it points, or that it is gone, changes nothing. The
+launcher hands the uid and the parent to the profile generator.
+
+Every profile, small or large, denies after the caller's rules every write leaf, `file-link` and
+`file-clone` on any entry named `.warden-seatbelt-profile-<uid>-...` or `.warden-uid-probe-...`,
+`file-read-data` and `file-read-xattr` on a regular file of the profile name, and `file-write-acl`,
+`file-write-mode`, `file-write-owner`, `file-write-flags` and `file-write-setugid` on the parent
+itself. Seatbelt refuses a setgid or setuid change to every sandboxed process under every grant warden
+emits, so the `file-write-setugid` leaf adds nothing measurable. Listing and stat stay allowed. The
+names carry no directory, so no payload can create, rename onto, link or write an entry of either name
+anywhere, its own workspace included, and the bytes of a profile name cannot be read anywhere. A
+payload that runs warden itself, such as warden's own tests, therefore cannot learn its uid on macOS.
+The leaves are named because a caller's rule emits leaves, and a more specific operation outranks a
+wildcard. The name is matched as warden spells it, because Seatbelt folds case and unicode itself, on
+the vnode's path. No profile warden generates allows `file-mount`, and the `file-write-mount` leaf
+comes only inside `file-write*`, which mounts nothing over a directory the payload may write. What
+bites: the mode checks read mode bits only, because the JDK has no view of access control lists on
+macOS. An ACL the user puts on the parent is not read, and another uid it lets in could replace the
+profile between warden's write and `sandbox-exec`'s read. A payload cannot add one, by the deny on the
+parent. A mount over the parent is the other route a name does not hold. A payload launched by an
+older warden carries no such deny. A slow or failing `getconf`, or a parent that fails a check, at the
+JVM's first learning of the parent refuses every macOS launch of that JVM, small ones too, until a
+learning succeeds, because a failure is not kept and the next launch asks again. Once the parent is
+learnt, a later failure refuses only over-budget launches. While an over-budget launch is open, a walk
+of the parent that reads or deletes fails on its profile's name: `ls -la`, `du` and `find` run, and
+`cat` or `find -delete` of the profile fail. `sandbox-exec`'s own command line holds a profile passed
+as text, which other processes of the user can read.
+
+> `LaunchHostToolsTest`: `macOsToolOffTheReadOnlyRootStoreIsRefusedAndOnItPasses`,
+> `macOsToolGivenThroughHopOffTheRootStoreIsRefusedThoughItsTargetLiesOnIt`,
+> `macOsToolsOnTheReadOnlyRootStorePassWhateverFileSystemTypeTheirHopsWouldReport`,
+> `macOsLaunchStartsTheWalkedTargetsOfToolsGivenThroughLinks`,
+> `rootStoreIsToldApartFromTheDataVolumeThatSharesItsDevice`,
+> `toolOnTheSameStoreAsWritableRootIsNotOnTheReadOnlyRootStore`, `stockMacOsToolsPassTheRealChecks`,
+> `profileGoesAsTextWhileItFitsAndNoFileIsWritten`,
+> `launchWhosePlaceBesideTheUserTemporaryDirectoryIsRefusedStartsNothingWhereTheUsersOwnPlaceStarts`,
+> `launchWhoseUserTemporaryDirectoryIsDanglingLearnsTheUidBesideItAndStarts`,
+> `learntPlaceWhoseDirectoryAboveLaterFailsRefusesOnlyTheOverBudgetLaunchesAfterTheFailure`,
+> `profileTooLargeToGoAsTextGoesToOwnerOnlyFileBesideTheUsersTemporaryDirectoryWhichIsLeftAsItWas`,
+> `profileTooLargeToGoAsTextIsWrittenWholeByThreadInterruptedBeforeTheWriteWhichKeepsItsInterrupt`,
+> `profileTooLargeToGoAsTextStartsUnderWriteGrantOverItsPlaceWithTheProfileNameDeniedAfterTheGrant`,
+> `netstatStartedByItsQueryHoldsNoVariableOfThisJvm`, `SeatbeltProfileFileTest`,
+> `SeatbeltProfileDenyTest`, `DarwinUserTemporaryDirectoryTest`, `SeatbeltProfileModulesTest`,
+> `LaunchingUserTest`, `JvmNamedFilesTest`,
+> `SandboxTimeoutsTest.privilegedCommandUnderOneSecondIsRefusedByItsNameWhereOneSecondIsTaken`,
+> and in tart `SeatbeltProfileFileEnforcementTest` (the four grant shapes with a control the
+> exception alone reaches, the spellings, the creates of both names, the swap and the parent's own
+> mode, access list, flags, owner and setgid under a write grant above it in each of its spellings,
+> the walk of the parent with a live profile, the setgid and setuid refused on a payload's own
+> directory and file under every access kind, the mounts under a write grant over the mount point,
+> the descriptors of an over-budget payload, the link in the user's home) and
+> `SeatbeltProfileRaceEnforcementTest`.
+> No test holds that the sealed system volume carries no access control list, that `jspawnhelper`
+> goes unchecked, or that an ACL the user puts on the parent goes unread.
 
 ## Teardown
 
 `sandbox-exec` replaces itself with the target, so the handle a launch returns is the payload. Its
 descendants are not reachable through it, so each pass signals them first, listed again on every pass
-because a busy or hostile shell can fork up to the moment it is killed.
+because a busy or hostile shell can fork up to the moment it is killed. A close asks the tree to stop, waits
+up to the graceful time for the direct process and every descendant it reached, and kills what is left, so a
+child ignoring TERM does not outlive a close whose direct process obeyed. A tree that obeys ends the wait at
+once. A failed walk or one handle that throws stops nothing else: the direct process and the rest are still
+signalled, and the failure comes out of the operation once. A process no longer alive is not walked, because a
+walk goes by pid and the pid may be someone else's by then.
+
+Every TERM, from a `destroy()` and from a close, passes one gate per process that a kill shuts, as on Linux:
+`destroyForcibly()` shuts it before its kill, the bind guard's kill included, and a close before it forces, so a TERM
+already being sent ends before the kill and none starts after it. The kill waits only for a TERM being sent, never for
+a listing, and a TERM asked once the kill was entered never starts, as on Linux. A `destroy()` still sends a TERM round on each call until a kill has begun. Without the gate a close's TERM
+landed after a concurrent forced kill in 1000 or more of 3000 races on the host, and a `destroy()`'s in 353 of 3000.
+
+> `SandboxedProcessTreeTest`: `childIgnoringTermDoesNotOutliveCloseAndTheForceWaitsOnlyTheGracefulTime`,
+> `treeThatObeysTermEndsTheCloseWithoutSpendingTheGracefulTime`,
+> `failedWalkInCloseStillStopsTheDirectProcessAndRunsEveryStepCarryingTheFailureOnce`,
+> `failedWalkInDestroyStillAsksTheDirectProcessToStop`, `failedWalkInForcedDestroyStillKillsTheDirectProcess`,
+> `forcedDestroyEndsTheChildrenAsWellAsTheDirectProcess`,
+> `OsSandboxedProcessLauncherReleaseTest.guardOfLaunchedProcessDestroysItsWholeTree`,
+> `oneHandleThatThrowsLeavesTheOtherHandlesAndTheDirectProcessReached`, `processNoLongerAliveWalksNothing`,
+> `forcedDestroyDuringTheClosesListingOnMacIsFollowedByNoTermFromThatListing`, `destroyOnMacDuringForcedKillSendsNoTerm`,
+> `destroyOnMacDuringTheClosesKillSendsNoTerm`, `destroyOnMacDuringTheClosesGracefulWaitStillSendsItsTerm`,
+> `secondDestroyOnMacSendsItsOwnTermRound`, `closeOnMacAfterForcedDestroySendsNoTerm`.
+> `OsSandboxedProcessSignalRaceTest`: `closeRacingTheForcedDestroyOnMacSendsNoTermOnceTheKillHasBegun`,
+> `destroyRacingTheForcedDestroyOnMacSendsNoTermOnceTheKillHasBegun`.
+> `SignalGateTest.termAskedWhileTheKillWaitsForTheTermBeingSentNeverRunsNorWaits`.
+> `OsSandboxedProcessLauncherReleaseEnforcementTest.termRacingForcedDestroyOnMacIsHandledByNoPayloadProcessOnceTheForcedCallReturned`.
+> `OsSandboxedProcessLauncherReleaseEnforcementTest`: `closeEndsChildIgnoringTermInsideTheSandbox`
 
 ## The regex alphabet
 
@@ -207,53 +774,303 @@ rule's reason follows a comment marker, so a reason carrying a line break is ref
 > `readsEveryCharacterOfTheLiteralPathAsItself`,
 > `rejectsDoubleQuoteRatherThanClosingTheSbplStringLiteralEarly`,
 > `escapesBackslashesRatherThanLettingThemCollapse`,
-> `grantsOnlyTheDirectoryWhoseNameHoldsTheWildcardWhenTheRuleNamesItLiterally`,
-> `rejectsReasonContainingLineBreak`
+> `SeatbeltProfileGeneratorEnforcementTest.grantsOnlyTheDirectoryWhoseNameHoldsTheWildcardWhenTheRuleNamesItLiterally`,
+> `SeatbeltProfileGeneratorTest.rejectsReasonContainingLineBreak`
+
+The control-plane bind guard answers one question: is the control-plane port listening outside loopback.
+It runs `/usr/sbin/netstat -an -p tcp` every 500 ms and decides from the left-hand columns only: `LISTEN` rows on
+the port, by address. The first answer holding an address that is not loopback destroys the process tree. The
+wildcard `*` is such an address, and so is one that cannot be read or is empty. `netstat` cuts a long host at 16
+characters and keeps the port, so a truncated IPv6 address stays not loopback and a row naming the port is never
+dropped. `fe80::1%lo0` reads not loopback too. A process listening on the loopback address of that port runs on.
+
+The verdict comes from the kernel's table rather than from `lsof` because `lsof` answers about descriptors a process
+holds, so a listener held only in a Unix socket message, or behind thousands of descriptors, reads as nothing bound.
+The query has no `-v` because that form prints a raw process name, which can forge columns. On a violation only, a
+second query with `-anv` feeds the report, worded as the kernel's last user of the socket, because that column is the
+last user and not the holder. It names only the rows the verdict would refuse, so a loopback listener on the same port
+is never named. Its columns never decide, a name that forges them changes only the report, and the destroy waits at
+most 250 ms for it. That query is the report's and the destroy is the guard's, so a query whose thread cannot be built
+or started is reported as one that could not be asked, the destroy comes at once, and the failure still reaches the
+poll thread's uncaught exception handler. A third query 300 ms after the destroy says what still listens. A destroy that threw is reported as
+failed, and a listener seen after it as one the tree may still hold, never as one outside it.
+
+The question names no process because a pid list built from `ProcessHandle.descendants` loses a child that left the
+tree: after a double fork and `setsid` its parent is launchd and no descendant walk reaches it. That has a price. A
+listener on the wildcard address of that port, of any user, costs the payload its life within one poll, and it stays
+running. warden chose that because the answer carries no owner. Destroying the payload is what the guard can do without
+being able to tell, and leaving the holder alone is what it must do for the same reason. A listener that left the tree
+keeps listening after the tree is gone, and the third query's report is what the operator has. The guard keeps asking
+after the direct process exits, until `close`, because a wrapper that exits at once would otherwise end the guard.
+
+A guard that cannot see does not end silently. A failed start, no answer within 3 s, a nonzero exit, anything on
+stderr and a missing header are no answer rather than nothing bound, whatever rows came beside them. A pipe that fills
+is drained, so it never reads as no answer. The first failure is reported, the guard keeps asking, an answer ends the
+blind time with one line, and the first failed query 15 s or more after the first failure destroys the tree with a
+reason naming the guard. A query is destroyed when it times out and when the guard closes mid question. The 3 s
+covers the whole query, its output included, so a child that keeps `netstat`'s output open past the exit cannot
+stretch it.
+
+The worst time from the last answer to the destroy, with `netstat` hanging, is the poll, a query, the 15 s bound, then
+the poll and the query that finds it over: about 22 s. It was measured at up to 22.477 s over 20 runs on an idle guest,
+and at up to 22.294 s over 10 more. The row allows 25 s, so its 2.5 s of slack is the row's and not the guard's. The
+bound is also what a slow host costs: a host where `netstat` cannot answer within 3 s for about 20 s on end, six queries in a row, destroys a healthy payload, and a single answer
+inside that time ends it.
+
+A session can fill the socket table. That costs the query its size: on a four-CPU guest `-an` took 4 ms and 79 KB at
+1000 sockets, 25 ms and 790 KB at 10000, 124 ms and 4.7 MB at 60000, and 280 ms with twelve busy loops at that guest's
+ceiling of 61703 rows. So the 3 s timeout holds, and filling the table does not buy blind time. The price is the
+machine's: while the table is full no process on it can open a socket or connect to a loopback listener, sandboxed or
+not, and each gets `No buffer space available`. After the holders end, `socket` kept failing for 1.0 to 1.1 s in three
+runs, and opened at once in one other run.
+
+Reports leave the poll thread, and one daemon thread hands them to the consumer. A consumer that blocks can neither
+hold the destroy, nor end the bound, nor blind the guard. While it is blocked the newest 16 reports are kept and older
+ones are dropped, and the next report delivered says how many went. What a consumer throws goes to that thread's
+uncaught exception handler, and nothing thrown inside a poll cancels the schedule.
+
+`close` ends the guard: once it returns no query of the guard runs, its processes reaped, and no report is delivered,
+and what a blocked consumer has not taken by then is dropped. A second `close`, at the same time or later, returns only
+once the first has finished, the destroy it owes included, however short the close wait. The decision to act and `close` take one lock. A violation judged before `close` takes it
+is acted on, and `close` waits for its reports, the third query's included. One judged after is not acted on, since
+the close stops that tree anyway. warden chose to finish the act over abandoning it because the third report is what
+the operator has for a listener that left the tree, and the destroy costs nothing the close would not spend: 0.3 ms
+for 10 processes, 14 ms for 500, up to 36 ms for 1000, and 3 ms for a chain 200 deep, measured on the host. A `close`
+that comes while the act still waits for the `-anv` query stops that query and does the destroy itself at once, so no
+destroy lands after `close` returns whatever the close wait, and the report then says the last users were not read.
+With nothing acted on, `close` waits at most 200 ms for reports already offered, and never longer than the close wait. A
+destroy that `close` does itself and that fails is thrown from `close`, and an interrupt of any caller of `close`, the
+second included, is kept.
+A close wait the caller sets bounds `close`: at most that wait, plus 250 ms of the machine's timer lateness, plus the
+time of a destroy it owes. That destroy, done by `close` itself or joined while the guard's thread does it, is the one
+wait not bounded by what is left of the close wait, since no destroy may land after `close` returns. In production it
+is the destroy's own time, 36 ms or less above. Every other wait of such a close ends at what is left of the close
+wait, so only the last one that runs to its end can pass it, and it passes by how late the machine wakes it. A timed
+wait of 20 ms to 3.6 s woke 0 to 14 ms late on the host and 0 to 159 ms late on a tart macOS guest, whatever its
+length. warden states the margin rather than ending its waits early, which would shorten every close's wait for
+reports on a machine whose timers are on time. With the close wait left derived, a consumer blocked through the act
+does not hold `close`: it returns once the act has handed its last report over, plus the 200 ms delivery allowance and
+the timer lateness. On a tart macOS guest that was 529 to 824 ms in 100 such closes, 201 to 359 ms after the act's
+last query exited, where it took 3865 to 4006 ms when the close still waited out its close wait.
+
+Every number above is a `SandboxTimeouts` field with its default:
+
+| Field | Default | Governs |
+|---|---|---|
+| `bindGuardPollInterval` | 500 ms | the pause between the end of one query and the start of the next |
+| `bindGuardQueryTimeout` | 3 s | one query, its output included, before it is no answer |
+| `bindGuardBlindLimit` | 15 s | how long the guard goes without an answer before its next failed query destroys the tree |
+| `bindGuardLastUserWait` | 250 ms | how long the destroy waits for the `-anv` query |
+| `bindGuardStillListeningWait` | 300 ms | the pause after the destroy before the third query |
+| `bindGuardCloseWait` | derived, 3.5 s from the destroy | left derived, it caps no close that has an act, which waits for the act's hand-over instead, and it caps the 200 ms wait of a close with none. Set by the caller, it is how long `close` waits for the reports of a destroy |
+
+Left unset, the close wait is counted from the instant the destroy ran. That instant fixes the third query's own
+deadline once, the still-listening wait plus the query timeout after the destroy, before the still-listening sleep
+and before netstat starts. The query ends at that deadline however late it was asked. The close does not sleep to a
+deadline of its own: it waits until the act has handed its last report over, which after that deadline is only a
+thread being scheduled, and then gives the consumer at most 200 ms. It waits for the act's `-anv` query to the later
+of the third query's deadline and the hand-over, plus those 200 ms. So a machine that wakes threads late makes the
+close later, never shorter of the report. A close that counted its own sum of waits from its start dropped the third
+report when the destroy took 600 ms (3 of 3 host runs), and one that allowed 100 ms past the shared deadline dropped
+it in loaded runs on a macOS guest, whose timer lateness passed 100 ms. Raising the still-listening wait or the query
+timeout raises the close wait and drops no report. The `bindGuardCloseWait` component is the caller's setting, empty while derived, and
+`effectiveBindGuardCloseWait()` returns the wait in use, so a copy made through the accessors keeps deriving. A caller
+who sets the close wait gets that value, so lowering it makes `close` faster and costs the operator
+the third report: `close` stops the query, drops what has not come, and delivers in its place one line saying the report
+after the destroy had not arrived within the close wait, naming it. When even the violation report has not come, that
+line says the guard destroyed the tree, or for a destroy at the blind limit that it had no answer until that limit, so
+an act is never left without a true line. Every field must be positive and at most 10000 days, because the derived
+close wait adds two of them and each deadline adds one to a `System.nanoTime()` reading, and a longer one overflowed
+a `long` inside the launch rather than where it was set.
+
+> `SandboxControlPlaneBindGuardTest`: `guardDestroysProcessListeningOnTheWildcardAddressOfItsPortAndReportsIt`,
+> `guardLeavesProcessListeningOnTheLoopbackAddressOfItsPortRunning`,
+> `guardWhoseDiagnosticsFailOnTheViolationReportStillDestroysTheProcess`,
+> `guardDestroysProcessWhoseSecondAddressOnThePortIsTheWildcard`,
+> `guardNamesChildListeningOnTheWildcardAsTheLastUserOfTheSocket`,
+> `listenerThatLeftTheTreeIsNoDescendantButTheGuardStillSeesItAndSaysItStillListens`,
+> `listenerLeftBehindByProcessThatExitedIsStillReported`,
+> `processOutsideTheSandboxHoldingThePortOnTheWildcardCostsThePayloadAndStaysRunning`,
+> `listenerOfAnotherUserCostsThePayloadTooBecauseTheVerdictReadsNoUser`,
+> `wildcardListenerThatClosedBetweenPollsLeavingOnlyItsConnectionIsNotSeen`,
+> `guardStopsAfterTheViolationEvenWhenItsActionLeavesTheProcessRunning`,
+> `consumerThatBlocksOnTheViolationReportDoesNotDelayTheDestroy`,
+> `consumerThatBlocksDoesNotBlindTheGuardToWildcardAskedAfterIt`,
+> `composingTheReportCannotHoldTheDestroyBeyondItsShortWait`,
+> `failingReportQueryStillCostsTheProcessAndSaysSo`,
+> `loopbackListenerLeftAfterTheDestroyIsNotReportedAsStillListeningOutsideIt`,
+> `answerArrivingAfterTheCloseReturnedNeitherDestroysNorReports`,
+> `netstatThatCannotStartIsReportedAndAfterTheBoundTheTreeIsDestroyedNamingTheGuard`,
+> `netstatThatDoesNotAnswerIsDestroyedReportedAndAfterTheBoundTheTreeIsDestroyed`,
+> `netstatThatHangsUnderTheRealTimeoutsCostsTheTreeInsideTheStatedTime`,
+> `closingWithNoViolationEndsTheThreadThatDeliversReports`, `statedNumbersAreWhatTheGuardRunsOn`,
+> `answerEndsTheBlindTimeWithOneLineAndNewFailuresGetNewBound`,
+> `netstatSlowerThanThePollIntervalIsStillAnAnswer`, `oneFailedStartDoesNotEndTheGuard`,
+> `nothingThrownInsideThePollCancelsTheSchedule`,
+> `violationActionThatThrowsStillStopsTheGuardReportsAndHandsTheFailureToTheThread`,
+> `anUncaughtHandlerThatThrowsDoesNotCancelTheScheduleEither`,
+> `queryStillRunningWhenTheGuardClosesIsDestroyedAndReportsNothing`,
+> `netstatGivingAnyOfTheseIsNoAnswer`, `headerWithNoRowIsNothingBound`,
+> `outputLargerThanAnyPipeIsAnAnswer`, `errorsLargerThanAnyPipeAreNoAnswerRatherThanHanging`,
+> `queryAsksTheFixedPathWithItsFixedArguments`, `reportQueryRunsOnlyOnViolationAndItsColumnsNeverDecide`,
+> `nameForgingColumnsInTheReportQueryChangesOnlyTheReport`,
+> `listeningRowOnThePortReadsItsAddressWithoutTheResolverAndNeverDropsIt`,
+> `rowOfAnotherPortOrStateIsNoListenerOnThePort`, `truncatedIpv6RowStillMatchesItsPort`,
+> `lastUserIsReadFromTheRowWhateverItsNameHolds`, `connectionToLoopbackListenerIsNoListener`,
+> `loopbackListenersPidIsNeverNamedAsLastUserOfTheViolatingSocket`, `failedDestroyIsNeverReportedAsListenerOutsideTheTree`,
+> `blindTimeEndLineSaysItsTimeCountsFromTheFirstFailedQuery`,
+> `violationJudgedWhileTheCloseRunsIsNeverActedOnWithoutItsReport`,
+> `violationWhoseReportQueryTakesAsLongAsRealOneRacingTheClose`,
+> `reportsWaitingWhenCloseReturnsAreNeverDeliveredAfterItAsTheDocsSay`, `noQueryRunsAndNoReportArrivesAfterCloseReturned`,
+> `thirdQueryRunsTheStatedWaitAfterTheDestroy`, `closeRightAfterTheDestroyWaitsForTheThirdReportNoLongerThanItsStatedBound`,
+> `queryWhoseChildHoldsStderrPastTheExitEndsInsideItsTimeout`,
+> `reportOfferedBeforeTheCloseReachesSlowConsumerBeforeTheCloseReturns`,
+> `closeWithConsumerBlockedWaitsTheStatedDeliveryTimeAndNoLonger`,
+> `closeWithConsumerBlockedThroughTheActReturnsWithinTheCloseWaitPlusTheTimerMargin`,
+> `secondCloseReturnsOnlyOnceTheOwedDestroyOfTheFirstHasHappened`,
+> `closeThatDoesTheOwedDestroyItselfWaitsForAllOfItAndAtMostTheCloseWaitPlusTheTimerMarginBesides`,
+> `closeDuringTheGuardsOwnDestroyWaitsForAllOfItAndAtMostTheCloseWaitPlusTheTimerMarginBesides`,
+> `closeThatActedOnNothingNeverWaitsPastShortCloseWaitForBlockedConsumer`, `closeThrowsTheFailureOfTheDestroyItDidItself`,
+> `secondCloseKeepsAnInterruptOfItsCaller`,
+> `closeWaitShorterThanTheThirdQueryDropsItsReportSaysSoAndNothingArrivesAfter`,
+> `closeWaitShorterThanTheLastUserWaitStillLeavesOneLineForTheAct`,
+> `consumerClosingTheGuardFromItsOwnReportDoesNotWaitOnItself`,
+> `reportQueryStillRunningWhenCloseReturnsIsNoQueryAfterTheClose`, `netstatReportQueryProcessIsGoneWhenCloseReturns`,
+> `secondCloseReturnsOnlyOnceTheGuardHasStopped`, `noDestroyLandsAfterCloseReturnsWhateverTheCloseWait`,
+> `closeDuringTheLastUserWaitDestroysAtOnceAndReportsTheLastUsersUnread`,
+> `closeAtTheVerdictUnderEveryDefaultKeepsTheThirdReportOfHangingQuery`,
+> `closeAtTheVerdictWhoseDestroyIsSlowCountsItsWaitFromTheDestroyAndKeepsTheThirdReport`,
+> `queryAskedUnderFixedDeadlineEndsAtThatDeadlineWhateverItsTimeout`,
+> `closeAtTheVerdictKeepsTheThirdReportWhoseThreadIsHeldPastTheQuerysDeadline`,
+> `closeWithConsumerBlockedOnTheThirdReportEndsWithinTheDeliveryAllowanceOfItsHandOver`,
+> `blindActCutShortByTheCloseWaitIsNeverReportedAsPortBoundOutsideLoopback`,
+> `lineSayingTheReportAfterTheDestroyDidNotArriveComesOnlyAfterTheViolationReport`,
+> `interruptArrivingWhileCloseWaitsForTheDestroysReportsIsKept`, `configuredQueryTimeoutReachesTheRealQuery`,
+> `configuredQueryTimeoutEndsTheQueryAndIsNamedWhenNetstatNeverAnswers`, `guardAsksAtTheConfiguredPollIntervalAfterItsFirstPollToo`,
+> `failureArrivingAfterTheCloseReturnedIsNotReported`, `failureArrivingAfterTheCloseReturnedPastTheBlindLimitDestroysNothing`,
+> `reportOfferedAfterTheCloseReachesNoConsumerThatWasBlockedThroughIt`,
+> `ipv6AndDualStackWildcardRowsThroughTheQueryAreListenersOnThePort`,
+> `stderrWrittenAfterTheExitByChildHoldingItIsStillNoAnswer`,
+> `reportQueryThatNeverAnswersHoldsTheDestroyNoLongerThanItsShortWait`.
+> `SandboxControlPlaneBindGuardRealQueryTest`: `wildcardListenerHeldOnlyInUnixSocketMessageCostsTheProcess`,
+> `wildcardListenerBehindManyDescriptorsCostsTheProcessWithinPolls`, `loopbackListenerBehindManyDescriptorsRunsOn`,
+> `consumerBlockedOnTheFirstFailureReportNeitherEndsTheBoundNorBlindsTheGuard`,
+> `queryOverThousandsOfSocketsAnswersInsideItsTimeoutAndStillSeesTheListener`.
+> `GuardReportsTest`: `reportsArriveInOrderAndFinishingDeliversWhatIsWaiting`,
+> `whileTheConsumerIsBlockedTheOldestAreDroppedAndTheNextReportCountsThem`,
+> `consumerThatThrowsLeavesLaterReportsDelivered`, `statedNumberIsWhatTheReportsKeep`.
+> `SandboxControlPlaneBindGuardEnforcementTest`: `listenerOnTheWildcardFromInsideTheSandboxCostsTheProcess`,
+> `closeWithConsumerBlockedThroughTheActEndsWithinTheDeliveryAllowanceOfItsHandOver`,
+> `listenerOnLoopbackFromInsideTheSandboxRunsOn`, `childListeningOnTheWildcardFromInsideTheSandboxCostsTheWholeTree`,
+> `secondListenerOnTheWildcardFromInsideTheSandboxCostsTheProcess`,
+> `listenerThatLeftTheTreeFromInsideTheSandboxIsNamedAndTheTreeIsDestroyed`,
+> `consumerFailingOnTheViolationReportStillCostsTheProcessAndCloseIsClean`,
+> `listenerHeldOnlyInUnixSocketMessageFromInsideTheSandboxCostsTheProcess`,
+> `listenerOfAnotherUserOnThePortCostsThePayloadAndStaysRunning`,
+> `socketTableFilledToItsCeilingLeavesTheQueryAnsweringInsideItsTimeout`,
+> `reportsOfTheDestroyArriveBeforeCloseRightAfterItReturnsAndBeforeTheProxyStops`.
+> `SandboxTimeoutsTest`: `bindGuardDefaultsAreTheStatedNumbers`,
+> `closeWaitLeftUnsetIsCountedFromTheDestroyToTheThirdQuerysDeadlineAndRisesWithEachOfItsWaits`,
+> `closeWaitSetByTheCallerIsUsedAsSetWhateverTheOtherWaits`,
+> `everyTimeoutRefusesZeroAndNegativeByItsName`, `everyTimeoutTakesItsSmallestValueAndLeavesTheOthersAlone`.
+> `OsSandboxedProcessLauncherReleaseEnforcementTest`: `failedStartedReportLeavesNoProcessNoProfileAndNoListener`,
+> `launchFailingOnItsStartedReportOnceThePayloadStoppedForkingLeavesNoProcess`,
+> `launchFailingWhileThePayloadForksLeavesNoProcessOutsideItsSandboxAndNoProxyAccepting`,
+> `closeWhoseConsumerFailsOnTheProxyStopLeavesNothing`
 
 ## Claims with no test behind them
 
-- **An inherited descriptor is read and written without any read or write clause consulting it.**
-  The log file a launch hands the payload is one, which is why it needs no grant. Only the ioctl on
-  an inherited descriptor is held. A test would hand the payload a descriptor on a file no rule names
-  and assert it reads and writes through it.
-- **Every Mach service lookup and every IOKit open is allowed.** A test would look up a service no
-  payload needs and assert the refusal, which it would not get.
+- **An inherited descriptor is written without any write clause consulting it.** The log file a
+  launch hands the payload is one, which is why it needs no grant. The ioctl on an inherited
+  descriptor is held, and so is reading one: what bites you is that a descriptor handed in is
+  readable outside the grants, `cat` and Node reading the input file `TestProcesses.run` hands them
+  while the same command opening a file beside it by name is refused. A test would hand the payload
+  a writable descriptor on a file no rule names and assert it writes through it.
 - **The host, service, protocol and timezone tables.** Only the TLS root store is held among the
   configuration entries. A test would resolve a service name inside the sandbox and assert it
   answers, with the entry removed as the control.
-- **The whole of the control-plane bind guard**: that a process under the `localhost` token binds
-  the wildcard address, that the guard notices it and kills on the first non-loopback reading, and
-  that an unparseable address and the wildcard token are violations. A test would bind the wildcard
-  address on the control-plane port and assert the process is gone, with a loopback bind as the
-  control.
 - **What the kernel refuses of the network clauses.** That outbound traffic reaches the proxy's port
   is held: `theEtcSymlinkEntryIsWhatOpensTheTrustStoreEveryTlsClientCompilesIn` starts a TLS
   handshake with a listener on that port. That nothing else is reachable, that the `localhost`
   remote filter's address is enforced, and that bind without inbound refuses connections are not. A
   test would connect to another local port and to a remote host from inside, with the proxy port as
   the control.
-- **The terminal write grant, read and write on `/dev/tty` and `/dev/ptmx`, and the whole
+- **The terminal write grant, read and write on `/dev/tty` and `/dev/ptmx`, and the rest of
   `sysctl-read`.** A test would write to another terminal this user owns, and reopen `/dev/tty` for
   reading, and assert what happens.
+- **What stays open about other processes and the machine**, and that `dlopen` runs what EXECUTE
+  does not cover. A test would read each inside, with the same read outside as the control, and for
+  hsperfdata once more with `-XX:-UsePerfData`.
+- **Why the process information and sysctl clauses have their form**: the exact name, the longer
+  prefix, `self`, `others`, the single operation, the own coalition, an ended process's `EINVAL` and
+  that a filter decides over a later clause without one. The rows hold the form itself. A test would
+  run them over each other form.
+- **That `launchctl print` of the payload's own pid is refused, that `list` of a job is refused
+  without these clauses as well, that task ports are refused, and the tools a payload loses**:
+  `netstat`'s tables, `codesign` on a foreign pid, a foreign process's path, setuid binaries such as
+  `ps` and `top`. A test would run each inside and outside.
+- **Process information and the network state with SIP on, with a content filter or with a
+  capture.** No row runs under any of the three. With SIP on the kernel itself also hides a
+  protected binary's variables. A test would run the same rows there, with a target that SIP does
+  not protect.
 - **A readdir of `/` returns the entry names.** `/` carries data-read and not metadata, so a listing
   should return names while stat of most of them is refused, `/var`, `/tmp`, `/etc` and what sits
   under `/bin` and the other read trees excepted. A test would list `/` inside the sandbox.
-- **What `(target self)` lets a payload signal.** It most likely means the signalling process
-  itself, not its children, and no test sends a signal. A test would have the payload signal itself
-  and a child, and assert which arrives.
+- **`osascript` driving System Events, Finder or Terminal, from inside or outside.** In the guest
+  the unsandboxed control does not finish within 60 seconds. A pending Automation consent prompt
+  would explain it, and the guest grants no consent, but nothing here shows the prompt. So nothing
+  shows the route would reach the
+  listener at all, and no test claims the sandbox stops it. A test would need a guest whose user has
+  granted `osascript` Automation over those three apps, then assert the control arrives and the
+  sandboxed run does not.
+- **An AppleEvent asking Terminal to run a script.** Outside the sandbox the event is acknowledged,
+  `aesend=0`, but Terminal runs nothing that reaches the listener, with or without a denied file to
+  read, so the route has no live control. A test would need the same consent for the event's
+  sender, then assert the control arrives and the sandboxed run does not.
+- **The Command Line Tools shim starting the installer outside the sandbox.** The gate requires the
+  tools, so where it runs the shim never offers the installer, and a test of it could not fail. A
+  test would need a machine without the tools and assert no installer starts.
+- **Open finding, its own slice: node aborts at startup when its log file lies outside the grants.**
+  `fstat` on the inherited log descriptor is refused. `nodeStartsWhenTheLogFileLiesOutsideTheGrants`
+  holds the expected behaviour and fails until the slice lands.
+- **That Java takes its temporary directory from `TMPDIR`.** The temporary-directory case hands Java
+  the property as well, so the variable alone is never tried. A test would run Java with the
+  variable only.
 - **Data-read alone on `/` and `/dev` being the narrowest start.** A test would launch with each
   narrower grant and assert the abort before `main`.
 - **The plain-string form's backslash handling**, which is why it is not used. Only the refusal of
   the double quote is held.
-- **Where the guard does not look.** It asks `lsof` about the payload's own pid, so a descendant that
-  binds the port is not seen, and it reads only the first address `lsof` lists, so a second listener
-  on the same port is not either. An `lsof` that does not answer within one poll interval counts as
-  nothing bound, and one that cannot be started stops the polling for good. A test would bind the
-  wildcard address from a child of the payload and assert the process tree is gone.
-- **Teardown reaching the payload's descendants.** Linux holds it by the namespace emptying out. A
-  test would have the payload fork a child that outlives it and assert that neither survives a close.
+- **Where the guard does not look.** It polls, so a listener that binds, serves and closes between two
+  answers is never seen, and one that stays is reachable for up to one poll interval plus the time the query takes. A
+  wildcard listener that accepts and closes between polls is seen only while it listens: what remains is an `ESTABLISHED`
+  row, which is no listener, and that connection still serves. Blind time widens all of this to the 22 s above. After the
+  guard stops, on a violation once its third query has answered or on `close`, nobody asks, so a process that outlives
+  `close` can bind the port later.
+- **A child that left the tree.** `destroyForcibly()`, `close()`, a failed launch and the guard reach the
+  descendants of a direct process that is alive. A double-forked child has launchd as its parent whether the direct
+  process is alive or gone, and any child of a direct process that exited before the call has too. No walk reaches
+  them, and `isAlive()` and `waitFor()` follow the direct process alone, so they report the end while it runs. The window is
+  the same for a close and for a launch that fails after its start, which closes the process it built: a child
+  forked between the walk and the kill, or between the walk and the TERM that ends its parent, is never signalled.
+  A failed launch meets it most, because the payload is still forking. 4 of 210 such failed launches on a macOS
+  guest left a payload child running when the failure killed the tree after one walk, and 6 of 210 when it closes
+  the process, the same within noise. A survivor keeps the payload's Seatbelt profile, which no process can drop:
+  it reads, writes and executes only what the rules grant, signals only processes of the same sandbox, and reaches
+  the network only through the proxy's loopback port, which accepts nothing once the close or the failed launch
+  has returned. It keeps the CPU, the files the rules let it write, and the control-plane port it may bind, which
+  the guard no longer watches after the close. Nothing kills it. Linux holds it by the namespace emptying out, and
+  there `isAlive()` and `waitFor()` follow the namespace's end.
+- **A payload's cleanup trap may not run on a close.** A `/bin/sh` that waits on a foreground child and is asked to
+  stop together with that child and its parent, which is the order a close sends its TERMs in, ended without running
+  its TERM trap in 20 of 20 tries outside warden and in 2 of 5 closes through the launcher on a host. A trap of a
+  shell that waits with `wait` on a background child ran in 4 of 4 tries outside warden.
 - **An "everyone" ACL leaves `st_mode` untouched and no portable attribute view reports it**, which is
   why the owner-reachability check over warden's state directory is Linux-only. A test would set such
   an ACL and assert the mode bits do not change.
+- **What `(target others)` reaches under a bare `sandbox-exec`.**
+  `everyAcceptedSignalTargetIsClassifiedAgainstDescendantsAndOutsideProcesses` classifies it from a
+  launcher session only. The decided target is `same-sandbox`, so nothing ships with `others`. A test
+  would signal a sibling under a byte-identical profile and an unsandboxed process from a bare
+  `sandbox-exec` under `(target others)`, with the launcher session as the control.
 - **The launcher fails closed on a platform that is neither macOS nor Linux.** A test would spoof the
   platform string to a third value and assert the establishment failure.

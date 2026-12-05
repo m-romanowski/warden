@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +29,7 @@ final class AppArmorProfileGenerator {
   private static final String SOCKET_MODE = "rw";
 
   private static final char DIRECTORY_LISTING_MODE = 'r';
+  private static final String TREE_ROOT_REASON = "the root of a granted tree";
 
   static final String BOOTSTRAP_DENY_MODE = "rwlmx";
   static final List<String> BOOTSTRAP_DENIES = List.of(
@@ -63,7 +65,7 @@ final class AppArmorProfileGenerator {
 
   static String generate(String profileName, List<FilesystemRule> filesystemRules) {
     return generate(
-        profileName, filesystemRules, Optional.empty(), Optional.empty(), Optional.empty(),
+        profileName, filesystemRules, Optional.empty(), Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
   }
@@ -72,12 +74,11 @@ final class AppArmorProfileGenerator {
       String profileName,
       List<FilesystemRule> filesystemRules,
       Optional<BwrapSessionPaths> sessionPaths,
-      Optional<Path> helperExecutable,
       Optional<String> stackedLabel,
       Set<Path> namespaceMountPoints
   ) {
     return TUNABLES_INCLUDE + profileBlock(
-        profileName, filesystemRules, sessionPaths, helperExecutable, stackedLabel, namespaceMountPoints
+        profileName, filesystemRules, sessionPaths, stackedLabel, namespaceMountPoints
     );
   }
 
@@ -85,13 +86,12 @@ final class AppArmorProfileGenerator {
       String profileName,
       List<FilesystemRule> filesystemRules,
       Optional<BwrapSessionPaths> sessionPaths,
-      Optional<Path> helperExecutable,
       Optional<String> stackedLabel,
       Set<Path> namespaceMountPoints
   ) {
     return "profile " + Preconditions.nonBlank(profileName, "profileName") + " flags=(attach_disconnected) {\n"
         + sessionProfileBody(
-            profileName, filesystemRules, sessionPaths, helperExecutable, stackedLabel, namespaceMountPoints
+            profileName, filesystemRules, sessionPaths, stackedLabel, namespaceMountPoints
         )
         + "}\n";
   }
@@ -100,21 +100,18 @@ final class AppArmorProfileGenerator {
       String profileName,
       List<FilesystemRule> filesystemRules,
       Optional<BwrapSessionPaths> sessionPaths,
-      Optional<Path> helperExecutable,
       Optional<String> stackedLabel,
       Set<Path> namespaceMountPoints
   ) {
     final String requiredName = Preconditions.nonBlank(profileName, "profileName");
     Optional<BwrapSessionPaths> requiredSessionPaths = Preconditions.nonNull(sessionPaths, "sessionPaths");
-    Optional<Path> requiredHelper = Preconditions.nonNull(helperExecutable, "helperExecutable");
     SpellingExpansion expansion = ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(
         List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules")),
         Preconditions.nonNull(namespaceMountPoints, "namespaceMountPoints")
     );
     List<FilesystemRule> requiredRules = expansion.all();
     requireNoAllowWardensOwnDeniesSubtractFrom(requiredRules);
-    requiredHelper.ifPresent(AppArmorProfileGenerator::requireHelperNamedAsResolved);
-    requireNoDenyOverReservedPaths(requiredRules, requiredSessionPaths, requiredHelper);
+    requireNoDenyOverReservedPaths(requiredRules, requiredSessionPaths);
     if (requiredSessionPaths.isPresent()) {
       requireEveryExceptionNamesSomethingThisLaunchBinds(requiredRules, namespaceMountPoints);
     }
@@ -122,10 +119,10 @@ final class AppArmorProfileGenerator {
     profile.append(indent(BOOTSTRAP_ALLOWANCES))
         .append(indent(sameProfileSignalAllowances(requiredName, stackedLabel)));
     requiredSessionPaths.ifPresent(paths -> appendReservedClauses(profile, paths));
-    requiredHelper.ifPresent(executable -> appendReservedClause(profile, executable, "rix"));
     for (FilesystemRule rule : requiredRules) {
       appendRuleClause(profile, rule);
     }
+    appendTreeRootListingClauses(profile, requiredRules);
     appendPinnedAncestorClauses(profile, requiredRules);
     appendDeniedNameWriteClauses(profile, requiredRules);
     return profile.toString();
@@ -308,22 +305,6 @@ final class AppArmorProfileGenerator {
         .reduce("", (accumulated, grant) -> accumulated + grant.clause() + ",\n", String::concat);
   }
 
-  private static void requireHelperNamedAsResolved(Path helper) {
-    Path resolved;
-    try {
-      resolved = helper.toRealPath();
-    } catch (IOException unresolvable) {
-      return;
-    }
-    if (!resolved.equals(helper)) {
-      String message = "The helper executable at " + helper + " is not the name this machine"
-          + " resolves it to, which is " + resolved + ". AppArmor checks an exec against the"
-          + " resolved name, so the clause granting the helper would match nothing. Name it as "
-          + resolved + ".";
-      throw new SandboxRuleRejectedException(message, helper.toString());
-    }
-  }
-
   static void requireNoAllowWardensOwnDeniesSubtractFrom(List<FilesystemRule> rules) {
     for (FilesystemRule rule : rules) {
       if (!theRegionIsWorthAskingAbout(rule)) {
@@ -377,17 +358,13 @@ final class AppArmorProfileGenerator {
 
   private static void requireNoDenyOverReservedPaths(
       List<FilesystemRule> rules,
-      Optional<BwrapSessionPaths> sessionPaths,
-      Optional<Path> helperExecutable
+      Optional<BwrapSessionPaths> sessionPaths
   ) {
-    List<Path> reserved = new ArrayList<>();
-    sessionPaths.ifPresent(paths -> {
-      reserved.addAll(paths.all());
-    });
-    helperExecutable.ifPresent(reserved::add);
-    if (reserved.isEmpty()) {
+    if (sessionPaths.isEmpty()) {
       return;
     }
+    List<Path> reserved = sessionPaths.get()
+        .all();
     for (FilesystemRule rule : rules) {
       if (!outRanksWardensOwnClauses(rule)) {
         continue;
@@ -458,6 +435,25 @@ final class AppArmorProfileGenerator {
           .append(reason)
           .append('\n');
     }
+  }
+
+  private static void appendTreeRootListingClauses(StringBuilder profile, List<FilesystemRule> rules) {
+    Set<String> containers = new LinkedHashSet<>();
+    for (FilesystemRule rule : rules) {
+      if (rule.decision() == Decision.ALLOW && rule.accessKinds()
+          .contains(AccessKind.READ)) {
+        rule.target()
+            .subtreeContainer()
+            .ifPresent(container -> containers.add(directoryOnlySpelling(container)));
+      }
+    }
+    containers.forEach(container -> profile.append("  allow ")
+        .append(container)
+        .append(' ')
+        .append(DIRECTORY_LISTING_MODE)
+        .append(", # ")
+        .append(TREE_ROOT_REASON)
+        .append('\n'));
   }
 
   private static void appendDeniedNameWriteClauses(StringBuilder profile, List<FilesystemRule> rules) {

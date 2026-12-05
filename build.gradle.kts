@@ -1,4 +1,5 @@
 import org.gradle.api.artifacts.VersionCatalogsExtension
+import org.gradle.api.plugins.JavaApplication
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.plugins.quality.Checkstyle
 import org.gradle.api.plugins.quality.CheckstyleExtension
@@ -91,6 +92,13 @@ subprojects {
 
   tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+  }
+
+  if (isExample) {
+    configure<JavaApplication> {
+      applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    }
   }
 
   tasks.named<Test>("test") {

@@ -13,6 +13,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class RulePathTest {
 
+  @ParameterizedTest
+  @CsvSource({"/w/d/, /w/d", "/w//d, /w/d", "/w/My*Project, /w/My*Project"})
+  void namesTheExactPathWithItsEscapesResolvedAndWithoutItsTrailingSeparator(String written, String named) {
+    assertThat(RulePath.literal(written)
+        .onlyPathNamed())
+        .hasToString(named);
+  }
+
   @Test
   void namesTheDirectoryWhoseContentsTheSubtreePatternCovers() {
     assertThat(RulePath.glob("/workspace/secrets/**").subtreeContainer())

@@ -21,7 +21,7 @@ class BwrapArgvGeneratorTest {
   private static final Path PROFILE_DIRECTORY = Path.of("/home/agent/.config/tool");
   private static final Path CACHE_DIRECTORY = Path.of("/home/agent/.cache/tool");
   private static final BwrapBridgeMount BRIDGE_MOUNT =
-      new BwrapBridgeMount(SESSION_DIRECTORY, Path.of("/run/warden-bridge"));
+      new BwrapBridgeMount(SESSION_DIRECTORY, Path.of("/run/warden-bridge"), List.of());
   private static final List<String> COMMAND = List.of("/bin/sh", "-c", "true");
 
   @Test

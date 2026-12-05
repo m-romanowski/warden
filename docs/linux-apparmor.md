@@ -29,12 +29,223 @@ every signal it installs no handler for, so a payload made pid 1 would be beyond
 graceful termination request. Whatever the bridge entrypoint backgrounds outlives its exec, and the
 kernel reaps it with the namespace.
 
+`--die-with-parent` is `PR_SET_PDEATHSIG`, which fires when the thread that started bwrap ends, not the JVM. A launch from an
+executor's thread died at random, 5 to 25 percent of the time, with an orphan left unconfined. So one dedicated daemon
+thread starts every session process, per class loader that loads warden. Dropping the flag would leave a session running
+after every JVM exit. The caller's wait does not return before the outcome: an interrupt is kept and restored, and 30 s is
+the bound, after which that start is refused and the thread destroys what it makes if it ever finishes. A dead thread is a
+refusal naming it.
+
+What bites: starts run one at a time. A start blocked in the kernel is refused at its 30 s bound, and a launch queued
+behind it is refused at its own: a start blocked in `open(2)` on a FIFO log file was refused at 30.08 s, and a launch
+queued 1 s behind it at 31.19 s. Once the blocked start ends, the thread destroys what it made and the session is
+released, and a later start whose bound has not run out runs. The release waits for that end and not for the refusal,
+because a start still under way can exec the session's bwrap after its profile is gone, unconfined, and an init it
+clones before the kill would outlive a tree walk that comes too late. Held until then, the profile keeps whatever it
+started confined, and the release's scan finds it by the label. warden sets no bound on how long the kernel can block a
+start, so while one start stays blocked every launch the JVM queues is refused at its own 30 s bound, including one
+queued after the blocked start's own bound has run out. A JVM killed with
+`SIGKILL` leaves a window under 2 ms after the start in which the inner bwrap survives, confined, seen in 6 of 8 runs at a
+pause of 0 and 0 of 8 at 2 ms and above. That window is the sweep's job, on the next JVM's first open.
+
 A graceful request goes to the descendants of the handle a launch returns and not to that process,
 which is bwrap: it installs no handler, and `--die-with-parent` takes the namespace's init down with
 it, so signalling it would kill the payload part way through its own handler. The forceful pass
 signals bwrap too. Descendants are listed again on each pass, because a busy or hostile shell can
 fork up to the moment it is killed.
 
+A close in the first milliseconds after the launch can come before bwrap's namespace init has forked the payload. The
+graceful pass then reaches only that init, and the init installs no handler, so the kernel drops a TERM sent to it from
+outside its namespace. With one listing, 11 of 40 closes at a pause of 0 waited the whole graceful time on a Linux
+guest. So while every listing has held nothing but the init, the graceful wait lists the tree again, first after 10
+ms and then at doubling intervals up to 160 ms, and the first listing that holds anything else asks each of those
+processes once. A payload that forks at once is still reached within tens of ms. Once the init has been seen, a pass
+reads only `/proc/<init>/task/<init>/children` and lists the whole tree only when that file shows a child, or cannot be
+read. A full listing scans every process on the host: one every 10 ms cost 0.73 to 0.88 s of thread CPU at 131
+processes and 2.46 s at 1127 on a Linux guest, and about 35 of them on the doubling schedule still cost 1.13 to 1.37 s at
+1133. With the children read the same wait cost 59 to 98 ms of thread CPU at 1000 and 1100 processes, one full
+listing each, over 9 runs on a Linux guest. A listing that fails does not end the listing again: the next one runs on the same
+schedule. That holds for the first listing, every listing again and the follow-up, which is listed again at the next
+interval when it fails. Whether and by which call the failure is thrown is the round's rule below. The init
+is the process whose innermost `NSpid` level is 1, read by the same parser the session scan uses.
+
+The listing that asks can miss a child the payload forks an instant after it, and a payload whose TERM trap waits for
+all its children then costs the whole graceful time: 7 of 160 closes at pauses of 1 and 5 ms on a Linux guest. So after
+that listing and just before its TERM warden reads the host's last handed-out pid (`/proc/sys/kernel/ns_last_pid`) and
+the clock tick, and 20 ms after the TERM lists the tree once more. A new process whose host pid is at or below that pid,
+and whose start (`/proc/<pid>/stat` field 22) is not after that tick, was forked before the TERM and is asked once. One
+above it was forked after, like a helper the payload starts inside its own TERM trap, and gets no TERM from warden, as
+before. The tick check rules out a pid that wrapped before the follow-up's listing. For one that wrapped in the read's
+own tick, the follow-up reads the last pid again, and a value below the first read means the pid space wrapped: that
+close then judges every new process by its start tick alone (`<`), which spares a helper forked after the wrap and also
+a child forked in the read's tick before it. A second read that fails is not taken as a wrap, and the pid order
+decides. A failed read means `/proc` is unreadable, and reaching every process forked before the TERM wins over sparing
+a helper, so the cost is a TERM to a helper the trap forked after a wrap in the read's tick. The read comes before the
+TERM because a trap forks its helper
+before a read taken after the TERM: such a read covered the helper in 73 of 80 closes on a Linux guest and sent it a
+TERM, which breaks a TUI, while a read before the TERM covered none. A child forked after that read, or one whose fork
+restarts after the shell's handler because the TERM landed during it, is after the TERM by any fork-order rule. It is
+spared and that close ends at the graceful bound, never with a TERM to a helper. On a Linux guest that was 11 of 400
+closes of a trap that waits for all its children at pauses of 1 and 5 ms when that row was written, and 381 of 5600 in 70
+runs of the same row alone, 35 before and 35 after the change that builds the init's stat read at the launch, 182 of 2400
+in 30 runs of it inside its class, and 13 of 800 of a trap that starts two helpers at pauses of 0 to 100 ms, with no
+helper asked in 2000 closes. The spared child's pid was the one right after the read value. The kernel row fails a run in
+which more than 66 of its 80 closes are slow, so a round that misses every child fails it, and it requires each one's
+spared child to have a host pid above the read value, so a build without the follow-up, whose slow closes name no spared
+child, fails it whatever the count. One run does not decide a partial rise in the rate, which needs many runs compared. A second kind of
+slow close names no spared child: the payload's child was in the listing and asked, yet lives on, as when the TERM
+lands between its fork and its exec while the shell's handler is still installed, which takes the TERM before exec
+drops it. It was 2 of 80 closes in one run of the row on a Linux guest and 0 of 1280 since. The row lets such a close
+pass only on its own evidence: the launch host reads each child's `/proc/<pid>/status` signal masks and command line
+right after the TERM is sent to it, and every live child must show the TERM pending, or a TERM handler installed, while
+its command line was still the shell's. That handler bit comes from `SigCgt`, which says a handler is installed and not
+that a TERM arrived: a shell's forked child carries its parent's trap whether or not the TERM reached it. So the record
+shows a TERM sent while the child was still the shell with its trap, which is the fork-to-exec case, and it does not
+prove delivery. A slow close with neither that record nor a spared child above the read fails the row, so does one
+whose record shows neither a pending TERM nor the handler. The view hears of a TERM only when the signal was sent. Production keeps the view's hook a no-op. The start tick alone (`<`) spares the same child and also one forked in the read's own tick before it, so it
+cannot do better. Pid order was chosen over the start tick alone because a 10 ms tick could
+not tell a child forked in the same tick as the TERM from a trap helper, and left 2 of 80 such closes at the graceful
+time on a Linux guest. When the last pid cannot be read, the start tick decides alone and that residual returns.
+`ns_last_pid` is read in one call with a buffer longer than any pid. A sysctl file reports size 0 and returns nothing
+past offset 0, so `Files.readString` read its first digit alone, the follow-up spared every child, and host rows on a
+plain file could not see it.
+
+`destroy()` returns at once, so its single listing met the same first milliseconds and left the payload alive in 40 of
+40 destroys straight after the launch on a Linux guest. So `destroy()` sends that first TERM and starts one daemon
+thread that lists again on the close's schedule with the same follow-up. The thread ends at the follow-up, when bwrap
+exits, or when the graceful time runs out, and it never forces anything, which stays the close's job. A process gets
+one TERM round: the first `destroy()` or `close()` begins it, and a later `destroy()`, whether the round's thread still
+runs, has ended or a close is under way, sends no TERM of its own. A second round would list the helpers the payload's
+trap started on the first TERM as new and send them one: 7 to 9 of 10 second destroys after 50 ms and 5 to 8 of 10
+destroys during a close did on a Linux guest. The cost is that a payload which ignores the first TERM never gets another
+from `destroy()`, so a caller who wants it gone calls `destroyForcibly()` or `close()`. A `close()` after a `destroy()`
+pays the same cost: it continues the destroy's round, so once that round's follow-up has ended it sends no TERM to what
+the payload forked since, waits the graceful time and kills it. The round holds when callers
+overlap because it is claimed under the monitor `destroy()` holds through its first listing, and `close()` calls run one
+after the other on the round. A caller that did not begin the round does not wait for the beginner's listing to end. An
+earlier version did, and a second `close()` after a first that found the payload exited waited forever, since that
+listing never ran. Without the claim a second close during the first close's listing, and 8 to 12 of 400 destroys
+racing the start of a close, sent their own round, a helper's TERM included. Every TERM of a round, in its first listing and in its follow-up,
+whichever call sends it, passes one gate per process that a kill shuts: `destroyForcibly()` shuts it before its kill and
+a `close()` before it forces, so a TERM already being sent ends before the kill and none starts after it. Without the
+gate a close's own listing sent its TERM after a concurrent forced kill in 1000 or more of 3000 races on the host. The
+kill waits only for a TERM already being sent, never for a listing: it marks the gate shut before it waits for that
+TERM, and a TERM asked once it is marked never starts. When the mark was taken only together with the gate's lock, a
+round that retook the lock for each of its targets kept the kill waiting behind the whole round, and TERMs went out
+after `destroyForcibly()` was entered in 200 of 200 host runs of a 1000-target round. The forced call then stops the destroy thread and
+joins it, so no thread of the process outlives `destroyForcibly()`. It kills the outer bwrap's tree and then the
+namespace init the launch captured, and it does not wait for either to end: the init's kill can still be pending when
+it returns, and a payload process can run until the kernel has emptied the namespace, which `waitFor()` reports. The
+call returns only once that thread's listing in progress has ended. Its bound is one listing of the tree, which no timer cuts, so a
+listing that hangs in `/proc` holds the return up.
+`close()` and `destroyForcibly()` stop the thread and claim the round under the one lock `destroy()` claims it under, so
+a `destroy()` racing the start of a close or a forced destroy, or coming after one, sends nothing. Without the claim 409 of 20000 destroys racing a
+forced destroy on the host ran their round during the kill.
+
+A round's failures follow one rule on Linux. A failed listing or a failed TERM is not thrown by `destroyForcibly()`,
+and `close()` decides it with its verdict: once the end is confirmed it becomes one diagnostics line, and while the
+end is not confirmed it is suppressed onto `SandboxEndUnconfirmedException`. warden chose that because after a
+confirmed end the tree is gone and a listing that failed on the way changed nothing, while an unconfirmed end is the
+failure the caller has to act on. An `Error` is thrown as before, since it can mean the JVM itself cannot go on. A
+listing failure counts only when no later listing reached past the init. What bites: with a single free descriptor
+the JDK lists `/proc` as empty, without a failure, and the close returns within its graceful wait and one second and
+leaves nothing. That it waits the whole graceful time and then kills the init through its pidfd is held by no test.
+With no free descriptor every close and a forced destroy leave nothing, and a close whose first listing fails returns
+before its graceful wait ends.
+`destroy()` throws none of them and keeps the caller's interrupt status, so a caller who never calls `close()` or
+`destroyForcibly()` after it never sees them. Anything else the destroy thread threw, an `Error` included, comes from
+the call that stops the thread and never reaches the uncaught handler. A `close()` after `destroy()` continues the
+destroy's TERM rather than starting its own: it keeps the destroy's read value, tick and what it asked, follows up if
+that is still due, and forces at its own graceful bound. A fresh TERM round would list the helper the trap started on
+the destroy's TERM as new and send it a TERM, which is what a close after a destroy did before.
+
+> `BwrapSessionReleaseEnforcementTest.namespaceInitHasNoTermHandlerSoTermSentToItAloneEndsNothingWhileTermToItsChildEndsTheSession`,
+> `closeStraightAfterTheLaunchReachesThePayloadOnceItIsForkedAndEndsWithinOneSecond`,
+> `helperThePayloadStartsInsideItsTermTrapGetsNoTermFromTheClose`,
+> `closeAfterDestroySendsNoTermToHelperTheTrapStartedOnTheDestroysTerm`,
+> `childTheTrapShellForksRightAfterTheListingIsAskedWhileHelpersTheTrapStartsAreNot`,
+> `lastPidReadOnTheKernelIsAtLeastThePidItJustHandedOut`,
+> `listingAgainWhileNoInitIsVisibleBacksOffToTheLongestIntervalWithBoundedCpuAtThousandProcesses`,
+> `destroyStraightAfterTheLaunchLeavesNoProcessOfTheSessionAlive`,
+> `termRacingForcedDestroyIsHandledByNoPayloadProcessOnceWaitForReportedTheEndAfterTheForcedCall`,
+> `forcedDestroyTimedIntoTheDestroysListingThrowsNothingAndNeitherDoesTheCloseAfterIt`,
+> `forcedDestroyBehindTheDestroysListingReturnsWithinItsListingAtThousandProcesses`.
+> `SandboxedProcessTreeTest`: `gracefulPassListsAgainUntilItFindsMoreThanTheNamespaceInitAndAsksThoseOnce`,
+> `gracefulPassThatFirstListsMoreThanTheNamespaceInitListsOnlyOnceMore`,
+> `listingThatFailsOnceStillReachesThePayloadAtTheNextListing`,
+> `listingThatFailsAndNoLaterListingReachingPastTheInitIsDeliveredAfterTheForcefulPass`,
+> `directProcessGoneDuringTheGracefulWaitIsNotListedAgainSinceItsPidCanBeReused`,
+> `listingAgainComesTenMillisecondsAfterTheFirstListingThenBacksOffToItsLongestInterval`,
+> `followUpWithoutThePidOrderAsksWhatStartedInAnEarlierTickAndSparesTheRest`,
+> `followUpAsksWhatWasForkedBeforeTheTermByPidOrderAndSparesWhatCameAfterOrWrapped`,
+> `listingAgainWhileTheInitHasNoChildReadsOnlyItsChildrenAndNeverTheWholeTree`,
+> `wholeTreeIsListedOnceTheInitShowsChildAndWhatItFindsIsAsked`,
+> `lastPidIsReadOnlyOnceTheListingThatAsksHasEndedAndBeforeItsTerm`, `childWhosePidIsTheReadValueIsAskedInTheFollowUp`,
+> `followUpListsTwentyMillisecondsAfterTheTermHoweverLongTheListingThatAskedTook`,
+> `followUpListingThatFailsStillAsksTheChildForkedBeforeTheTermAtTheNextListing`,
+> `firstListingThatFailsIsNotThrownOnceLaterListingReachedPastTheInit`,
+> `helperForkedAfterThePidWrappedInTheReadsOwnTickGetsNoTerm`,
+> `pidSpaceThatWrappedSinceTheReadLeavesEveryNewProcessToTheStartTickAlone`,
+> `viewIsToldOfEachTermRightAfterItIsSentOnTheFirstListingAndTheFollowUp`, `viewIsToldOfNoTermThatWasNeverSent`,
+> `SlowCloseTest.slowCloseIsLostBetweenForkAndExecOnlyWhenItsRecordShowsTermPendingOrHandlerInstalledWhileStillTheShell`,
+> `pidWrapBetweenTheFirstReadAndTheFollowUpListingIsSeenByTheSecondRead`,
+> `secondPidReadThatFailsIsNoWrapSoThePidOrderStillDecides`,
+> `failedWalkInDestroyOnLinuxAsksTheDirectProcessAndIsNeverThrownByTheForcedDestroy`,
+> `destroyKeepsListingAfterItReturnedAndStopsWithTheGracefulTime`,
+> `closeAfterDestroyLeavesNoListingGoingOnceItReturns`,
+> `forcedDestroyAfterDestroyReturnsWithinOneSecondAndLeavesNoListingGoing`,
+> `destroysListingEndsOnceItsFollowUpHasListedRatherThanWithTheGracefulTime`, `destroysListingEndsWhenTheDirectProcessEnds`,
+> `secondDestroyWhileTheFirstStillListsSendsNoTermOfItsOwn`,
+> `failureOfTheDestroysLaterListingIsNotThrownByTheForcedDestroy`,
+> `errorTheDestroysLaterListingMeetsIsThrownByTheForcedDestroyAndNeverUncaught`,
+> `closeAfterDestroyContinuesItsTermAndSendsNoTermToHelperTheTrapStartedOnIt`,
+> `destroysListingThatReachesThePayloadOnceTheKillHasBegunSendsItNoTerm`,
+> `forcedDestroyDuringTheClosesFirstListingIsFollowedByNoTermFromThatListing`,
+> `closesFollowUpSendsNoTermOnceForcedDestroyHasBegunItsKill`,
+> `forcedDestroyKillsWithoutWaitingForTheDestroysListingInProgress`,
+> `secondCloseAfterTheFirstCloseOfAnExitedPayloadReturns`, `closeAfterForcedDestroyReturns`,
+> `closeAfterDestroyOfAnExitedPayloadReturns`,
+> `forcedDestroyOnInterruptedThreadKillsAndKeepsTheStatus`,
+> `forcedDestroyDuringTheDestroysOwnFirstListingKillsAtOnceAndNoTermFollows`,
+> `secondForcedDestroyWalksNothingAndThrowsNothing`,
+> `listingFailureOfTheClosesFirstListingIsDeliveredOnceWhenForcedDestroyComesDuringIt`,
+> `failureOfTheDestroysLaterListingIsDeliveredByTheCloseThatFollowsOnceThePayloadHasEnded`,
+> `secondDestroyAfterTheFirstThreadEndedSendsNoTermOfItsOwn`, `destroyDuringTheCloseSendsNoTermOfItsOwn`,
+> `secondCloseDuringTheFirstClosesListingSendsNoTermOfItsOwn`,
+> `secondCloseReturnsOnlyAfterTheFirstAndNothingIsListedOnceTheFirstReturned`,
+> `SignalGateTest`: `termAskedWhileTheKillWaitsForTheTermBeingSentNeverRunsNorWaits`,
+> `termAskedBeforeTheKillButStillWaitingForTheGateDoesNotRunOnceTheKillWasEntered`,
+> `killBetweenTwoTermsOfOneRoundStopsTheRoundsNextTerm`, `secondKillWhileTheFirstWaitsReturnsOnceTheTermUnderWayEnds`,
+> `BwrapSandboxedProcessTermRoundRaceTest`: `firstDestroyRacingTheCloseGivesEachTargetOneTermAndNothingOnceTheCloseReturned`,
+> `firstDestroyRacingTheForcedDestroySendsNoTermOnceTheKillHasBegun`,
+> `closeRacingTheForcedDestroySendsNoTermOnceTheKillHasBegun`, `closeRacingCloseGivesEachTargetOneTermAndBothReturn`,
+> `listingFailureRacingForcedDestroyIsNeverThrownAndDeliveredExactlyOnce`,
+> `destroyRacingTheStartOfCloseGivesEachTargetOneTermAndNoneToTheHelper`,
+> `failedTermOfTheDestroysFirstListingIsDeliveredOnceByTheCloseAndNeverThrown`,
+> `listingFailureOfTheCloseThatForcedDestroyFollowsIsThrownByNeither`,
+> `failedTermInDestroyOnMacIsThrownByThatDestroy`, `askingIsToldWhatTheTermWillReachBeforeTheLastPidIsRead`,
+> `failedFollowUpIsListedAgainAtTheBackOffIntervalAndNotAtEveryPass`,
+> `followUpFailureStaysWhenTheListingThatRetriesItHoldsNothingPastTheInit`,
+> `closeAfterDestroyWhoseFollowUpHasEndedStillForcesWhatOutlivedTheTerm`, `roundFailureIsDeliveredOnceAndNotAgainByLaterClose`,
+> `destroysListingFailureThatListingAfterTheCloseBeganClearedIsNotThrown`.
+> `ProcFsViewTest`: `nowIsTheUptimeCountedInHundredthsOfSecond`,
+> `startIsTheTwentySecondFieldCountedPastTheProcessNameWhateverItHolds`, `lastPidIsWhatTheKernelLastHandedOut`,
+> `childrenAreReadFromTheInitsOwnTaskAndAnEmptyFileIsNoChild`, `unreadableUptimeStatOrLastPidReadsAsNothing`.
+> `NamespaceInitTest`: `namespacePidsLineDecidesTheInitByItsInnermostLevel`, `processWhoseStatusCannotBeReadIsNoInit`.
+
+> `SessionProcessStarterTest`: `everyStartRunsOnTheOneNamedDaemonThreadWhateverCallsIt`,
+> `failureOfTheStartComesOutAsItselfAndTheThreadGoesOn`, `interruptedCallerWaitsForTheOutcomeAndKeepsItsStatus`,
+> `interruptingTheThreadItselfDoesNotEndIt`, `blockedStartIsRefusedAtTheBoundAndTheThreadDestroysWhatItThenStarted`,
+> `startAbandonedWhileItRunsReportsItsEndOnlyOnceItReturns`, `startAbandonedBeforeItBeganReportsItsEndAtOnce`,
+> `BwrapSandboxedProcessLauncherReleaseTest.sessionOfTheStartAbandonedAtItsBoundIsReleasedOnlyOnceThatStartHasEnded`,
+> `laterStartBehindBlockedOneWaitsItsWholeBoundIsRefusedAndNeverRuns`,
+> `laterStartWhoseBoundHasNotRunOutRunsOnceTheBlockedOneEnds`,
+> `launchQueuedAfterTheBlockedStartsBoundRanOutIsRefusedAtItsOwnWhileTheThreadStaysBlocked`,
+> `threadThatIsDeadIsRefusalNamingIt`,
+> `threadThatDiesWhileTheCallerWaitsIsRefusalLongBeforeTheBound`, `theKernelHostStartsThroughTheDedicatedThread`,
+> `statedNumbersAreWhatTheStarterRunsOn`.
+> `BwrapSessionReleaseEnforcementTest.payloadLaunchedFromThreadThatEndsRunsToItsOwnExit`,
+> `startBlockedInTheKernelIsRefusedAtItsBoundOneQueuedBehindItAtItsOwnAndLaterOneRuns`,
 > `runsThePayloadAsAnOrdinaryProcessBesideTheNamespacesOwnInit`,
 > `letsThePayloadsOwnTerminationHandlerRunToCompletion`,
 > `boundsTheGraceGivenToPayloadsThatNeverActOnTheRequest`,
@@ -70,8 +281,13 @@ AppArmor names a directory by its path plus a trailing separator, and a pattern 
 matches that name. `mkdir`, `rmdir`, `rename` and a listing are checked against that name and nothing
 else, and `/workspace/**` does not cover it. So a deny over a directory needs the separator spelling
 beside its own, and the rule vocabulary has no such convention, so the translator emits both, where
-leaving it to each caller makes one missed site a silent hole. An exception gets no directory
-spelling, so it reaches the path it names and not that path's listing.
+leaving it to each caller makes one missed site a silent hole. An ordinary allow carrying `READ` over
+`/workspace/**` gets `allow /workspace/ r,` beside it, with the listing mode alone whatever the
+allow carries, because `rw` at that name grants renaming the directory and changing its mode. A
+`WRITE` grant over a tree above R renames R, on Linux as on macOS, unless a deny below R pins it.
+That a directory's `rename_src` needs `r` at `R/`, which the derived read supplies, is held by no
+test. An exception gets no directory spelling, so it reaches the path it names and not that path's
+listing.
 
 AppArmor mediates the whole path rather than each component, so a deny over a directory's own name
 takes nothing away from a file inside it.
@@ -81,7 +297,16 @@ takes nothing away from a file inside it.
 > `allowNamingTheDirectoryGrantsListingItWithoutGrantingItsRelocation`,
 > `exceptionNamingTheDeniedContainerItselfStillDoesNotListIt`,
 > `exceptionInsideTheDeniedTreeStillDoesNotListOneDirectoryThere`,
-> `denyOverEveryDirectoryNameLeavesTheFilesInsideThemReadable`
+> `denyOverEveryDirectoryNameLeavesTheFilesInsideThemReadable`,
+> `appArmorListsTheRootOfEveryReadTreeWithTheListingModeAloneWhateverTheTreeCarries`, and in Lima
+> `AppArmorTreeRootEnforcementTest`, whose rows are
+> `everyShellAndToolListsTheRootOfItsReadTreeAsWhenTheRootItselfIsGranted`,
+> `callerDenyOverTheRootOutranksItsListingWhicheverOrderTheRulesCameIn`,
+> `readRootChangesNeitherModeNorNameOfTheRootWhichItsDirectoryWriteGrantDoes`,
+> `wildcardContainerListsEachDirectoryItSpansAndNeverTheirParent`,
+> `linkPlantedAtTheRootByWriteAboveItIsNotReadThrough`,
+> `writeOverTheTreeAboveTheRootRenamesItUnlessSomeDenyBelowItPinsIt` and
+> `treesOverTheBridgeAndTheSessionStoreListThemAndLeaveTheHostsBridgeAndStoreUnwrittenEvenWithWriteGranted`
 
 ## The bootstrap, and the region warden denies itself
 
@@ -119,15 +344,25 @@ because no check here can show one glob subsumes another, see [limits.md](limits
 
 ## warden's own control plane
 
-The payload enters the caller's profile only at the per-session payload shell, so the bridge
-entrypoint and its socats run under the two confinement profiles alone and a caller's deny over a
-path the plumbing opens takes nothing from the launch. Inside the caller's profile, warden's own
-files each get a clause of their own, and none is granted as a tree, because a tree clause would
-grant every name in the directory and not only the files warden opens, leaving the read-only bind as
-the one thing in the way. The payload shell carries `mrix`, because the transition lands there and
-the kernel checks the image load against this profile. The in-sandbox proxy socket carries `rw`,
+The payload enters the caller's profile only at the per-session payload shell, so the bridge entrypoint
+and its socats run under the two confinement profiles alone and a caller's deny over a path the plumbing
+opens takes nothing from the launch. Inside the caller's profile, warden's own files each get a clause
+of their own, and none is granted as a tree, because a tree clause would grant every name in the
+directory and not only the files warden opens, leaving the read-only bind as the one thing in the way.
+The payload shell is warden's loader, which puts the payload's environment back and execs the session's
+dash copy, see [network-egress.md](network-egress.md). It sits where the transition lands, so a defect
+in it runs with the payload's rights and not the plumbing's. It carries `mrix` for that transition, and
+because the kernel checks the image load against this profile. The in-sandbox proxy socket carries `rw`,
 which a connect from the payload needs. Why the other reserved clauses are still needed while the
 plumbing runs outside this profile is shown by no test.
+
+socat and sleep get no clause there. The installed ones are not in the caller's profile at all and
+their read-only binds in the bridge directory run only under the plumbing's profiles, so a caller's
+deny over `**/sleep` or over the installed socat launches and the payload stays under it, see
+> `carriesTheCallerDenyOverThePlumbingToolsTheBridgeBindsInPlace`,
+> `carriesTheCallerDenyOverTheInstalledSocatAndGrantsItNothing`,
+> `plumbingRunsAndThePayloadStaysConfinedUnderDenyOnTheInstalledSocat`,
+> `runsThePayloadUnderRuleListsThatUsedToBreakWardensOwnPlumbing`
 
 A caller rule that out-ranks one of those clauses is refused by name rather than overridden, see
 [decisions.md](decisions.md). A deny beats warden's clause by set subtraction and an exception beats
@@ -197,27 +432,104 @@ resolved and a mount or root shadowing warden's own setup or its session store r
 > `refusesTheSandboxRootAtEveryNameOneOfItsOwnReservedPathsResolvesTo`,
 > `refusesTheSandboxRootThatWouldShadowItsOwnSetup`, `refusesTheDeclaredMountThatWouldShadowItsOwnSetup`
 
-## The helper executables
+## The host tools
 
-AppArmor checks an exec against the resolved path, so a clause naming a symbolic link matches
-nothing, and a helper spelled as a link is refused rather than resolved in the generator. The
-launcher resolves socat, the one tool the profile carries a clause for, before handing it over, and
-the bridge names socat by absolute path so the sandbox does not search for it. Resolution is an
-injected function, the seam for an embedder that trusts only its own vendored binaries, and it fails
-closed naming the tool when nothing matches.
+warden searches no `PATH` for a program it starts. The embedder names `sudo`, `bwrap`, `socat`, `sleep`
+and the shell by absolute path in `LinuxHostTools`, and the policy helper stays the installed
+`/usr/local/sbin/warden-apparmor-policy`, because the sudoers line names that path. A lookup on the
+JVM's `PATH` started a file the payload had written whenever a directory it could write, or a relative
+entry with the sandbox root as the JVM's directory, came early on that `PATH`. A path from the embedder
+cannot be redirected that way, and nothing has a default.
+
+Every launch checks every tool before anything starts: no session directory, no sudo and no copy before
+the checks pass.
+
+- Each directory on the way to the file, and the file, is owned by root with no group or world write.
+  A POSIX ACL that grants write shows in the group bits through its mask, so it is refused too, which
+  is held by no test. A
+  root-owned directory with the sticky bit, such as `/tmp`, passes before an entry that root or the
+  launching user owns, because only that owner, the directory's owner or root can rename the entry.
+  As the last hop it is refused, and without the sticky bit it is refused anywhere.
+- A symbolic link is checked by its owner and by its directory, not by its mode, which reads 777 for
+  every link. A relative target resolves from the link's own directory, as the kernel does. The stock
+  chains pass: `sudo` through `/etc/alternatives` to sudo-rs, rust-coreutils' `sleep`, `socat` to
+  `socat1`, `/bin` to `usr/bin` and `/bin/sh` to dash.
+- A directory on a FUSE, NFS, CIFS, SMB1, SMB2, 9p, Ceph, AFS, Coda, Lustre, GPFS, OrangeFS or BeeGFS
+  file system is refused, naming its type, because such a file system reports whatever owner it likes
+  and can serve other bytes than it reports. A tool given with its sha256 is taken on any file system,
+  because what runs is the session's copy of the bytes warden hashed. The type is each hop's `statfs`
+  magic, so fuse-overlayfs counts as FUSE, and so does virtiofs, which is held by no test. The JDK's
+  `FileStore` looks the type up in `/etc/mtab`, which is `/proc/self/mounts`, and that open fails
+  with `EINVAL` once the process's first thread has ended, so an embedder that ended it could not
+  launch. macOS reads no file system type: every hop of a macOS tool must lie on the read-only
+  volume mounted at `/`, so a hop on any other store, FUSE and network ones included, is refused by
+  that rule.
+- `bwrap`, `socat`, `sleep`, the shell and the helper's interpreter are ELF programs by their magic,
+  because the JDK runs a file it cannot exec as a shell script. The helper is a `#!` script, and its
+  interpreter and the directories of its fixed `PATH` get the same ownership rule, since they run as
+  root. `sudo` is checked by its setuid root stat alone and
+  its bytes are not read, because a sudo can be executable without being readable.
+- `sudo` resolves to a file that is setuid root. warden starts it with `-n` and an empty environment,
+  and after it reports a load warden reads each session profile's `name` and `mode` under
+  `/sys/kernel/security/apparmor/policy/profiles`. All three must be listed in enforce mode after the
+  load and none after an unload or a sweep. The list file `profiles` is not readable without privilege,
+  the per-profile files are. An entry that vanishes between the listing and its read is skipped. It
+  is another session's profile going away, or this session's own after its unload.
+- warden refuses to launch as uid 0.
+
+The JDK starts every process warden starts through its own `jspawnhelper` under `java.home`, on Linux
+and on macOS. No check covers it, so a JDK in a tree a payload may write is not refused, which is held
+by no test.
+
+`bwrap`, `socat`, `sleep` and the shell may instead come from a tree the launching user owns, when the
+embedder gives the file's sha256 with `LinuxHostToolsBuilder.copied`, no directory on the way has
+group or world write, and no write grant of the request (the sandbox root, a read-write mount, or a
+rule that allows `WRITE`) covers any directory on the way. warden then copies the bytes from one
+opened descriptor into the session, hashing them as they are written, and refuses the launch when
+their sha256 differs, so the hash is of the copy that runs and not of a second read. A sha256 given
+for a tool in root's tree is checked the same way, by copying. `sudo` and the helper come from root's
+tree only, because they run as root.
+
+socat and sleep are bound read-only onto empty files warden creates in the bridge directory, and the
+bridge script runs them there. The bridge directory is a mount point inside the namespace, so the
+payload cannot rename a directory above them. A copied socat or sleep is written into the bridge
+directory instead. What bites: a tool whose libraries resolve outside the bootstrap's trees fails
+inside the namespace, and the libraries the dynamic loader finds through `ld.so.cache` are not
+checked. On the supported floor every one of them lies in root's `/usr/lib/<triple>`, which is held by
+no test.
 
 The per-session bwrap and shell are copies at a path no other session shares, because the path is
-the only thing scoping a profile to one session and a profile attaches by resolved exec path. A
+the only thing scoping a profile to one session and a profile attaches by resolved exec path. The
+program that starts bwrap is a file beside it and carries no profile, so the launcher cannot tell the
+started process by its label until that program has become bwrap, and polls for it. A
 setuid bwrap loses the setuid bit in the copy, which costs nothing on a kernel offering unprivileged
 user namespaces, the only kind this works on. The copies and the bridge script get explicit modes,
 because whoever may rewrite the script chooses what the payload's profile is entered to run.
 
-> `refusesTheHelperExecutableSpelledThroughLink`,
+The store's `tools/bwrap`, which the `warden-bwrap-<id>` attachment names, belongs to the launching
+user, and warden leaves it in their reach. A profile-attached bwrap, the distribution's `bwrap` profile
+and `warden-bwrap-<id>` alike, runs code that user hands it through `LD_PRELOAD` or `LD_AUDIT` with
+that profile's `userns` and `mount` allowances, because attaching a profile to an exec from an
+unconfined task does not put it in secure mode. That user can therefore already lift the user
+namespace restriction through `/usr/bin/bwrap`, and the per-session copy adds nothing beyond it. A
+payload never reaches the store's `tools` directory, which no bind puts in its namespace, and every
+exec it makes goes through the stack. This is held by no test.
+
+> `HostToolChecksTest`, `HostToolsTest`, `LaunchHostToolsTest`: the checks, the refusals and their
+> order through a scripted file system and real files,
+> `bothPlumbingExecutablesAreBoundReadOnlyIntoTheBridgeDirectoryAfterEveryMountOfTheCaller`,
 > `namesSocatByAbsolutePathSoTheSandboxDoesNotResolveItFromPath`,
-> `failsClosedRatherThanReturningNullWhenNothingOnPathMatches`,
-> `usesTheInjectedLinuxToolResolverInsteadOfThePathDefault`,
 > `givesEverySessionThreeNamesNoOtherSessionShares` for the profile names alone,
-> `concurrentSessionsEachEnforceTheirOwnRulesAndNeitherSeesTheOthers`
+> `concurrentSessionsEachEnforceTheirOwnRulesAndNeitherSeesTheOthers`,
+> `oneLauncherChecksTheToolsAgainAtItsNextLaunch`, `sudoTheUserCanRunButNotReadPassesOnItsSetuidRootStatAlone`,
+> `shaGivenForToolInRootsTreeIsKeptSoTheCopyIsChecked`, `helperPathDirectoriesAreTheOnesTheInstalledHelperSetsAsItsPath`,
+> `hopOnRemoteOrClusterFileSystemIsRefusedForToolTakenAsItIsAndTakenForToolCopiedBySha256`,
+> `copyOfSourceThatGivesItsBytesOnceIsHashedOnTheBytesItWrote`,
+> `entryThatVanishesBetweenTheListingAndItsReadIsSkippedAndTheSessionsOwnThreeAreStillRequired`,
+> `LoadedProfilesEnforcementTest` in Lima for two launchers of one JVM and the load and unload read against a list,
+> `HostToolsEnforcementTest` in Lima for the planted `PATH`, the stock chains, a link into root's tree,
+> a group write bit and a FUSE mount, `statfsReadsTheMagicOfProcAndSysfs`, and the embedder
+> `first-thread-ends` row of `PayloadDeliveryEnforcementTest`.
 
 ## The pattern alphabet
 
@@ -265,15 +577,234 @@ handle, and the profiles would outlive every session. So closing a session remov
 own directory names, by name, whether or not the load reached the kernel, because the profile the
 kernel holds outlives the file it was parsed from. A load whose outcome is
 unknown, because it timed out or was interrupted, is not removed at once: the session is abandoned
-with its lock released, and the next JVM's sweep reclaims it. Nothing is shared between
+with its lock released, and a later sweep reclaims it. Nothing is shared between
 sessions, so nothing needs a lock across them, and nothing outside warden's own state directory is
 written or reloaded.
 
-Each session is a directory under one fixed store with a lock file beside it, taken before the
-directory exists. The directories are created owner-only, because they hold what the kernel is about
-to run and the process's umask is not warden's to trust. A sweep once
-per JVM reclaims every session whose lock nobody holds, because a profile whose session is gone would
-otherwise stay loaded until reboot with its attachment path a grant to whoever recreates it.
+Each session is a directory under one fixed store with a lock file and an owner record beside it, taken
+before the directory exists. The directories are created owner-only, because they hold what the kernel is
+about to run and the process's umask is not warden's to trust. A sweep reclaims every session whose lock and
+owner are gone, because a profile whose session is gone would otherwise stay loaded until reboot with its attachment
+path a grant to whoever recreates it. The sweep's owner is gone, so its close is what kills what is left.
+
+The first open of a JVM sweeps on its own thread, because a consumer failing on that sweep has to reach the launch. So that
+launch can pay for it: the worst cost is the sweep's bound of 5 s plus one session's scan and unload, the
+scan bounded at 2 s and the unload by the default privileged command timeout of 3 min. A JVM that lives for days would otherwise never
+sweep again, so an open at least 60 s after the last sweep ended starts one on a daemon thread, which no launch waits for.
+Sessions this loader kept go last, so one that will not die cannot starve the rest. A kept session's report comes again
+on each retry that reaches it, to the consumer of whichever open started that sweep.
+
+The session ends when the pid-namespace init has ended, not when the outer bwrap has. With `--unshare-pid` the outer
+bwrap exits as soon as the payload's top process exits, while the init and the rest of the namespace run on until the
+init's parent-death kill is scheduled: after a natural exit, members can still run user code once the outer was reaped,
+and an init kept off the CPU holds that window open longer, which no test holds. So the launch captures the init and
+holds a pidfd of it, and `isAlive()`, `waitFor()` and `exitCode()` follow it as well as the outer. The init counts as
+ended when a poll of the pidfd is readable, which the kernel gives once the init has ended, and an init ends only after
+the rest of its namespace has. A poll that fails is no end, and the first one in a session goes to the diagnostics
+consumer. The pidfd was chosen over the init's `/proc/<pid>/stat` and over a `ProcessHandle` because both need a free
+descriptor at the moment they are asked: at the descriptor limit the stat cannot be opened and the JDK cannot take a
+handle, so neither the end nor the kill could be told, while a pidfd taken at the launch is signalled and polled without
+one. `ProcessHandle` also cannot tell a zombie that is not the JVM's child from a live process on JDK 25. When a JVM
+first sets up its session ends, warden loads the classes listed in `LinuxSessionEnds.preload`. A class the JVM loads for
+the first time must open its class file, which fails at the descriptor limit, and a session end that fails there could
+leave the session's processes running and its policy loaded. So the paths a row runs open no class file at the limit.
+The forced, close, killed-before-capture, exhausted-capture, exhausted-open, preload and unlabelled-end paths, and the
+refusal of a launch whose sandbox ended before its init was captured (`endedRefusal`), are held at the limit, and the
+privileged wait of an unload, ended and timed out, is held after the preload. No row holds any other path or branch,
+such as a non-zero unload exit or an interrupted wait, nor the list entry of `PrivilegedOutcomeUnknownException`.
+`CaptureRefused`, `CaptureWait`, `CaptureTiming` and `PollBackOff` are on the list and held by no row either, because
+every capture loads them before any path can reach the descriptor limit. `SampledClock`, `ExitWait`, `ExitWaitOutcome`
+and `InterruptRecord` are held by
+`privilegedWaitOfTheUnloadLoadsNoWardenClassWhetherItEndsOrTimesOutOnceThePreloadRanAndTheLaunchUsedPrivilegedProcesses`,
+because the unload's wait uses them.
+
+> `SessionEndKernelEnforcementTest.everyPathAtTheDescriptorLimitLoadsNoClassOfItsClassPathOnceTheLimitIsReached` in
+> Lima, `LinuxSessionEndsPreloadTest`.
+
+The capture reads `/proc/<outer>/task/<outer>/children` and takes the child whose `NSpid` has more than one entry and
+an innermost 1, refusing a zombie there at once. It opens a pidfd of it, then reads its stat, its `NSpid` and its
+AppArmor label by number, and polls the pidfd once. It accepts only when the reads after the open still show a
+namespace init with the start tick read before it, not a zombie, a clean poll, and the session's own label in
+`(enforce)` mode. The clean poll is what makes those reads describe the pidfd's process, since a number is not reused
+while its process lives. The label decides rather than the parent, because a payload that exits at once lets the outer
+exit and be reaped before the reads, and then the init's parent is no longer the outer while it is still this
+session's init. No read of the outer's own label decides anything, so an outer whose profile did not attach is refused
+by its init's label at once rather than at the bound. A refused init is killed through the pidfd, a read after the
+open that failed included, since a read that fails at the descriptor limit tells nothing about whether the init lives.
+The exception is a clean poll that ties reads showing another process: a start tick other than the one captured,
+whatever its label read, or a label that was read and is not this session's on a process that is not the outer's own
+init by its `NSpid`, its tick and a parent equal to the outer. That process is not warden's to kill, so it is refused
+without a kill. A refusal before the pidfd is open kills nothing through it. The launcher's forced destroy of the tree
+it started ends the outer and its descendants while the outer lives, and an init an ended outer left behind is outside
+that tree, so the session close's scan ends it. A read that fails while the outer still runs refuses and names the
+error, rather than waiting out the capture's bound. A launch whose init cannot be captured within
+`SandboxTimeouts.payloadStart` fails and leaves nothing, because a sandbox whose end cannot be told is not started.
+
+The payload waits in its loader for one byte on the sandbox's input, which the launcher writes as the last act of a
+launch, after the started report. Before the byte the launch waits until the captured init's `/proc/<init>/wchan` reads
+exactly `do_wait` or `kernel_wait4` and the flags of its `/proc/<init>/stat` lack PF_EXITING (0x4), both read in one
+poll, wchan first. bwrap's init arms its parent-death signal after it forks bwrap's command process and before its first
+wait, so an init stopped between the two can outlive a killed outer and one stopped in its wait does not
+(`InitParentDeathOrderEnforcementTest`). Through the launch, an init stopped at the capture's first wchan read is never
+let go and runs no payload though its outer dies at the byte
+(`initStoppedAtTheCapturesFirstWchanReadIsNeverLetGoAndRunsNoPayloadThoughItsOuterDiesAtTheByte`), and an init stopped
+alone before it arms is refused for no progress
+(`stopOfTheInitAloneWhileTheLauncherSamplesIsRefusedForNoProgressWithNoPayload`). The match is exact, because other wait
+symbols, `do_wait_intr_irq` among them, show while the init still sets up. The flags are read because an init that is
+ending waits for the rest of its namespace in `do_wait` too, outside any system call. A wchan of `0`, which an init
+inside its wait also reads while it runs, a missing file or any other symbol keeps the launch waiting until a bound
+refuses it. An outer that has ended, a wchan or stat read that fails other than by the file being gone, and a failed
+poll each refuse at once and kill the init through its pidfd, because after any of them the launch can no longer follow
+the init it saw, even where a later read would show it armed
+(`initWhoseWchanReadFailsOnceAtTheDescriptorLimitBeforeItWaitsIsRefusedAtOnceAsNoLongerFollowable`). An interrupt of the
+launching thread refuses nothing in the capture: both of its waits, and the 100 ms wait for the outer's exit that a
+refusal names, go on within their bounds, and the interrupt flag is restored on every outcome
+(`interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesNothing`,
+`captureWhoseTaskIsCancelledWhileTheInitHasNotArmedCapturesItOnceItWaitsWithoutKillingItAndKeepsTheStatus`,
+`interruptedWaitWhoseOuterEndsDuringItIsRefusedNamingThatEndKilledThroughItsPidfdAndKeepsTheStatus`,
+`refusalWhoseLastPauseWasInterruptedStillWaitsForTheOuterAndNamesItsExit`,
+`interruptedWaitStillParksBetweenItsPollsAndKeepsTheStatus`). The policy load's wait on sudo still refuses an
+interrupted launch, as it did before the capture waited for an armed init. The cost is that an interrupted launch is
+held until its outcome. `/proc/<init>/syscall` is not read: the kernel opens it in ptrace attach mode, so Yama's
+`ptrace_scope` 3 would refuse every launch. wchan and stat are read mode, and no file the launch reads needs ptrace
+attach. The launch then reads the init's stat again and requires the outer as its parent, the start tick it captured and
+no zombie, then polls the pidfd clean, which ties those reads to the pidfd's process. Every failure on the way kills the
+init through its pidfd and refuses, saying warden let no payload go: an outer or an init that ended, a parent other than
+the outer, a changed tick, a readable or failed poll, and either bound passing, which names the bound and the last wchan
+and flags read. Both waits, for the init to appear and for it to arm, share one back-off: a poll every 100 us for the
+first 20 ms of the capture, then the interval doubled at each poll up to 5 ms (`PollBackOffTest`,
+`bothWaitsShareOneBackOffThatPausesOneHundredMicrosecondsWhileTheLaunchIsYoungThenDoublesToFiveMilliseconds`), so a long
+mount setup costs the launching thread one poll per 5 ms instead of one per 100 us. A refusal adds that this launch
+cannot tell when the sandbox ends only where a read needed to follow the init failed.
+
+Two bounds end the wait. `SandboxTimeouts.payloadStart` bounds the wait for the init to appear, from the capture's start
+right after bwrap starts, and then the time the init goes without its CPU time changing, fields 14 and 15 of the stat
+each poll already reads. It defaults to 63 s and lies between 1 s and 600 s. A busy setup's CPU time changes well within
+payloadStart, so 63 s refuses only a setup that makes no CPU progress for that long, and leaves a setup that waits on
+I/O its time (`setupThatKeepsTheInitBusyPastSmallPayloadStartIsAcceptedWithItsPayload` holds a busy setup at a
+payloadStart of 5 s). Progress is CPU time alone: a mount waiting on a hard NFS or CIFS server, or on a FUSE daemon that
+answers just in time, wakes the init and moves its context switches and its wchan for ever while its CPU time stays
+flat, so counting those would wait without end
+(`initWhoseContextSwitchesRiseWhileItsCpuTimeStaysFlatIsRefusedAtPayloadStart`,
+`wchanThatKeepsChangingWhileTheCpuTimeStaysFlatIsNoProgressAndIsRefusedAtPayloadStart`, and on a kernel
+`setupWhoseInitWaitsOnFuseServerThatAnswersEveryTwentySecondsIsRefusedForNoProgressAtPayloadStart`). A stat that is
+missing counts as no progress
+(`initWhoseStatIsMissingWhileItsPidfdStaysCleanMakesNoProgressAndIsRefusedAtPayloadStart`). Both bounds and the wait for
+the init count sampled time, not wall time: each poll adds the time since the last one, but at most a step of 250 ms or
+an eighth of payloadStart, whichever is smaller
+(`everyGapOfTwelveSecondsCountsAtMostTwoHundredFiftyMillisecondsWhereAnEighthOfPayloadStartIsMore`). A stop of the
+launcher's job stops the init with it, because bwrap starts no session of its own, so the first poll after the continue
+reads the init's CPU time unchanged. Counted in full, that gap would refuse the launch. Counted as one step, it loses no
+launch to a job stopped for any length or to a starved launcher
+(`stopOfTheLaunchersJobOnceTheCaptureSampledTheBusyInitForLongerThanPayloadStartIsAcceptedWithItsPayloadAfterTheContinue`,
+`stopOfTheLaunchersJobOnceSampledForLongerThanPayloadStartAtItsFloorIsAcceptedWithItsPayload`,
+`stopOfTheLaunchersJobOnceSampledIsAcceptedWithItsPayloadWhenTheLauncherContinuesBeforeTheRestOfItsJob`,
+`flatGapOfTwelveSecondsInTheSamplingCountsOnlyItsStepSoTheInitIsCapturedOnceItWaitsAtPayloadStartOfOneSecond`,
+`flatGapOfTwelveSecondsWhileNoInitHasAppearedCountsOnlyItsStepAgainstPayloadStartOfOneSecond`,
+`setupCeilingCountsOnlySampledTimeSoGapOfTwelveSecondsCostsOneStepOfIt`). A TSTP, which a terminal's ^Z sends, stops the
+launcher and not the init, which as a namespace init ignores it
+(`tstpOfTheLaunchersJobOnceSampledLeavesTheInitSettingUpAndIsAcceptedWithItsPayload`). The cost is a late refusal: under
+gaps longer than the step, a stalled setup is refused after payloadStart stretched by those gaps over the step
+(`setupStalledOnFuseServerWhileTheLauncherIsStarvedIsRefusedAtPayloadStartStretchedByItsSamplingGapsWithNoPayload`,
+`busySetupWhileTheLauncherIsStarvedIsAcceptedWithItsPayload`). A smaller step only stretches that further and never
+loses a launch (`samplingGapsBelowTheStepCountInFullSoAnInitWithoutProgressIsRefusedAtPayloadStartOfOneSecond`), and a
+larger one would let a single stop spend the whole of a short payloadStart, which the twelve-second gap at payloadStart
+1 s above holds. An init stopped alone while the launcher keeps polling makes no progress and is refused
+(`stopOfTheInitAloneWhileTheLauncherSamplesIsRefusedForNoProgressWithNoPayload`), because counting a stopped init as
+held would let any process of the user hold a launch until the ceiling. `SandboxTimeouts.setupCeiling` bounds the whole
+wait in the same sampled time from the capture's start, however busy the init is, because a busy setup can go on far
+past any fixed figure (`setupThatKeepsTheInitBusyPastSmallSetupCeilingIsRefusedNamingTheCeiling`). That bwrap reads the
+whole mount table for every bind, so that the setup grows with the host's mounts times the declared ones, is held by no
+test. It defaults to 1554 s, and no row holds that figure. It lies between payloadStart and 24 h, and is refused below
+payloadStart. The cost of the CPU rule: a setup that works but waits on slow I/O, burning under one tick of CPU in
+payloadStart, is refused at payloadStart, and the refusal names it. bwrap mounts every declared path before it forks its
+command process, so `launch()` returns only after the whole mount setup, where the mounts used to run after `launch()`
+had returned. That is the cost of letting only an armed init go. A short bound only refuses and a long one only waits,
+so no value of either switches a protection off.
+
+So a launch is decided at the byte. An end before it is refused, naming the outer's exit code once the outer has ended,
+which a refusal at the byte, like every other refusal, waits up to 100 ms of sampled time for
+(`launchWhoseOuterEndsWithinTheWaitAfterItsByteFailedIsRefusedNamingThatExit`,
+`bwrapWhoseSetupFailsIsRefusedNamingItsExitOneWhileTheSameLaunchWithoutTheFailingBindRunsItsPayload`,
+`outerKilledBeforeTheCaptureIsRefusedRunsNoPayloadAndLeavesNothing`). A stop of the JVM during the byte refusal's wait
+counts at most one step, so the refusal still names the exit
+(`byteRefusalWhoseExitWaitIsStoppedForTwelveSecondsCountsOneStepOfItAndStillNamesTheOutersExit`), and the 100 ms bound
+itself is held by no test. A refusal that killed the init through its pidfd can name 137, the outer's exit after that
+kill. An end between the final poll and the byte fails the write once no process of the sandbox holds its input, and the
+launch is refused with the init killed through its pidfd
+(`sandboxEndedAfterTheCaptureAndBeforeTheByteIsRefusedRunsNoPayloadAndLeavesNothingWhileTheSameLaunchUnendedRunsIt`,
+`launchWhoseOuterEndedBeforeTheByteIsRefusedNamingItsExitAndKillsItsInitThroughItsPidfdFirst`). An end after it is
+accepted with its exit code, and these ends can come after the byte with no payload run: bwrap's own setup of its
+command process, exit 1, the network bridge's readiness, exit 1 after up to 10 s, the loader's refusals, 64, 70, 72 to
+75 and 126, and a kill that lands after the byte and before the payload's first instruction, 137. The loader's 71, its
+end on an input closed with no byte, follows a refusal or a launcher that died before the byte, so no accepted launch
+shows it. So an accepted exit 1 can be bwrap's or the bridge's as well as the payload's, and no test tells them apart. A
+launch killed around the byte runs its payload only when it was let go
+(`outerKilledWithinThreeMillisecondsOfItsStartRunsNoPayloadUnlessItsLaunchLetItGoAndLeavesNothing`).
+
+Once the byte is written, a killed outer ends the init by its parent-death signal, and a launcher killed right after the
+byte leaves no process and a session the next sweep reclaims
+(`launcherKilledRightAfterItLetThePayloadGoLeavesNoProcessAndItsSessionIsSwept`). Without `--die-with-parent` an outer
+killed once the init waits leaves the init behind, which is how
+`initLeftWithoutItsOuterOnceItWaitsIsRefusedAndEndedThroughItsPidfdWhileTheSameLaunchUnkilledRunsItsPayload` holds the
+parent check, and how the descriptor-limit row builds an init that outlives its outer. A payload whose launcher died
+before the byte never runs, which keeps it from running on after another JVM unloaded its policy. The byte is guarded
+against the payload, not against host processes that hold the user's rights. Such a process can open the launcher's end
+of the sandbox's input through `/proc/<jvm>/fd` and write the byte before the init has armed, and the payload then runs
+without the launcher's checks, still inside its profile and namespaces. The payload cannot reach that entry, being in a
+pid namespace of its own.
+
+`destroyForcibly()` shuts the TERM gate, kills the init through its pidfd, then the outer, and does not wait: blocking
+it on the end would hold its caller for as long as a starved init keeps its own kill pending. The init's death ends
+every process of its namespace. `close()` sends the same kill after its TERM round on every call and waits up to 2 s
+for the pidfd to turn readable and the outer to end.
+
+No payload starts before the launcher has captured the live init under this session's label in enforce mode while it
+holds the session lock, because a payload that outlives the unload runs unconfined in effect, whatever its label
+shows. That is a statement about payloads and about warden's own events. warden's own init and socat can be left
+unconfined when the launcher dies while the sandbox starts, and a process of the same user can write to the started
+process's input, so it holds against neither. A lock taken by the starting program would make it true of every
+process, and is not taken. One helper call removes all three profiles, after which its tasks read `unconfined` or
+`unconfined//&warden-unpriv-<id>`, and `warden-unpriv` grants every file, so the payload reads what its rules denied.
+`payloadThatOutlivesTheUnloadReadsWhatItsRulesDenied` holds this by unloading under a live payload, which only a test
+does. So only `BwrapSession.close` unloads, the sweep and a failed launch included. A failed or abandoned launch that
+finds no carrier keeps the session while the process it started has not ended, because that process carries no label
+until it is bwrap and could become it after the unload. `BwrapSession.close` first finds the session's processes
+through `/proc`, kills the pid-namespace init first, and waits until no live task carries the id. The namespace is the
+proof: with its init gone the kernel takes the rest, so a fork chain has nothing left to outrun, and no claim rests on
+how fast a pass over `/proc` is. The label finds the init and checks the result.
+
+What bites in that scan:
+
+- A task in `Z` does not count, or a JVM that is pid 1 of a container and never reaps would hold every session. A live
+  worker under a `Z` leader does count, so it reads `task/*`.
+- The `ProcessHandle` comes before the label and the kill goes through it, because the handle checks the start time. In
+  the other order a reused pid takes the kill. A pid with no handle is decided by its `/proc` entry: gone, or another
+  label, or a zombie, is no member, and a live task carrying the session's label refuses the scan by its pid. A missing
+  handle is what the JDK gives when it cannot read the pid's stat, under `EMFILE` for one, and that does not show the
+  pid gone.
+- Labels are read by their components, never by substring, so a longer name holding the id matches nothing.
+- It backs off 1 to 10 ms between passes up to 2 s, and every pass kills what it found before it checks the bound, so
+  a pass slower than the bound never ends in "the kill was refused" without a kill. A pass over every task, measured on a guest in a warm JVM, costs 1.3 ms
+  at 128 processes, 1.9 ms at 229, 10.7 ms at 1129 and 43 ms at 5129. The first pass in a JVM measured 10 to 24 ms under 250
+  processes and 68 to 161 ms at 5129, so the first close of a short-lived launcher pays that.
+- It refuses by name and at once when `/proc/self` is not this JVM's pid or when `/proc` or any label cannot be read.
+  A JVM in a new pid namespace that kept the old `/proc` would otherwise land its kills on other numbers.
+
+A session that cannot be proved empty is kept: profile and directory stay and a report of its own says the profile stays
+loaded and why. `reclaimed` is reported only after a clean scan and a successful unload. A kept session costs about 584 KB
+and 0.1 us per exec. A launcher in an AppArmor profile of its own needs a `signal` send rule for the session's labels and
+read on `/proc/*/attr/apparmor/current` and `/proc/*/task/*/attr/apparmor/current`. Without the send it takes the 2 s and
+keeps every session it closes, and without the read it refuses at once and keeps every session it closes. warden gives such
+a launcher no other way out, since the helper unloads and does not kill.
+
+The record, the pid with the start time from `/proc/<pid>/stat`, exists because a POSIX lock does not survive
+a process closing any descriptor on the file, and warden may be loaded twice in one JVM, so state in a static
+cannot stand across loaders. A live owner is therefore never taken from, with its lock or without it, and a second
+loader's attempt reads the record and never opens the file. The kernel's raw start ticks are used because
+`ProcessHandle`'s start instant moves between JVMs with the boot time they read. Start unknown means alive. A record
+that cannot be read is a failure and the session stays. The lock file goes only after the release, so a losing
+sweep no longer reports a false `could not lock`.
 
 > `loadsAndRemovesExactlyTheThreeProfilesTheSessionIdNames`,
 > `removesTheSessionPolicyOnCloseEvenWhenNothingEverHeldTheHandleToIt`,
@@ -281,7 +812,66 @@ otherwise stay loaded until reboot with its attachment path a grant to whoever r
 > `createsEverySessionDirectoryReachableByItsOwnerAlone`,
 > `createsTheSessionLockReadableByItsOwnerAloneEvenWhereOneWasLeftBehind`,
 > `reclaimsTheProfilesAndFilesOfTheSessionNoOneIsHoldingAnyMore`,
-> `leavesTheSessionAnotherProcessIsStillHolding`
+> `leavesTheSessionAnotherProcessIsStillHolding`,
+> `SessionProcessesTest`: `namespaceInitDiesFirstThenTheRestUntilNoneIsLeft`,
+> `pidOneOfTheHostNamespaceIsNoNamespaceInit`, `itWaitsUntilTheProcessIsGoneAndKillsAgainMeanwhile`,
+> `zombieCarryingTheLabelDoesNotCountAndIsNotKilled`, `liveWorkerUnderZombieLeaderCounts`,
+> `workerCarryingTheLabelUnderLeaderOfAnotherLabelCounts`, `anotherSessionsProcessIsLeftAlone`,
+> `handleIsTakenBeforeTheLabelSoReusedPidIsNeverKilled`, `pidWithNoHandleIsGone`,
+> `processThatWillNotDieEndsAtTheBoundNamingItAndThePassesBackOff`, `interruptedCallerStillGetsTheAnswerAndKeepsItsStatus`,
+> `procWhoseSelfIsNotThisJvmRefusesByNameAtOnce`, `procThatDoesNotExistRefusesByName`,
+> `procWithNoLabelsRefusesRatherThanReadingEveryProcessAsGone`, `labelThatCannotBeReadRefusesAtOnceWithoutTheStall`,
+> `passSlowerThanTheBoundStillKillsBeforeItSaysTheKillWasRefused`, `processWhoseTaskListIsGoneIsGoneAndNotKilled`,
+> `passesBackOffFromTheShortestPauseAndNeverPastTheLongest`, `statedNumbersAreWhatTheScanRunsOn`, `labelIsReadByItsComponentsNeverByItsSubstrings`.
+> `BwrapSessionReleaseEnforcementTest`: `failedLaunchLeavesNoLiveTaskCarryingTheSession`,
+> `destroyForciblyThenCloseLeavesNoLiveTaskCarryingTheSession`, `payloadOfAnAbandonedSessionDiesToTheSweepBeforeItsProfileGoes`,
+> `secondClassLoadersSweepThenAnotherJvmsLeaveTheLiveSessionRunning`,
+> `liveWorkerUnderZombieLeaderCountsUntilTheCloseEndsIt`,
+> `scanInPidNamespaceKeepingTheOldProcRefusesByNameWithoutTheStall`, `closeInJvmThatIsPidOneUnloadsPastTheInitItNeverReaps`,
+> `waitForAfterTheForcedCallReportsTheEndOnlyOnceTheStarvedInitHasEnded`,
+> `waitForAfterTheNaturalExitReportsTheEndOnlyOnceNoPayloadProcessRuns`,
+> `forcedCallStraightAfterTheLaunchLeavesNoTaskOfTheSessionOnceWaitForReportsTheEnd`,
+> `payloadThatOutlivesTheUnloadReadsWhatItsRulesDenied`.
+> `FastExitKernelEnforcementTest`: `sandboxThatEndsFastIsAcceptedWithItsExitCodeAndLeavesNothing`,
+> `outerKilledBeforeTheCaptureIsRefusedRunsNoPayloadAndLeavesNothing`,
+> `outerKilledWithinThreeMillisecondsOfItsStartRunsNoPayloadUnlessItsLaunchLetItGoAndLeavesNothing`,
+> `launchWithNoReadableLabelIsRefusedWithoutWaitingForOneAndLeavesNothing`, `freshJvmLaunchesThreeHundredInstantExitsUnderLoadWithNoRefusal`.
+> `LaunchGateEnforcementTest`: `launcherKilledWhileItsStartIsHeldRunsNoPayloadThroughTheUnloadOfItsPolicy`,
+> `siblingHoldingTheInputOfKilledLaunchersHeldStartRunsNoPayloadAndItsSandboxEndsOnceTheSiblingLetsGo`,
+> `outerThatCarriesTheLabelOnlyAfterFiftyMillisecondsAndEndedBeforeTheCaptureIsRefusedAndLeavesNothing`,
+> `failedLaunchWhoseHeldOuterWasNotKilledAtTheDescriptorLimitKeepsItsSessionAndItsProfiles`.
+> `SessionEndKernelEnforcementTest`: `forcedDestroyAloneAtTheDescriptorLimitEndsTheSessionThroughItsPidfd`,
+> `closeAloneAtTheDescriptorLimitReturnsWithinTheGracefulWaitAndLeavesNothing`,
+> `closeAloneWithOneFreeDescriptorListsNothingAndReturnsWithinTheGracefulWaitAndOneSecondAndLeavesNothing`.
+> `ReleaseAfterArmedInitEnforcementTest`, `InitParentDeathOrderEnforcementTest`: the wait for the armed init and the parent
+> check through the real launch path.
+> `SandboxTimeoutsTest`: the payload start bound's default and range.
+> `NamespaceInitCaptureTest`, `PidfdStateTest`, `BwrapSandboxedProcessPidfdTest`,
+> `BwrapSandboxedProcessSessionEndTest`: the capture and its refusals and kills, the pidfd's gate and its reports, and
+> what each call reports.
+> `BwrapSandboxedProcessLauncherReleaseTest`: `failedLaunchKillsItsProcessThenScansThenUnloads`,
+> `failedLaunchWhoseSessionCannotBeProvedEmptyKeepsProfileAndDirectoryAndSaysSo`,
+> `failedLaunchWhoseScanIsEmptyWhileItsOuterHasNotEndedKeepsTheSessionForLaterOpen`,
+> `abandonedStartWhoseDestroyWasRefusedKeepsTheSessionForLaterOpen`,
+> `launchOfCapturedLiveInitWritesOneByteToItsSandboxAfterTheStartedReport`.
+> `BwrapSessionStoreReleaseTest`: `sweepReportsReclaimedOnlyAfterCleanScanAndUnloadAndOtherwiseThatTheSessionIsKept`,
+> `closeWhoseScanThrowsReleasesTheLockAndNeverUnloads`, `closeReportsTheKeptSessionToItsDiagnosticsAndReleasesTheLock`.
+> `BwrapSessionStoreReleaseTest`: `sweepPastItsBoundSaysWhatItLeftAndKeptSessionIsTriedAgainLast`,
+> `sessionKeptOnceIsReclaimedByTheSweepThatFindsItEmptyAndLeavesTheKeptSet`,
+> `entryWhoseDirectoryIsGoneByTheLockIsNeitherReleasedNorReportedAndLeavesNoLock`.
+> `BwrapSessionSweepsTest`: `firstOpenSweepsOnItsOwnThreadAndAnOpenInsideTheIntervalDoesNot`,
+> `openAfterTheIntervalSweepsAgainOffTheLaunchPathAndReportReachesItsConsumer`, `intervalRunsFromTheEndOfTheLastSweep`,
+> `consumerFailingOnTheFirstSweepReachesTheOpenerAndTheIntervalStillHolds`,
+> `failureOfRetryGoesToItsThreadsHandlerAndTheNextRetryRuns`, `statedNumbersAreWhatTheSweepRunsOn`.
+> `BwrapSessionLockTest`: `secondClassLoadersAttemptLeavesTheOwnersLockHeld`,
+> `secondClassLoadersAttemptWaitsOnTheMonitorEveryLoaderShares`,
+> `liveOwnerIsNeverTakenEvenWithItsPosixLockLost`, `attemptOverlappingAnOwnerWhoseRecordWentLeavesTheOwnersLockHeld`,
+> `ownerRecordOfExitedProcessIsTakenOver`, `ownerRecordOfLiveProcessIsNeverTakenOverWhenNoStartCouldBeRead`,
+> `ownerRecordIsReadAgainstTheProcessStartTimeAndState`, `unreadableOwnerRecordIsFailureThatLeavesTheSessionAlone`,
+> `lockFileIsStillThereWhenTheLockIsReleased`, `closingLeavesNeitherLockNorOwnerFileWhetherTheDirectoryStaysOrNot`,
+> `BwrapSessionSweepRaceTest.twoJvmsSweepingTheSameSessionsReclaimEachOnceReportNoFalseFailureAndLeaveNothing`,
+> `firstSessionOfFreshJvmReclaimsTheSessionAnEarlierLaunchAbandoned`.
+> `OsSandboxedProcessLauncherLinuxEnforcementTest`: `launchLoadsItsPolicyUnderTheRequestsPrivilegedCommandTimeout`
 
 ## What is checked before any session can launch
 
@@ -300,6 +890,28 @@ writable by nobody else, and the helper has to declare a contract this release g
 > `refusesTheHelperDeclaringSomeOtherContractThanThisRelease`,
 > `reportsEveryPrerequisiteInTurnSoTheGateCannotBeUnwired`
 
+## Native access, checked at construction
+
+warden ends a session through a pidfd of its init, which takes `pidfd_open`, `pidfd_send_signal`,
+`poll` and `close` through the Foreign Function API. So `OsSandboxedProcessLauncher` checks native
+access when it is built on Linux, before anything is linked, and refuses without it, naming the flag.
+The check comes first because in the JDK's default mode the first restricted call grants access after
+a warning, and a check made after it would pass a JVM that was never given the flag. Then it opens a
+pidfd of its own JVM, signals it with 0, polls it once without waiting and closes it, checking each
+result, so a kernel or a confinement that refuses one of those calls refuses the construction rather
+than a session's end. A refusal for good, such as `ENOSYS`, is kept for the class loader, and one at
+the descriptor or memory limit is tried again at the next construction.
+
+`--illegal-native-access=allow` without the flag is refused too. The JDK keeps that mode where an
+unnamed module cannot read it, and the only way to learn it from outside is a restricted call, which
+in the default mode prints the JDK's warning and grants native access to every unnamed module of the
+host JVM. warden does not change the host JVM's state to find out.
+
+> `jvmWithoutNativeAccessIsRefusedNamingTheFlagAndAllowBeforeAnythingIsLinked`,
+> `warmUpOpensSignalsPollsAndClosesItsOwnPidfdInThatOrder`,
+> `warmUpThatFailsAtTheDescriptorLimitIsTriedAgainAtTheNextConstruction`,
+> `warmUpThatTheKernelRefusesForGoodRefusesEveryLaterConstructionWithoutTryingAgain`
+
 ## Claims with no test behind them
 
 Each is in the code and nothing fails when it stops being true.
@@ -316,8 +928,9 @@ Each is in the code and nothing fails when it stops being true.
 - **`apparmor_parser` rejects an exec-qualified letter in a deny rule**, which is why a deny emits a
   bare `x`. The emission is asserted and loads. A test would hand the helper a body carrying the
   qualified spelling and assert the parse fails.
-- **A load whose outcome is unknown.** Its profiles stay loaded until another JVM's sweep, and no
-  test drives a load that times out.
+- **A timed-out load's profiles stay loaded until a sweep.** A load timed out by the request's own
+  limit is driven, its session kept and reclaimed by the sweep, but whether the helper reached the
+  kernel after the timeout is its own timing, so no test sees the profiles loaded in between.
 - **The signals a runtime needs, and the label the kernel renders.** Both are held as profile text.
   A test would run a JavaScript runtime under the profile, and read the stacked label from
   `/proc/self/attr/current` inside a launch.

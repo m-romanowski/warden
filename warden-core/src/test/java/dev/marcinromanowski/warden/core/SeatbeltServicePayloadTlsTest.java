@@ -2,13 +2,6 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import dev.marcinromanowski.warden.core.SeatbeltProfileGenerator.ServiceAccess;
-import dev.marcinromanowski.warden.core.ServicePayloads.Payload;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Listener;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Report;
-import dev.marcinromanowski.warden.core.TlsPayloads.TlsPayload;
-import dev.marcinromanowski.warden.core.TlsProbeServer.Credentials;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,8 +13,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -31,281 +24,251 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class SeatbeltServicePayloadTlsTest {
 
-  static final List<String> PROTOTYPE_SERVICES =
-      List.of(
-          "com.apple.logd",
-          "com.apple.system.notification_center",
-          "com.apple.system.opendirectoryd.libinfo",
-          "com.apple.cfprefsd.daemon",
-          "com.apple.cfprefsd.agent",
-          "com.apple.SystemConfiguration.configd");
+  static final List<List<String>> DROPPED = Stream.concat(
+          ServiceGrants.PROTOTYPE_SERVICES.stream()
+              .map(List::of),
+          Stream.of(List.of("com.apple.cfprefsd.daemon", "com.apple.cfprefsd.agent"))
+      )
+      .toList();
 
-  static final List<String> DROPPED =
-      java.util.stream.Stream.concat(
-              PROTOTYPE_SERVICES.stream(),
-              java.util.stream.Stream.of("com.apple.cfprefsd.daemon,com.apple.cfprefsd.agent"))
-          .toList();
-
-  static final String FINAL_DROPPED =
-      String.join(
-          ",",
-          List.of(
-              "com.apple.logd",
-              "com.apple.system.notification_center",
-              "com.apple.cfprefsd.daemon",
-              "com.apple.cfprefsd.agent",
-              "com.apple.SystemConfiguration.configd"));
-
-  private ServiceAccess previousAccess;
-  private String previousWithout;
-  private String previousExtra;
   private final AtomicInteger runs = new AtomicInteger();
 
-  @BeforeEach
-  void remember() {
-    previousAccess = SeatbeltProfileGenerator.serviceAccess;
-    previousWithout = SeatbeltProfileGenerator.withoutService;
-    previousExtra = SeatbeltProfileGenerator.withExtraServices;
-  }
-
-  @AfterEach
-  void restore() {
-    SeatbeltProfileGenerator.serviceAccess = previousAccess;
-    SeatbeltProfileGenerator.withoutService = previousWithout;
-    SeatbeltProfileGenerator.withExtraServices = previousExtra;
-  }
-
   @Test
-  void curl(@TempDir Path scratch) throws IOException {
+  void curlRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.curl(), scratch);
   }
 
   @Test
-  void git(@TempDir Path scratch) throws IOException {
+  void gitRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.git(), scratch);
   }
 
   @Test
-  void python(@TempDir Path scratch) throws IOException {
+  void pythonRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.python(), scratch);
   }
 
   @Test
-  void node(@TempDir Path scratch) throws IOException {
+  void nodeRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.node(), scratch);
   }
 
   @Test
-  void bun(@TempDir Path scratch) throws IOException {
+  void bunRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.bun(), scratch);
   }
 
   @Test
-  void opencode(@TempDir Path scratch) throws IOException {
+  void opencodeRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.opencode(), scratch);
   }
 
   @Test
-  void go(@TempDir Path scratch) throws IOException {
+  void goRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.go(), scratch);
   }
 
   @Test
-  void rust(@TempDir Path scratch) throws IOException {
+  void rustRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.rust(), scratch);
   }
 
   @Test
-  void java(@TempDir Path scratch) throws IOException {
+  void javaRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.java(), scratch);
   }
 
   @Test
-  void dropOneServiceMatrix(@TempDir Path scratchParameter) throws IOException {
+  void libinfoIsTheOnlyPrototypeServiceWhoseRemovalChangesPayloadOutput(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    Credentials credentials =
-        TlsProbeServer.issue(Files.createDirectory(scratch.resolve("credentials")));
     List<String> changed = new ArrayList<>();
-    try (Listener listener = Listener.open()) {
-      Map<String, Run> payloads = new LinkedHashMap<>();
-      for (Payload payload : ServicePayloads.all()) {
-        payloads.put(payload.name(), workspace -> payload.runIn(workspace, listener));
+    Map<String, List<String>> lostWithoutTheDirectoryLookup = new LinkedHashMap<>();
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Map<String, PayloadRun> payloads = new LinkedHashMap<>();
+      for (ServicePayload payload : ServicePayloads.all()) {
+        payloads.put(payload.name(), (workspace, grants) -> payload.runIn(workspace, listener, grants));
       }
+      TlsCredentials credentials = TlsProbeServer.issue(Files.createDirectory(scratch.resolve("credentials")));
       for (TlsPayload payload : TlsPayloads.all()) {
         requireProvisioned(payload);
-        payloads.put(payload.name(), workspace -> payload.runIn(workspace, credentials));
+        payloads.put(payload.name(), (workspace, grants) -> payload.runIn(workspace, credentials, grants));
       }
-      for (Map.Entry<String, Run> payload : payloads.entrySet()) {
-        Outcome full = runWithout(null, payload.getValue(), scratch);
+      for (Map.Entry<String, PayloadRun> payload : payloads.entrySet()) {
+        ServiceRouteOutcome full = runWithout(List.of(), payload.getValue(), scratch);
         System.out.println("[matrix " + payload.getKey() + "] full prototype=" + full);
-        for (String service : DROPPED) {
-          Outcome dropped = runWithout(service, payload.getValue(), scratch);
-          boolean same =
-              dropped.output().equals(full.output()) && dropped.exitCode().equals(full.exitCode());
-          String verdict =
-              "[matrix] drop="
-                  + service
-                  + " payload="
-                  + payload.getKey()
-                  + " "
-                  + (same ? "same" : "changed");
+        for (List<String> service : DROPPED) {
+          ServiceRouteOutcome dropped = runWithout(service, payload.getValue(), scratch);
+          boolean same = dropped.output()
+              .equals(full.output())
+              && dropped.exitCode()
+                  .equals(full.exitCode());
+          String verdict = "[matrix] drop=" + String.join(",", service) + " payload=" + payload.getKey() + " "
+              + (same ? "same" : "changed");
           System.out.println(verdict);
           if (!same) {
             changed.add(verdict);
-            System.out.println(
-                "[matrix "
-                    + payload.getKey()
-                    + " without "
-                    + service
-                    + "] only full: "
-                    + onlyIn(full.output(), dropped.output())
-                    + " only dropped: "
-                    + onlyIn(dropped.output(), full.output())
-                    + " exit full="
-                    + full.exitCode()
-                    + " dropped="
-                    + dropped.exitCode());
+            if (service.equals(List.of(SeatbeltServiceGrants.DIRECTORY_LOOKUP))) {
+              lostWithoutTheDirectoryLookup.put(payload.getKey(), onlyIn(full.output(), dropped.output()));
+            }
+            System.out.println("[matrix " + payload.getKey() + " without " + String.join(",", service) + "] only full: "
+                + onlyIn(full.output(), dropped.output()) + " only dropped: " + onlyIn(dropped.output(), full.output())
+                + " exit full=" + full.exitCode() + " dropped=" + dropped.exitCode());
           }
         }
       }
     }
     System.out.println("[matrix] changed=" + changed);
+    int payloadCount = ServicePayloads.all()
+        .size()
+        + TlsPayloads.all()
+            .size();
+
     assertThat(runs.get())
-        .isEqualTo(
-            (ServicePayloads.all().size() + TlsPayloads.all().size()) * (DROPPED.size() + 1));
+        .isEqualTo(payloadCount * (DROPPED.size() + 1));
+    assertThat(lostWithoutTheDirectoryLookup)
+        .containsOnlyKeys("python-tls", "node-tls", "go", "java")
+        .allSatisfy((payload, lost) -> assertThat(lost)
+            .anyMatch(line -> line.contains("user=")));
+    assertThat(changed)
+        .containsExactlyInAnyOrder(
+            "[matrix] drop=" + SeatbeltServiceGrants.DIRECTORY_LOOKUP + " payload=python-tls changed",
+            "[matrix] drop=" + SeatbeltServiceGrants.DIRECTORY_LOOKUP + " payload=node-tls changed",
+            "[matrix] drop=" + SeatbeltServiceGrants.DIRECTORY_LOOKUP + " payload=go changed",
+            "[matrix] drop=" + SeatbeltServiceGrants.DIRECTORY_LOOKUP + " payload=java changed"
+        );
   }
 
   @Test
-  void prototypePlusTheServicesEachPayloadWasDenied(@TempDir Path scratchParameter)
+  void eachPayloadRegainsItsOutputBeforeTheAllowlistOnlyWithTheServicesMeasuredForIt(@TempDir Path scratchParameter)
       throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    Credentials credentials =
-        TlsProbeServer.issue(Files.createDirectory(scratch.resolve("credentials")));
-    Map<TlsPayload, List<String>> additions = new LinkedHashMap<>();
+    Map<TlsPayload, List<List<String>>> additions = new LinkedHashMap<>();
     additions.put(
         TlsPayloads.curl(),
         List.of(
-            "com.apple.SecurityServer",
-            "com.apple.SecurityServer,com.apple.TrustEvaluationAgent",
-            "com.apple.SecurityServer,com.apple.trustd.agent"));
+            List.of("com.apple.SecurityServer"),
+            List.of("com.apple.SecurityServer", "com.apple.TrustEvaluationAgent"),
+            List.of("com.apple.SecurityServer", "com.apple.trustd.agent")
+        )
+    );
     additions.put(
         TlsPayloads.git(),
         List.of(
-            "com.apple.SecurityServer",
-            "com.apple.SecurityServer,com.apple.TrustEvaluationAgent,com.apple.securityd.xpc",
-            "com.apple.SecurityServer,com.apple.trustd.agent"));
-    additions.put(TlsPayloads.python(), List.of("com.apple.trustd.agent"));
-    additions.put(TlsPayloads.go(), List.of("com.apple.trustd.agent"));
+            List.of("com.apple.SecurityServer"),
+            List.of("com.apple.SecurityServer", "com.apple.TrustEvaluationAgent", "com.apple.securityd.xpc"),
+            List.of("com.apple.SecurityServer", "com.apple.trustd.agent")
+        )
+    );
+    additions.put(TlsPayloads.python(), List.of(List.of("com.apple.trustd.agent")));
+    additions.put(TlsPayloads.go(), List.of(List.of("com.apple.trustd.agent")));
     additions.put(
         TlsPayloads.rust(),
-        List.of("com.apple.trustd.agent", "com.apple.trustd.agent,com.apple.SecurityServer"));
+        List.of(List.of("com.apple.trustd.agent"), List.of("com.apple.trustd.agent", "com.apple.SecurityServer"))
+    );
     additions.put(
         TlsPayloads.java(),
         List.of(
-            "com.apple.SecurityServer",
-            "com.apple.SecurityServer,com.apple.system.opendirectoryd.membership",
-            "com.apple.SecurityServer,com.apple.system.opendirectoryd.membership,com.apple.bsd.dirhelper"));
-    additions.put(TlsPayloads.node(), List.of("com.apple.FSEvents"));
-    additions.put(TlsPayloads.bun(), List.of("com.apple.FSEvents"));
-    additions.put(TlsPayloads.opencode(), List.of("com.apple.FSEvents"));
-    for (Map.Entry<TlsPayload, List<String>> payload : additions.entrySet()) {
-      SeatbeltProfileGenerator.withExtraServices = null;
-      SeatbeltProfileGenerator.serviceAccess = ServiceAccess.UNRESTRICTED;
+            List.of("com.apple.SecurityServer"),
+            List.of("com.apple.SecurityServer", "com.apple.system.opendirectoryd.membership"),
+            List.of("com.apple.SecurityServer", "com.apple.system.opendirectoryd.membership", "com.apple.bsd.dirhelper")
+        )
+    );
+    additions.put(TlsPayloads.node(), List.of(List.of("com.apple.FSEvents")));
+    additions.put(TlsPayloads.bun(), List.of(List.of("com.apple.FSEvents")));
+    additions.put(TlsPayloads.opencode(), List.of(List.of("com.apple.FSEvents")));
+    TlsCredentials credentials = TlsProbeServer.issue(Files.createDirectory(scratch.resolve("credentials")));
+    List<String> verdicts = new ArrayList<>();
+    for (Map.Entry<TlsPayload, List<List<String>>> addition : additions.entrySet()) {
+      TlsPayload payload = addition.getKey();
       runs.incrementAndGet();
-      Outcome today =
-          payload
-              .getKey()
-              .runIn(Files.createDirectory(scratch.resolve("run-" + runs.get())), credentials);
-      for (String extra : payload.getValue()) {
-        SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-        SeatbeltProfileGenerator.withExtraServices = extra;
+      Path todayWorkspace = Files.createDirectory(scratch.resolve("run-" + runs.get()));
+      ServiceRouteOutcome today = payload.runIn(todayWorkspace, credentials, ServiceGrants.BEFORE_THE_ALLOWLIST);
+      for (List<String> extra : addition.getValue()) {
         runs.incrementAndGet();
-        Outcome added =
-            payload
-                .getKey()
-                .runIn(Files.createDirectory(scratch.resolve("run-" + runs.get())), credentials);
-        boolean same = added.output().equals(today.output());
-        System.out.println(
-            "[add] payload="
-                + payload.getKey().name()
-                + " plus="
-                + extra
-                + " "
-                + (same ? "matches today" : "still differs")
-                + (same
-                    ? ""
-                    : " only today: "
-                        + onlyIn(today.output(), added.output())
-                        + " only added: "
-                        + onlyIn(added.output(), today.output())));
+        Path workspace = Files.createDirectory(scratch.resolve("run-" + runs.get()));
+        ServiceRouteOutcome added = payload.runIn(workspace, credentials, ServiceGrants.plus(ServiceGrants.PROTOTYPE, extra));
+        boolean same = added.output()
+            .equals(today.output());
+        String difference = same
+            ? ""
+            : " only today: " + onlyIn(today.output(), added.output()) + " only added: " + onlyIn(added.output(), today.output());
+        String verdict = payload.name() + " plus=" + String.join(",", extra) + " " + (same ? "matches today" : "still differs");
+        verdicts.add(verdict);
+        System.out.println("[add] payload=" + verdict + difference);
       }
     }
+    int additionCount = additions.values()
+        .stream()
+        .mapToInt(List::size)
+        .sum();
+
     assertThat(runs.get())
-        .isEqualTo(additions.size() + additions.values().stream().mapToInt(List::size).sum());
+        .isEqualTo(additions.size() + additionCount);
+    assertThat(verdicts)
+        .containsExactly(
+            "curl-tls plus=com.apple.SecurityServer still differs",
+            "curl-tls plus=com.apple.SecurityServer,com.apple.TrustEvaluationAgent still differs",
+            "curl-tls plus=com.apple.SecurityServer,com.apple.trustd.agent matches today",
+            "git-tls plus=com.apple.SecurityServer still differs",
+            "git-tls plus=com.apple.SecurityServer,com.apple.TrustEvaluationAgent,com.apple.securityd.xpc still differs",
+            "git-tls plus=com.apple.SecurityServer,com.apple.trustd.agent matches today",
+            "python-tls plus=com.apple.trustd.agent matches today",
+            "go plus=com.apple.trustd.agent matches today",
+            "rust plus=com.apple.trustd.agent still differs",
+            "rust plus=com.apple.trustd.agent,com.apple.SecurityServer matches today",
+            "java plus=com.apple.SecurityServer still differs",
+            "java plus=com.apple.SecurityServer,com.apple.system.opendirectoryd.membership matches today",
+            "java plus=com.apple.SecurityServer,com.apple.system.opendirectoryd.membership,com.apple.bsd.dirhelper matches today",
+            "node-tls plus=com.apple.FSEvents matches today",
+            "bun plus=com.apple.FSEvents matches today",
+            "opencode plus=com.apple.FSEvents matches today"
+        );
   }
 
-  private interface Run {
-
-    Outcome in(Path workspace) throws IOException;
-  }
-
-  private Outcome runWithout(String service, Run run, Path scratch) throws IOException {
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withoutService = service;
+  private ServiceRouteOutcome runWithout(List<String> services, PayloadRun run, Path scratch) throws IOException {
     runs.incrementAndGet();
-    return run.in(Files.createDirectory(scratch.resolve("run-" + runs.get())));
+    return run.in(
+        Files.createDirectory(scratch.resolve("run-" + runs.get())),
+        ServiceGrants.without(ServiceGrants.PROTOTYPE, services)
+    );
   }
 
   private static List<String> onlyIn(String one, String other) {
-    Set<String> otherLines = Set.copyOf(other.lines().toList());
-    return one.lines().filter(line -> !otherLines.contains(line)).toList();
+    Set<String> otherLines = Set.copyOf(other.lines()
+        .toList());
+    return one.lines()
+        .filter(line -> !otherLines.contains(line))
+        .toList();
   }
 
   private static void requireProvisioned(TlsPayload payload) {
-    for (String executable : payload.executables()) {
-      assertThat(Path.of(executable))
-          .withFailMessage(
-              "%s is not provisioned at %s, see the provisioning list", payload.name(), executable)
-          .isExecutable();
-    }
+    payload.executables()
+        .forEach(TestPayloads::provisioned);
   }
 
-  private void sameOutputUnderBothProfiles(TlsPayload payload, Path scratchParameter)
-      throws IOException {
+  private void sameOutputUnderBothProfiles(TlsPayload payload, Path scratchParameter) throws IOException {
     requireProvisioned(payload);
     Path scratch = scratchParameter.toRealPath();
-    Credentials credentials =
-        TlsProbeServer.issue(Files.createDirectory(scratch.resolve("credentials")));
-    SeatbeltProfileGenerator.withoutService = null;
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.UNRESTRICTED;
-    Outcome today = payload.runIn(Files.createDirectory(scratch.resolve("today")), credentials);
+    TlsCredentials credentials = TlsProbeServer.issue(Files.createDirectory(scratch.resolve("credentials")));
+    final ServiceRouteOutcome today =
+        payload.runIn(Files.createDirectory(scratch.resolve("today")), credentials, ServiceGrants.BEFORE_THE_ALLOWLIST);
     String start = ServiceRoutes.logStart();
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withoutService = FINAL_DROPPED;
-    SeatbeltProfileGenerator.withExtraServices = null;
-    Outcome finalProfile =
-        payload.runIn(Files.createDirectory(scratch.resolve("final")), credentials);
-    Set<String> deniedServices = new TreeSet<>();
+    ServiceRouteOutcome finalProfile =
+        payload.runIn(Files.createDirectory(scratch.resolve("final")), credentials, SeatbeltServiceGrants.DECIDED);
+    List<SandboxReport> denials = ServiceRoutes.sandboxReports(start)
+        .stream()
+        .filter(finalProfile::ranIn)
+        .filter(report -> !report.allowed())
+        .toList();
     Set<String> otherDenials = new TreeSet<>();
-    List<Report> denials =
-        ServiceRoutes.sandboxReports(start).stream()
-            .filter(finalProfile::ranIn)
-            .filter(report -> !report.allowed())
-            .toList();
     denials.stream()
-        .filter(
-            report ->
-                !report.operation().equals("mach-lookup")
-                    && !report.operation().equals("iokit-open"))
-        .forEach(
-            report ->
-                otherDenials.add(
-                    report.process() + " " + report.operation() + " " + report.target()));
+        .filter(report -> !report.isServiceUse())
+        .forEach(report -> otherDenials.add(report.process() + " " + report.operation() + " " + report.target()));
+    Set<String> deniedServices = new TreeSet<>();
     denials.stream()
-        .filter(
-            report ->
-                report.operation().equals("mach-lookup") || report.operation().equals("iokit-open"))
-        .map(Report::target)
+        .filter(SandboxReport::isServiceUse)
+        .map(SandboxReport::target)
         .forEach(deniedServices::add);
     String tag = "[tls " + payload.name() + "] ";
     System.out.println(tag + "today=" + today);
@@ -313,35 +276,39 @@ class SeatbeltServicePayloadTlsTest {
     System.out.println(tag + "denied services under the final allowlist=" + deniedServices);
     System.out.println(tag + "other denials under the final allowlist=" + otherDenials);
 
-    assertThat(today.output()).contains(payload.expected());
-    assertThat(finalProfile.exitCode()).isEqualTo(today.exitCode());
-    assertDocumentedFinalOutput(payload.name(), finalProfile.output());
+    assertThat(today.output())
+        .contains(payload.expected());
+    assertThat(finalProfile.exitCode())
+        .isEqualTo(today.exitCode());
+    List<String> todayLines = today.output()
+        .lines()
+        .toList();
+    List<String> decidedLines = finalProfile.output()
+        .lines()
+        .toList();
+    assertThat(linesNoPatternMatches(decidedLines, payload.linesOnlyUnderTheDecidedGrants()))
+        .containsExactlyElementsOf(linesNoPatternMatches(todayLines, payload.linesOnlyBeforeTheAllowlist()));
+    assertThat(patternsNoLineMatches(payload.linesOnlyBeforeTheAllowlist(), todayLines))
+        .isEmpty();
+    assertThat(patternsNoLineMatches(payload.linesOnlyUnderTheDecidedGrants(), decidedLines))
+        .isEmpty();
   }
 
-  private static void assertDocumentedFinalOutput(String payload, String output) {
-    switch (payload) {
-      case "curl-tls" -> assertThat(output).contains("ok curl-pinned=0", "curl-st-pinned=60");
-      case "git-tls" -> assertThat(output).contains("git-pinned=0", "osxkeychain-get=128");
-      case "python-tls" ->
-          assertThat(output)
-              .contains("https-pinned=200 ok", "truststore-pinned=error", "OSStatus -26276");
-      case "node-tls" -> assertThat(output).contains("https-pinned=200 ok", "watch=error EMFILE");
-      case "bun" -> assertThat(output).contains("https-pinned=200 ok", "watch=silent");
-      case "opencode" ->
-          assertThat(output).contains("Error starting FSEvents stream", "watcher backend");
-      case "go" ->
-          assertThat(output)
-              .contains("https-pinned=200 ok", "x509: OSStatus -26276", "https-system=200 ok");
-      case "rust" ->
-          assertThat(output)
-              .contains(
-                  "webpki-pinned=HTTP/1.1 200 OK ok",
-                  "platform-pinned=error",
-                  "native-certs=0 errors=2");
-      case "java" ->
-          assertThat(output)
-              .contains("https-pinned=200 ok", "KeychainStore-ROOT=0", "tmpdir=/var/tmp/");
-      default -> throw new AssertionError("no final allowlist contract for payload " + payload);
-    }
+  private static List<String> linesNoPatternMatches(List<String> lines, List<String> patterns) {
+    return lines.stream()
+        .filter(line -> patterns.stream()
+            .noneMatch(pattern -> Pattern.compile(pattern)
+                .matcher(line)
+                .find()))
+        .toList();
+  }
+
+  private static List<String> patternsNoLineMatches(List<String> patterns, List<String> lines) {
+    return patterns.stream()
+        .filter(pattern -> lines.stream()
+            .noneMatch(line -> Pattern.compile(pattern)
+                .matcher(line)
+                .find()))
+        .toList();
   }
 }

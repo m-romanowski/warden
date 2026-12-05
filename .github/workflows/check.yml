@@ -15,9 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-14]
+        include:
+          - os: ubuntu-26.04
+            timeout: 20
+          - os: macos-26
+            timeout: 45
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +42,17 @@ jobs:
       - name: Create the AppArmor policy directory and its sudo grant
         if: runner.os == 'Linux'
         run: sudo ./scripts/install-apparmor-policy.sh "$(whoami)"
+
+      - name: Cache the macOS test payloads
+        if: runner.os == 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: ~/warden-test-payloads
+          key: macos-test-payloads-${{ hashFiles('scripts/provision-macos-test-payloads.sh', 'warden-core/src/test/payload-probes/**') }}
+
+      - name: Install the payloads the macOS kernel tests run
+        if: runner.os == 'macOS'
+        run: ./scripts/provision-macos-test-payloads.sh
 
       # check depends on every project's enforcementGate, which starts only in a provisioned guest
       # or on a GitHub-hosted runner. This runner is a fresh VM per job, so it is the subject here,

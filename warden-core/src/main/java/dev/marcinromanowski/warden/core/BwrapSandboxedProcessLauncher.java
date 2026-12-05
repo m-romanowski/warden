@@ -1,11 +1,13 @@
 package dev.marcinromanowski.warden.core;
 
-import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.LinuxHostTools;
+import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -13,14 +15,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 
 final class BwrapSandboxedProcessLauncher {
 
@@ -28,19 +32,36 @@ final class BwrapSandboxedProcessLauncher {
   private static final String BRIDGE_SCRIPT_FILE_NAME = BwrapSessionPaths.BRIDGE_SCRIPT_FILE_NAME;
   private static final String PROXY_SOCKET_FILE_NAME = BwrapSessionPaths.PROXY_SOCKET_FILE_NAME;
   private static final String TARGET_BINARY_FILE_NAME = BwrapSessionPaths.TARGET_BINARY_FILE_NAME;
-  private static final String SESSION_BWRAP_FILE_NAME = "bwrap";
-  private static final String SOURCE_SHELL_EXECUTABLE = "/bin/sh";
-  private static final String HTTP_PROXY_ENV = "HTTP_PROXY";
-  private static final String HTTPS_PROXY_ENV = "HTTPS_PROXY";
-  private static final String BWRAP_TOOL_NAME = "bwrap";
-  private static final String SOCAT_TOOL_NAME = "socat";
+  static final String SESSION_BWRAP_FILE_NAME = "bwrap";
+  static final String TRAMPOLINE_FILE_NAME = "start";
+  static final String BWRAP_TOOL_NAME = "bwrap";
 
-  private final LinuxTools linuxTools;
+  private static final int LET_GO = 1;
+  private static final Duration OUTER_END_BOUND = SessionEnd.END_BOUND;
+  private static final Duration BYTE_EXIT_WAIT = Duration.ofMillis(100);
+  private static final LongSupplier MONOTONIC = System::nanoTime;
+
+  private final LinuxHostTools tools;
   private final Consumer<String> diagnostics;
+  private final BwrapLaunchHost host;
+  private final HostToolFacts facts;
+  private final IntSupplier launchingUid;
 
-  BwrapSandboxedProcessLauncher(LinuxTools linuxTools, Consumer<String> diagnostics) {
-    this.linuxTools = Preconditions.nonNull(linuxTools, "linuxTools");
+  BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics) {
+    this(tools, diagnostics, new KernelBwrapLaunchHost());
+  }
+
+  BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics, BwrapLaunchHost host) {
+    this(tools, diagnostics, host, HostToolFacts.ON_LINUX, AppArmorSessionPolicy::uidOfThisProcessOrRefuse);
+  }
+
+  BwrapSandboxedProcessLauncher(LinuxHostTools tools, Consumer<String> diagnostics, BwrapLaunchHost host, HostToolFacts facts,
+      IntSupplier launchingUid) {
+    this.tools = Preconditions.nonNull(tools, "tools");
     this.diagnostics = Preconditions.nonNull(diagnostics, "diagnostics");
+    this.host = Preconditions.nonNull(host, "host");
+    this.facts = Preconditions.nonNull(facts, "facts");
+    this.launchingUid = Preconditions.nonNull(launchingUid, "launchingUid");
   }
 
   SandboxedProcess launch(SandboxLaunchRequest request) {
@@ -50,57 +71,55 @@ final class BwrapSandboxedProcessLauncher {
     AppArmorProfileGenerator.requireNothingTheBootstrapGrantsIsBoundOverIt(
         request.sandboxRoot(), resolvedSandboxRoot, request.pathMounts()
     );
-    Path bwrapExecutable = linuxTools.resolveExecutable(BWRAP_TOOL_NAME);
-    Path socatExecutable = linuxTools.resolveExecutable(SOCAT_TOOL_NAME);
+    CheckedLinuxHostTools checked = LinuxHostToolChecks.check(tools, request, facts, launchingUid.getAsInt(),
+        AppArmorSessionPolicy.POLICY_HELPER);
+    Path bwrapExecutable = tools.bwrap();
 
-    AppArmorSessionPolicy.requireInstalled();
+    host.refuseWhereForbidden();
+    host.requireInstalled();
+    PayloadLoader payloadLoader = host.payloadLoader(bwrapExecutable);
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
-    BwrapSession session = BwrapSessionStore.open(names.sessionId(), diagnostics, request.timeouts());
+    BwrapSession session = host.open(names.sessionId(), diagnostics, request.timeouts(), checked.sudo());
+    CloseDiagnostics sessionDiagnostics = session.diagnostics();
     Path sessionDirectory = session.sessionDirectory();
     Path uniqueTargetBinary;
     SandboxProxyServer proxy = null;
     Optional<ControlPlaneRelay> controlPlaneRelay = Optional.empty();
     Process process = null;
-    boolean established = false;
+    SessionEnd end = null;
+    SandboxedProcess sandboxedProcess = null;
     boolean policyOutcomeUnknown = false;
 
     try {
-      uniqueTargetBinary = createUniqueTargetBinary(sessionDirectory);
-      final Path payloadShell = copyExecutable(
-          Path.of(SOURCE_SHELL_EXECUTABLE),
-          sessionDirectory.resolve(BwrapSessionPaths.PAYLOAD_SHELL_FILE_NAME),
-          "sandbox payload shell"
-      );
-      final Path sessionBwrapExecutable = copyExecutable(
-          bwrapExecutable,
-          session.toolsDirectory()
-              .resolve(SESSION_BWRAP_FILE_NAME),
-          "sandbox bwrap"
-      );
+      uniqueTargetBinary = sessionTool(checked.shell(), sessionDirectory.resolve(TARGET_BINARY_FILE_NAME), "sandbox target binary");
+      final Path payloadShell = payloadLoader.copyTo(sessionDirectory.resolve(BwrapSessionPaths.PAYLOAD_SHELL_FILE_NAME));
+      final Path trampoline = payloadLoader.copyTo(session.toolsDirectory()
+          .resolve(TRAMPOLINE_FILE_NAME));
+      sessionTool(checked.bwrap(), session.toolsDirectory()
+          .resolve(SESSION_BWRAP_FILE_NAME), "sandbox bwrap");
       Optional<Integer> controlPlanePort = controlPlanePort(request);
       BwrapSessionPaths sessionPaths = new BwrapSessionPaths(sessionDirectory, controlPlanePort.isPresent());
+      List<PlumbingBind> plumbingBinds = new ArrayList<>();
+      plumbingTool(checked.socat(), sessionPaths.socat(), sessionPaths.inSandboxSocat())
+          .ifPresent(plumbingBinds::add);
+      plumbingTool(checked.sleep(), sessionPaths.sleep(), sessionPaths.inSandboxSleep())
+          .ifPresent(plumbingBinds::add);
       try {
-        AppArmorSessionPolicy.load(
-            request.filesystemRules(),
-            names,
-            sessionPaths,
-            asTheKernelWillNameIt(socatExecutable),
-            request.timeouts(),
-            namespaceMountPoints(request)
-        );
+        host.loadPolicy(request, names, sessionPaths, namespaceMountPoints(request),
+            checked.sudo());
       } catch (PrivilegedOutcomeUnknownException e) {
         policyOutcomeUnknown = true;
         throw e;
       }
 
-      proxy = startProxy(request, sessionDirectory);
+      proxy = startProxy(request, sessionDirectory, sessionDiagnostics);
       controlPlaneRelay = sessionPaths.controlSocket()
-          .map(socket -> startControlPlaneRelay(socket, request.timeouts()));
+          .map(socket -> startControlPlaneRelay(socket, request.timeouts(), sessionDiagnostics));
 
-      writeBridgeScript(sessionDirectory, sessionPaths, socatExecutable, controlPlanePort);
+      writeBridgeScript(sessionDirectory, sessionPaths, sessionPaths.inSandboxSocat(), sessionPaths.inSandboxSleep(), controlPlanePort);
       List<String> argv = buildArgv(
-          sessionBwrapExecutable,
-          socatExecutable,
+          trampoline,
+          plumbingBinds,
           sessionDirectory,
           request,
           resolvedSandboxRoot,
@@ -108,23 +127,78 @@ final class BwrapSandboxedProcessLauncher {
           payloadShell
       );
 
-      process = startProcess(request, argv);
-      diagnostics.accept("sandboxed process started pid=" + process.pid());
       Optional<URI> resolvedControlPlaneUri = resolvedControlPlaneUri(request, controlPlaneRelay);
-      SandboxedProcess sandboxedProcess = new BwrapSandboxedProcess(
+      ProcessView processView = host.processView();
+      process = host.start(request, argv);
+      end = host.captureInit(process, names, sessionDiagnostics, request.timeouts());
+      sandboxedProcess = new BwrapSandboxedProcess(
           process,
+          end,
           proxy,
           controlPlaneRelay,
           session,
-          resolvedControlPlaneUri
+          resolvedControlPlaneUri,
+          processView
       );
-      established = true;
+      sessionDiagnostics.accept("sandboxed process started pid=" + process.pid());
+      letThePayloadGo(process, end, MONOTONIC);
       return sandboxedProcess;
-    } finally {
-      if (!established) {
-        releasePartialLaunchResources(session, proxy, controlPlaneRelay, process, policyOutcomeUnknown);
+    } catch (Throwable launchFailure) {
+      if (sandboxedProcess != null) {
+        LaunchCleanup.releaseOnto(launchFailure, sandboxedProcess::close);
+        throw launchFailure;
       }
+      SandboxProxyServer startedProxy = proxy;
+      Optional<ControlPlaneRelay> startedRelay = controlPlaneRelay;
+      Process startedProcess = process;
+      SessionEnd capturedEnd = end;
+      boolean outcomeUnknown = policyOutcomeUnknown;
+      boolean[] confirmed = {false};
+      LaunchFailureScan scanned = new LaunchFailureScan();
+      LaunchCleanup.releaseOnto(
+          launchFailure,
+          () -> startedRelay.ifPresent(ControlPlaneRelay::close),
+          () -> Optional.ofNullable(startedProxy)
+              .ifPresent(SandboxProxyServer::close),
+          () -> confirmed[0] = endTheStartedTree(startedProcess, capturedEnd),
+          () -> releaseAfterTheStart(launchFailure, session, outcomeUnknown, scanned, startedProcess),
+          () -> scanned.judge(launchFailure, session, startedProcess, capturedEnd, confirmed[0])
+      );
+      throw launchFailure;
     }
+  }
+
+  static void letThePayloadGo(Process outer, SessionEnd end, LongSupplier time) {
+    try {
+      OutputStream input = outer.getOutputStream();
+      input.write(LET_GO);
+      input.flush();
+    } catch (IOException failed) {
+      end.killInit();
+      InterruptRecord interrupts = new InterruptRecord();
+      boolean exited = ExitWait.blockUntilExited(outer, BYTE_EXIT_WAIT, time, true, interrupts) == ExitWaitOutcome.EXITED;
+      interrupts.restore();
+      String ended = exited ? ", and bwrap pid " + outer.pid() + " ended with exit " + outer.exitValue() : "";
+      throw new SandboxEstablishmentException("writing the byte that lets the payload go to bwrap pid " + outer.pid() + " failed ("
+          + failed.getMessage() + ")" + ended + ", so warden let no payload go", failed);
+    }
+  }
+
+  private static boolean endTheStartedTree(Process outer, SessionEnd end) {
+    if (outer == null) {
+      return false;
+    }
+    if (end == null) {
+      ProcessTree.destroyTreeForcibly(outer);
+      return false;
+    }
+    boolean[] confirmed = {false};
+    LaunchCleanup.runEach(
+        end::killInit,
+        outer::destroyForcibly,
+        () -> confirmed[0] = end.awaitEnd(outer)
+    );
+    return confirmed[0];
   }
 
   private static Optional<URI> resolvedControlPlaneUri(
@@ -140,33 +214,81 @@ final class BwrapSandboxedProcessLauncher {
     );
   }
 
-  private static void releasePartialLaunchResources(
-      BwrapSession session,
-      SandboxProxyServer proxy,
-      Optional<ControlPlaneRelay> controlPlaneRelay,
-      Process process,
-      boolean policyOutcomeUnknown
-  ) {
-    if (process != null) {
-      process.destroyForcibly();
+  private static void releaseAfterTheStart(Throwable launchFailure, BwrapSession session, boolean policyOutcomeUnknown,
+      LaunchFailureScan scanned, Process outer) {
+    if (launchFailure instanceof SessionStartAbandonedException abandoned) {
+      abandoned.afterTheStartEnds(started -> releaseOnceTheAbandonedStartEnded(session, policyOutcomeUnknown, started));
+      return;
     }
-    controlPlaneRelay.ifPresent(ControlPlaneRelay::close);
-    if (proxy != null) {
-      proxy.close();
+    releaseSession(session, policyOutcomeUnknown, scanned::record, Optional.ofNullable(outer));
+  }
+
+  private static void releaseOnceTheAbandonedStartEnded(BwrapSession session, boolean policyOutcomeUnknown, Optional<Process> started) {
+    try {
+      releaseSession(session, policyOutcomeUnknown, outcome -> {}, started);
+    } catch (RuntimeException | Error failure) {
+      session.diagnostics()
+          .accept("the session of a start abandoned at its bound was not released once that start ended: " + failure);
     }
+  }
+
+  private static void releaseSession(BwrapSession session, boolean policyOutcomeUnknown, Consumer<SandboxEndScanOutcome> recorded,
+      Optional<Process> outer) {
     if (policyOutcomeUnknown) {
       BwrapSessionStore.abandon(session);
       return;
     }
-    session.close();
+    session.close(recorded, outer.filter(started -> !endsWithin(started, OUTER_END_BOUND))
+        .map(started -> "pid " + started.pid() + ", which warden started for it, has not ended"));
   }
 
-  private static Path createUniqueTargetBinary(Path sessionDirectory) {
-    return copyExecutable(
-        Path.of(SOURCE_SHELL_EXECUTABLE),
-        sessionDirectory.resolve(TARGET_BINARY_FILE_NAME),
-        "sandbox target binary"
-    );
+  private static boolean endsWithin(Process outer, Duration bound) {
+    long deadline = System.nanoTime() + bound.toNanos();
+    boolean interrupted = false;
+    try {
+      while (outer.isAlive()) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          return false;
+        }
+        try {
+          outer.waitFor(remaining, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException _) {
+          interrupted = true;
+        }
+      }
+      return true;
+    } finally {
+      if (interrupted) {
+        Thread.currentThread()
+            .interrupt();
+      }
+    }
+  }
+
+  private static Path sessionTool(CheckedHostTool tool, Path destination, String description) {
+    if (tool.copiedSha256()
+        .isPresent()) {
+      return CopiedHostTool.copy(tool.name(), tool.given(), destination, tool.copiedSha256()
+          .get());
+    }
+    return copyExecutable(tool.given(), destination, description);
+  }
+
+  private static Optional<PlumbingBind> plumbingTool(CheckedHostTool tool, Path hostPath, Path inSandboxPath) {
+    if (tool.copiedSha256()
+        .isPresent()) {
+      CopiedHostTool.copy(tool.name(), tool.given(), hostPath, tool.copiedSha256()
+          .get());
+      return Optional.empty();
+    }
+    try {
+      Files.createFile(hostPath);
+      Files.setPosixFilePermissions(hostPath, PosixFilePermissions.fromString("r--------"));
+    } catch (IOException e) {
+      throw new SandboxEstablishmentException("Failed to create the session's place for " + tool.name(), e);
+    }
+    return Optional.of(new PlumbingBind(tool.given(), inSandboxPath));
   }
 
   private static Path copyExecutable(Path source, Path destination, String description) {
@@ -179,17 +301,7 @@ final class BwrapSandboxedProcessLauncher {
     }
   }
 
-  private static Path asTheKernelWillNameIt(Path executable) {
-    try {
-      return executable.toRealPath();
-    } catch (IOException unresolvable) {
-      String message = "Resolved " + executable + " for the sandbox bridge, and it names nothing"
-          + " this machine can resolve, so the clause granting it would carry a name no exec matches";
-      throw new SandboxEstablishmentException(message, unresolvable);
-    }
-  }
-
-  private SandboxProxyServer startProxy(SandboxLaunchRequest request, Path sessionDirectory) {
+  private static SandboxProxyServer startProxy(SandboxLaunchRequest request, Path sessionDirectory, CloseDiagnostics diagnostics) {
     Path proxySocketPath = sessionDirectory.resolve(PROXY_SOCKET_FILE_NAME);
     return SandboxProxyServer.start(
         request.networkRules(),
@@ -215,7 +327,7 @@ final class BwrapSandboxedProcessLauncher {
         .filter(port -> port > 0);
   }
 
-  private ControlPlaneRelay startControlPlaneRelay(Path controlSocketPath, SandboxTimeouts timeouts) {
+  private static ControlPlaneRelay startControlPlaneRelay(Path controlSocketPath, SandboxTimeouts timeouts, CloseDiagnostics diagnostics) {
     try {
       return ControlPlaneRelay.start(
           controlSocketPath,
@@ -231,9 +343,10 @@ final class BwrapSandboxedProcessLauncher {
       Path sessionDirectory,
       BwrapSessionPaths sessionPaths,
       Path socatExecutable,
+      Path sleepExecutable,
       Optional<Integer> controlPlanePort
   ) {
-    String script = BwrapNetworkBridgeScript.generate(sessionPaths, socatExecutable, controlPlanePort);
+    String script = BwrapNetworkBridgeScript.generate(sessionPaths, socatExecutable, sleepExecutable, controlPlanePort);
     try {
       Path scriptFile = sessionDirectory.resolve(BRIDGE_SCRIPT_FILE_NAME);
       Files.writeString(scriptFile, script);
@@ -244,8 +357,8 @@ final class BwrapSandboxedProcessLauncher {
   }
 
   private static List<String> buildArgv(
-      Path sessionBwrapExecutable,
-      Path socatExecutable,
+      Path trampoline,
+      List<PlumbingBind> plumbingBinds,
       Path sessionDirectory,
       SandboxLaunchRequest request,
       Path resolvedSandboxRoot,
@@ -258,13 +371,11 @@ final class BwrapSandboxedProcessLauncher {
     wrappedCommand.add(inSandboxScriptPath.toString());
     wrappedCommand.addAll(request.command());
 
-    BwrapBridgeMount bridgeMount = new BwrapBridgeMount(sessionDirectory, IN_SANDBOX_BRIDGE_DIRECTORY);
-    List<PathMount> mounts = new ArrayList<>(request.pathMounts());
-    mounts.add(PathMount.readOnly(socatExecutable));
+    BwrapBridgeMount bridgeMount = new BwrapBridgeMount(sessionDirectory, IN_SANDBOX_BRIDGE_DIRECTORY, plumbingBinds);
     List<String> generated = BwrapArgvGenerator.generate(
         request.sandboxRoot(),
         resolvedSandboxRoot,
-        List.copyOf(mounts),
+        request.pathMounts(),
         uniqueTargetBinary,
         payloadShell,
         bridgeMount,
@@ -272,33 +383,28 @@ final class BwrapSandboxedProcessLauncher {
     );
 
     List<String> argv = new ArrayList<>(generated);
-    argv.set(0, sessionBwrapExecutable.toString());
+    argv.set(0, trampoline.toString());
     return argv;
   }
 
   static Process startProcess(SandboxLaunchRequest request, List<String> argv) {
-    ProcessStartPolicy.refuseWhereForbidden(BwrapSandboxedProcessLauncher.class, argv);
-    ProcessBuilder processBuilder = new ProcessBuilder(argv)
-        .redirectErrorStream(true)
-        .redirectOutput(request.logFile());
-    processBuilder.environment()
-        .putAll(proxyEnvironment(request.environmentVariables()));
-    if (request.workingDirectory() != null) {
-      processBuilder.directory(request.workingDirectory());
-    }
+    ProcessStartPolicy.refuseWhereForbidden(BwrapSandboxedProcessLauncher.class, BWRAP_TOOL_NAME);
     try {
-      return processBuilder.start();
+      return processBuilder(request, argv)
+          .start();
     } catch (IOException e) {
       throw new SandboxEstablishmentException("Failed to start sandboxed process", e);
     }
   }
 
-  private static Map<String, String> proxyEnvironment(Map<String, String> baseEnvironment) {
-    Map<String, String> environment = new LinkedHashMap<>(baseEnvironment);
-    String proxyUrl = "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT;
-    environment.put(HTTP_PROXY_ENV, proxyUrl);
-    environment.put(HTTPS_PROXY_ENV, proxyUrl);
-    return environment;
+  static ProcessBuilder processBuilder(SandboxLaunchRequest request, List<String> argv) {
+    ProcessBuilder processBuilder = new ProcessBuilder(argv)
+        .redirectErrorStream(true)
+        .redirectOutput(request.logFile());
+    if (request.workingDirectory() != null) {
+      processBuilder.directory(request.workingDirectory());
+    }
+    return PayloadEnvironment.given(processBuilder, request, "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT);
   }
 
   private static URI withPort(URI original, int newPort) {

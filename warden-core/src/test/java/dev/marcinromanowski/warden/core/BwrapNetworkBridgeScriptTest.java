@@ -6,8 +6,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -18,11 +20,16 @@ class BwrapNetworkBridgeScriptTest {
   private static final BwrapSessionPaths SESSION_PATHS_WITHOUT_CONTROL_PLANE =
       new BwrapSessionPaths(Path.of("/var/lib/warden/sessions/abc"), false);
   private static final Path SOCAT = Path.of("/opt/vendored/socat");
+  private static final Path SLEEP = Path.of("/usr/bin/sleep");
+  private static final Set<String> DASH_BUILTINS = Set.of("set", "[", ":", "true", "echo", "exit", "break");
+  private static final Set<String> RESERVED_WORDS = Set.of("if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "{",
+      "}");
   private static final String SHELL = "/bin/sh";
+  private static final String CLOSED = " 3<&-";
 
   @Test
   void namesSocatByAbsolutePathSoTheSandboxDoesNotResolveItFromPath() {
-    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, Optional.of(4096));
+    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096));
 
     assertThat(script)
         .contains(SOCAT.toString())
@@ -40,16 +47,18 @@ class BwrapNetworkBridgeScriptTest {
     Path sessionDirectory = tempDirParameter.resolve("my session");
     Files.createDirectories(sessionDirectory);
     BwrapSessionPaths sessionPaths = new BwrapSessionPaths(sessionDirectory, false);
-    Files.createSymbolicLink(sessionPaths.payloadShell(), Path.of(SHELL));
+    Files.writeString(sessionPaths.payloadShell(), "#!/bin/sh\nshell=\"$1\"\nshift\nexec \"$shell\" \"$@\"\n");
+    Files.setPosixFilePermissions(sessionPaths.payloadShell(), PosixFilePermissions.fromString("rwx------"));
+    Files.createSymbolicLink(sessionPaths.targetBinary(), Path.of(SHELL));
     Path spacedProgram = tools.resolve("print it");
     Files.writeString(spacedProgram, "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done\n");
     Files.setPosixFilePermissions(spacedProgram, PosixFilePermissions.fromString("rwx------"));
     Path script = tempDirParameter.resolve("bridge.sh");
-    Files.writeString(script, BwrapNetworkBridgeScript.generate(sessionPaths, socat, Optional.empty()));
+    Files.writeString(script, BwrapNetworkBridgeScript.generate(sessionPaths, socat, Path.of("/bin/sleep"), Optional.empty()));
 
     assertThat(Files.readAllLines(script))
         .anySatisfy(line -> assertThat(line.strip())
-            .startsWith("exec '" + sessionPaths.payloadShell() + "' -c ")
+            .startsWith("exec '" + sessionPaths.payloadShell() + "' '" + sessionPaths.targetBinary() + "' -c ")
         );
 
     SandboxExecResult result = TestProcesses.run(
@@ -60,5 +69,154 @@ class BwrapNetworkBridgeScriptTest {
         .contains("[one two][][three]");
     assertThat(result)
         .hasFieldOrPropertyWithValue("exitCode", 0);
+  }
+
+  @Test
+  void runsEveryExternalCommandByAbsolutePathAndEveryOtherCommandAsDashBuiltinInEveryShapeOfTheScript() {
+    List<String> outsideTheRule = new ArrayList<>();
+    for (boolean withControlSocket : new boolean[] {false, true}) {
+      for (Optional<Integer> controlPlanePort : List.of(Optional.<Integer>empty(), Optional.of(4096))) {
+        for (Path socat : List.of(SOCAT, Path.of("/opt/my tools/so'cat"))) {
+          for (Path sleep : List.of(SLEEP, Path.of("/opt/my tools/sl'eep"))) {
+            String shape = "controlSocket=" + withControlSocket + " port=" + controlPlanePort + " socat=" + socat + " sleep=" + sleep;
+            BwrapSessionPaths paths = new BwrapSessionPaths(Path.of("/var/lib/warden/sessions/abc"), withControlSocket);
+            List<String> commands = commands(BwrapNetworkBridgeScript.generate(paths, socat, sleep, controlPlanePort));
+            if (!commands.contains(socat.toString()) || !commands.contains(sleep.toString())) {
+              outsideTheRule.add(shape + " runs no " + socat + " or no " + sleep + ": " + commands);
+            }
+            commands.stream()
+                .filter(command -> !command.startsWith("/") && !DASH_BUILTINS.contains(command))
+                .forEach(command -> outsideTheRule.add(shape + " runs " + command));
+          }
+        }
+      }
+    }
+
+    assertThat(outsideTheRule)
+        .isEmpty();
+  }
+
+  @Test
+  void everyPlumbingCommandRunsWithoutTheEnvironmentsDescriptorAndOnlyTheLoadersExecKeepsItInEveryShape() {
+    List<String> outsideTheRule = new ArrayList<>();
+    for (boolean withControlSocket : new boolean[] {false, true}) {
+      for (Optional<Integer> controlPlanePort : List.of(Optional.<Integer>empty(), Optional.of(4096))) {
+        BwrapSessionPaths paths = new BwrapSessionPaths(Path.of("/var/lib/warden/sessions/abc"), withControlSocket);
+        List<String> lines = BwrapNetworkBridgeScript.generate(paths, SOCAT, SLEEP, controlPlanePort)
+            .lines()
+            .toList();
+        int plumbing = 0;
+        for (String line : lines) {
+          boolean runsPlumbing = line.contains(SOCAT.toString()) || line.contains(SLEEP.toString());
+          plumbing += runsPlumbing ? 1 : 0;
+          if (runsPlumbing != line.contains(CLOSED)) {
+            outsideTheRule.add(line);
+          }
+        }
+        assertThat(plumbing)
+            .isEqualTo(controlPlanePort.isPresent() ? 7 : 3);
+        assertThat(lines.getLast())
+            .isEqualTo("exec '" + paths.payloadShell() + "' '" + paths.targetBinary() + "' -c 'exec \"$0\" \"$@\"' \"$@\"");
+      }
+    }
+
+    assertThat(outsideTheRule)
+        .isEmpty();
+  }
+
+  @Test
+  void readsQuotedPathAsOneCommandAndBareNameAsItsOwn() {
+    String script = "x=$((1 + 2))\nif 'a b'/c 2>/dev/null && [ -S 'd' ]; then\n  echo \"e f\" >&2\nfi\n"
+        + "while :; do sleep 1; done &\nexec '/p'\\''q' -c 'exec \"$0\"'\n";
+
+    assertThat(commands(script))
+        .containsExactly("a b/c", "[", "echo", ":", "sleep", "/p'q");
+  }
+
+  private static List<String> commands(String script) {
+    List<String> commands = new ArrayList<>();
+    List<String> words = new ArrayList<>();
+    StringBuilder word = new StringBuilder();
+    boolean inWord = false;
+    int at = 0;
+    while (at < script.length()) {
+      char next = script.charAt(at);
+      if (next == '\'' || next == '"') {
+        int end = closing(script, at, next);
+        word.append(script, at + 1, end);
+        inWord = true;
+        at = end + 1;
+      } else if (next == '\\') {
+        word.append(script.charAt(at + 1));
+        inWord = true;
+        at += 2;
+      } else if (next == '$' && at + 1 < script.length() && script.charAt(at + 1) == '(') {
+        int end = closingParenthesis(script, at + 1);
+        word.append(script, at, end + 1);
+        inWord = true;
+        at = end + 1;
+      } else if (next == '#' && !inWord) {
+        int end = script.indexOf('\n', at);
+        at = end < 0 ? script.length() : end;
+      } else if (next == ' ' || next == '\t') {
+        inWord = endWord(word, words, inWord);
+        at++;
+      } else if ("\n;&|()".indexOf(next) >= 0 && !(next == '&' && at > 0 && "<>".indexOf(script.charAt(at - 1)) >= 0)) {
+        inWord = endWord(word, words, inWord);
+        commandOf(words)
+            .ifPresent(commands::add);
+        words.clear();
+        at++;
+      } else {
+        word.append(next);
+        inWord = true;
+        at++;
+      }
+    }
+    endWord(word, words, inWord);
+    commandOf(words)
+        .ifPresent(commands::add);
+    return commands;
+  }
+
+  private static boolean endWord(StringBuilder word, List<String> words, boolean inWord) {
+    if (inWord) {
+      words.add(word.toString());
+      word.setLength(0);
+    }
+    return false;
+  }
+
+  private static Optional<String> commandOf(List<String> words) {
+    int at = 0;
+    while (at < words.size() && beforeTheCommand(words.get(at))) {
+      at++;
+    }
+    if (at < words.size() && "exec".equals(words.get(at))) {
+      at++;
+    }
+    return at < words.size() ? Optional.of(words.get(at)) : Optional.empty();
+  }
+
+  private static boolean beforeTheCommand(String word) {
+    return RESERVED_WORDS.contains(word) || word.matches("[A-Za-z_][A-Za-z0-9_]*=.*") || word.matches("[0-9]*[<>].*");
+  }
+
+  private static int closing(String script, int opening, char quote) {
+    int at = opening + 1;
+    while (script.charAt(at) != quote || quote == '"' && script.charAt(at - 1) == '\\') {
+      at++;
+    }
+    return at;
+  }
+
+  private static int closingParenthesis(String script, int opening) {
+    int depth = 0;
+    int at = opening;
+    do {
+      depth += script.charAt(at) == '(' ? 1 : script.charAt(at) == ')' ? -1 : 0;
+      at++;
+    } while (depth > 0);
+    return at - 1;
   }
 }

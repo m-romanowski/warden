@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * A fully-specified request to launch a command inside an OS-level sandbox. Build one with
@@ -18,6 +19,8 @@ import java.util.Set;
  * @param workingDirectory the child process's own working directory, or {@code null} to inherit
  *     the launching JVM's own
  * @param environmentVariables environment variables to set on the child process
+ * @param inheritedEnvironmentVariables the names of the launching JVM's environment variables the
+ *     child process gets, {@link #DEFAULT_INHERITED_ENVIRONMENT_VARIABLES} always among them
  * @param logFile where the child process's stdout/stderr are redirected
  * @param filesystemRules filesystem allow/deny rules, in any order - a {@code DENY} wins over
  *     every {@code ALLOW} it overlaps on both platforms, and {@code ALLOW_EXCEPTION} is the only
@@ -37,6 +40,7 @@ public record SandboxLaunchRequest(
     List<String> command,
     File workingDirectory,
     Map<String, String> environmentVariables,
+    Set<String> inheritedEnvironmentVariables,
     File logFile,
     List<FilesystemRule> filesystemRules,
     List<NetworkRule> networkRules,
@@ -47,13 +51,17 @@ public record SandboxLaunchRequest(
     SandboxTimeouts timeouts
 ) {
 
+  /** The names of the launching JVM's environment variables every child process gets. */
+  public static final Set<String> DEFAULT_INHERITED_ENVIRONMENT_VARIABLES = InheritedEnvironment.DEFAULT;
+
   /** Validates and normalizes the components above. */
   public SandboxLaunchRequest {
     command = List.copyOf(Preconditions.nonNull(command, "command"));
     if (command.isEmpty()) {
       throw new IllegalArgumentException("command must not be empty");
     }
-    environmentVariables = normalizedEnvironment(environmentVariables);
+    environmentVariables = normalizedEnvironment(environmentVariables, InheritedEnvironment.onMacOs());
+    inheritedEnvironmentVariables = InheritedEnvironment.defaultAnd(inheritedEnvironmentVariables);
     logFile = Preconditions.nonNull(logFile, "logFile");
     filesystemRules = List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules"));
     networkRules = List.copyOf(Preconditions.nonNull(networkRules, "networkRules"));
@@ -70,6 +78,23 @@ public record SandboxLaunchRequest(
   @Override
   public Map<String, String> environmentVariables() {
     return Map.copyOf(environmentVariables);
+  }
+
+  /** Names every component and gives the value of every one but the environment variables. */
+  @Override
+  public String toString() {
+    return "SandboxLaunchRequest[command=" + command
+        + ", workingDirectory=" + workingDirectory
+        + ", environmentVariables=" + new TreeSet<>(environmentVariables.keySet())
+        + ", inheritedEnvironmentVariables=" + inheritedEnvironmentVariables
+        + ", logFile=" + logFile
+        + ", filesystemRules=" + filesystemRules
+        + ", networkRules=" + networkRules
+        + ", sandboxRoot=" + sandboxRoot
+        + ", pathMounts=" + pathMounts
+        + ", controlPlaneHint=" + controlPlaneHint
+        + ", networkAskHandler=" + networkAskHandler
+        + ", timeouts=" + timeouts + "]";
   }
 
   /** Starts building a request for the given argv. */
@@ -97,15 +122,27 @@ public record SandboxLaunchRequest(
     return mounts;
   }
 
-  private static Map<String, String> normalizedEnvironment(Map<String, String> environmentVariables) {
+  static Map<String, String> normalizedEnvironment(Map<String, String> environmentVariables, boolean onMacOs) {
     Map<String, String> normalized = new LinkedHashMap<>();
     for (Map.Entry<String, String> entry : Preconditions.nonNull(environmentVariables, "environmentVariables")
         .entrySet()) {
-      normalized.put(
-          Preconditions.nonBlank(entry.getKey(), "environment variable name"),
-          Preconditions.nonBlank(entry.getValue(), "environment variable value")
-      );
+      String name = assignableName(Preconditions.nonBlank(entry.getKey(), "environment variable name"));
+      Optional<String> refusal = onMacOs ? InheritedEnvironment.refusalOnMacOs(name) : Optional.empty();
+      if (refusal.isPresent()) {
+        throw new IllegalArgumentException("cannot set " + name + ": " + refusal.get());
+      }
+      normalized.put(name, Preconditions.nonBlank(entry.getValue(), "environment variable value"));
     }
     return Map.copyOf(normalized);
+  }
+
+  private static String assignableName(String name) {
+    int equals = name.indexOf('=');
+    if (equals >= 0) {
+      String assigned = name.substring(0, equals);
+      String shown = InheritedEnvironment.isExactName(assigned) ? " \"" + assigned + "=...\"" : "";
+      throw new IllegalArgumentException("environment variable name" + shown + " must not contain '='");
+    }
+    return name;
   }
 }

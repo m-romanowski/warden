@@ -57,7 +57,7 @@ class SeatbeltProfileGeneratorTest {
 
   @Test
   void pinsNetworkBindToTheExactGivenPortWithNoAddressWildcard() {
-    String profile = SeatbeltProfileGenerator.generate(List.of(), PROXY_PORT, Optional.of(4096));
+    String profile = SeatbeltProfiles.generate(List.of(), PROXY_PORT, Optional.of(4096), SeatbeltServiceGrants.DECIDED);
 
     assertThat(profile)
         .contains("(allow network-bind (local tcp \"localhost:4096\"))")
@@ -78,8 +78,8 @@ class SeatbeltProfileGeneratorTest {
   void denyCarveOutInsideBroaderAllowEmitsTheDenyClauseAfterTheAllowClause() {
     FilesystemRule denyCredential = rule(Set.of(AccessKind.READ), RulePath.glob("**/.env"), Decision.DENY);
     FilesystemRule allowWorkspace = rule(Set.of(AccessKind.READ), RulePath.glob(WORKSPACE_ROOT_PATTERN), Decision.ALLOW);
-    String profile = SeatbeltProfileGenerator.generate(
-        List.of(denyCredential, allowWorkspace), PROXY_PORT, Optional.empty()
+    String profile = SeatbeltProfiles.generate(
+        List.of(denyCredential, allowWorkspace), PROXY_PORT, Optional.empty(), SeatbeltServiceGrants.DECIDED
     );
 
     String denyClause = denyClause(FILE_READ_OPERATION, "**/.env");
@@ -278,6 +278,18 @@ class SeatbeltProfileGeneratorTest {
   }
 
   @Test
+  void grantsTheShellSelectionLinkMetadataAloneByItsOneName() {
+    String profile = generate(List.of());
+
+    assertThat(profile)
+        .contains("(allow file-read-metadata (literal \"/var\") (literal \"/tmp\") (literal \"/etc\")"
+            + " (literal \"/private/var/select/sh\"))");
+    assertThat(profile.lines()
+        .filter(line -> line.contains("/private/var/select")))
+        .hasSize(1);
+  }
+
+  @Test
   void deniesTheReadLeavesTheBootstrapItselfNamesNarrowly() {
     FilesystemRule denyDevice = rule(Set.of(AccessKind.READ), RulePath.literal("/dev"), Decision.DENY);
 
@@ -302,7 +314,7 @@ class SeatbeltProfileGeneratorTest {
   }
 
   @Test
-  void allowOverSubtreeIsLeftWithoutTheContainerClauseEveryDenyGets() {
+  void readAllowOverSubtreeReadsItsContainerAsDirectoryAloneAndWritesNoneOfIt() {
     FilesystemRule allowSubtree = rule(
         Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.glob("/tree/work/**"), Decision.ALLOW
     );
@@ -310,8 +322,10 @@ class SeatbeltProfileGeneratorTest {
     String profile = generate(List.of(allowSubtree));
 
     assertThat(profile)
+        .contains("(allow file-read* (require-all (regex #\"^/tree/work$\") (vnode-type DIRECTORY)))")
         .doesNotContain(allowClause(FILE_READ_OPERATION, "/tree/work"))
-        .doesNotContain(allowClause("file-write*", "/tree/work"));
+        .doesNotContain("(allow file-write* (regex #\"^/tree/work$\")")
+        .doesNotContain("(allow file-write* (require-all (regex #\"^/tree/work$\")");
   }
 
   @Test
@@ -410,7 +424,7 @@ class SeatbeltProfileGeneratorTest {
 
   @Test
   void rejectsNonPositiveProxyPort() {
-    assertThatThrownBy(() -> SeatbeltProfileGenerator.generate(List.of(), 0, Optional.empty()))
+    assertThatThrownBy(() -> SeatbeltProfiles.generate(List.of(), 0, Optional.empty(), SeatbeltServiceGrants.DECIDED))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -419,7 +433,7 @@ class SeatbeltProfileGeneratorTest {
     List<FilesystemRule> filesystemRules = List.of();
     Optional<Integer> listenPort = Optional.of(0);
 
-    assertThatThrownBy(() -> SeatbeltProfileGenerator.generate(filesystemRules, PROXY_PORT, listenPort))
+    assertThatThrownBy(() -> SeatbeltProfiles.generate(filesystemRules, PROXY_PORT, listenPort, SeatbeltServiceGrants.DECIDED))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -439,6 +453,56 @@ class SeatbeltProfileGeneratorTest {
 
   @Test
   void emitsNoKeystrokeInjectionOperationForAnyRuleTheCallerCanWrite() {
+    String profile = generate(everyKindBothWays());
+
+    assertThat(operationsIn(profile))
+        .isSubsetOf(
+            "file-read-data", FILE_READ_OPERATION, "file-read-metadata", "file-read-xattr", "file-write*",
+            "file-write-unlink", "file-write-create", "file-write-acl", "file-write-data", "file-write-flags", "file-write-mode",
+            "file-write-mount", "file-write-owner", "file-write-setugid", "file-write-times", "file-write-unmount", "file-write-xattr",
+            "file-link", "file-clone", "file-ioctl",
+            "process-exec", "process-fork", "process-info*", "process-info-listpids", "signal", "sysctl-read",
+            "syscall-unix", "mach-lookup", "iokit-open", "network*", "network-outbound", "network-bind", "network-inbound", "default"
+        );
+  }
+
+  @ParameterizedTest
+  @EnumSource(SeatbeltServiceScope.class)
+  void narrowsSysctlAndProcessInformationByTheseClausesInThisOrderWhateverTheCallerWrites(SeatbeltServiceScope scope) {
+    SeatbeltServiceGrants grants = new SeatbeltServiceGrants(scope, List.of(), SeatbeltSignalTarget.OTHERS);
+
+    String profile = SeatbeltProfiles.generate(everyKindBothWays(), PROXY_PORT, Optional.of(4096), grants);
+
+    assertThat(profile.lines()
+        .filter(line -> line.contains("sysctl") || line.contains("process-info") || line.contains("syscall")))
+        .containsExactly(
+            "(allow sysctl-read)",
+            "(deny sysctl-read (sysctl-name-prefix \"kern.procargs\") (with errno EINVAL))",
+            "(deny sysctl-read (sysctl-name-regex #\"^net\\..*pcblist\"))",
+            "(deny process-info*)",
+            "(allow process-info* (target same-sandbox))",
+            "(deny syscall-unix (syscall-number 459))",
+            "(deny sysctl-read (sysctl-name-prefix \"kern.skywalk.stats.\"))",
+            "(deny sysctl-read (sysctl-name-prefix \"net.cfil.\"))",
+            "(deny sysctl-read (sysctl-name-prefix \"debug.bpf\"))",
+            "(deny sysctl-read (sysctl-name-prefix \"net.link.generic.system.get_ports_used\"))",
+            "(allow process-info-listpids)"
+        );
+  }
+
+  @ParameterizedTest
+  @EnumSource(SeatbeltServiceScope.class)
+  void hidControlStaysOutOfTheProfileWhateverTheGrantReaches(SeatbeltServiceScope scope) {
+    List<String> services = scope == SeatbeltServiceScope.NAMED_SERVICES ? List.of(SeatbeltServiceGrants.DIRECTORY_LOOKUP) : List.of();
+    SeatbeltServiceGrants grants = new SeatbeltServiceGrants(scope, services, SeatbeltSignalTarget.SAME_SANDBOX);
+
+    String profile = SeatbeltProfiles.generate(List.of(), PROXY_PORT, Optional.of(4096), grants);
+
+    assertThat(profile)
+        .doesNotContain("hid-control");
+  }
+
+  private static List<FilesystemRule> everyKindBothWays() {
     List<FilesystemRule> everyKindBothWays = new ArrayList<>();
     for (AccessKind kind : AccessKind.values()) {
       for (Decision decision : Decision.values()) {
@@ -453,16 +517,7 @@ class SeatbeltProfileGeneratorTest {
         }
       }
     }
-
-    String profile = generate(everyKindBothWays);
-
-    assertThat(operationsIn(profile))
-        .isSubsetOf(
-            "file-read-data", FILE_READ_OPERATION, "file-read-metadata", "file-read-xattr", "file-write*",
-            "file-write-unlink", "file-write-create", "file-link", "file-clone", "file-ioctl",
-            "process-exec", "process-fork", "signal", "sysctl-read", "mach-lookup", "iokit-open",
-            "network*", "network-outbound", "network-bind", "network-inbound", "default"
-        );
+    return everyKindBothWays;
   }
 
   private static List<String> operationsIn(String profile) {
@@ -541,7 +596,7 @@ class SeatbeltProfileGeneratorTest {
   }
 
   private static String generate(List<FilesystemRule> rules) {
-    return SeatbeltProfileGenerator.generate(rules, PROXY_PORT, Optional.empty());
+    return SeatbeltProfiles.generate(rules, PROXY_PORT, Optional.empty(), SeatbeltServiceGrants.DECIDED);
   }
 
   private static String allowClause(String sbplOperation, String pattern) {

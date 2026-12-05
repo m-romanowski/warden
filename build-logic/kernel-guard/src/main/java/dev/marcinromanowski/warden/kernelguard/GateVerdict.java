@@ -13,6 +13,7 @@ import java.lang.reflect.AccessFlag;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,6 +36,15 @@ public final class GateVerdict {
   private static final ClassDesc KERNEL_TEST = ClassDesc.of(KernelTest.class.getName());
   private static final ClassDesc ENABLED_ON_OS = ClassDesc.of("org.junit.jupiter.api.condition.EnabledOnOs");
   private static final ClassDesc DISABLED_ON_OS = ClassDesc.of("org.junit.jupiter.api.condition.DisabledOnOs");
+  private static final ClassDesc TAG = ClassDesc.of("org.junit.jupiter.api.Tag");
+  private static final ClassDesc TAGS = ClassDesc.of("org.junit.jupiter.api.Tags");
+  private static final Set<ClassDesc> TEST_MARKS = Set.of(
+      ClassDesc.of("org.junit.jupiter.api.Test"),
+      ClassDesc.of("org.junit.jupiter.api.TestFactory"),
+      ClassDesc.of("org.junit.jupiter.api.TestTemplate")
+  );
+  private static final String OBJECT = "java.lang.Object";
+  private static final String SESSION_SWEEP = "session-sweep";
   private static final String GATE_RESULTS_SUFFIX = "EnforcementGate";
   private static final String BUILD_DIRECTORY = "/build/";
   private static final String CLASSES_DIRECTORY = BUILD_DIRECTORY + "classes/";
@@ -201,6 +211,215 @@ public final class GateVerdict {
       }
     }
     return new CompiledClasses(found, conditions, nestHosts, unreadable);
+  }
+
+  public interface TestSelection {
+
+    TestSelection EVERY_TEST = new TestSelection() {
+
+      @Override
+      public boolean selectsClass(String className) {
+        return true;
+      }
+
+      @Override
+      public boolean selectsMethod(String className, String methodName) {
+        return true;
+      }
+    };
+
+    boolean selectsClass(String className);
+
+    boolean selectsMethod(String className, String methodName);
+  }
+
+  public static List<String> dueClasses(
+      Collection<Path> classesDirectories,
+      Collection<Path> classpath,
+      String platform,
+      boolean sweep,
+      TestSelection selection
+  ) {
+    Map<String, ClassModel> classes = classesIn(classesDirectories);
+    Map<String, String> nestHosts = nestHostsOf(classes);
+    List<Path> searched = new ArrayList<>(classesDirectories);
+    searched.addAll(classpath);
+    try (ClassFileLookup lookup = new ClassFileLookup(searched)) {
+      return classes.values()
+          .stream()
+          .filter(model -> isConcreteTopLevel(model) && declaresKernelTest(model) && osConditionOf(model).runsOn(platform))
+          .filter(model -> tagsOf(binaryName(model.thisClass()
+              .asInternalName()), lookup, new TreeSet<>()).contains(SESSION_SWEEP) == sweep)
+          .filter(model -> isSelected(model, nestHosts, lookup, selection))
+          .map(model -> binaryName(model.thisClass()
+              .asInternalName()))
+          .sorted()
+          .toList();
+    }
+  }
+
+  public static List<String> idleDueClasses(
+      Collection<Path> classesDirectories,
+      Collection<Path> classpath,
+      Path results,
+      String platform,
+      boolean sweep,
+      TestSelection selection
+  ) {
+    Map<String, String> nestHosts = nestHostsOf(classesIn(classesDirectories));
+    List<SuiteResult> reported = Files.isDirectory(results) ? files(results, path -> path.getFileName()
+        .toString()
+        .matches("TEST-.+\\.xml")).stream()
+        .map(GateVerdict::parse)
+        .flatMap(Optional::stream)
+        .toList() : List.of();
+    return dueClasses(classesDirectories, classpath, platform, sweep, selection).stream()
+        .filter(kernelClass -> resultsOf(kernelClass, reported, nestHosts).stream()
+            .mapToInt(result -> result.tests() - result.skipped() + result.failures())
+            .sum() == 0)
+        .toList();
+  }
+
+  private static Map<String, ClassModel> classesIn(Collection<Path> classesDirectories) {
+    Map<String, ClassModel> classes = new TreeMap<>();
+    for (Path directory : classesDirectories) {
+      if (Files.isDirectory(directory)) {
+        for (Path classFile : files(directory, path -> path.toString()
+            .endsWith(".class"))) {
+          ClassModel model = readClass(classFile);
+          classes.put(binaryName(model.thisClass()
+              .asInternalName()), model);
+        }
+      }
+    }
+    return classes;
+  }
+
+  private static Map<String, String> nestHostsOf(Map<String, ClassModel> classes) {
+    Map<String, String> nestHosts = new TreeMap<>();
+    classes.forEach((name, model) -> model.findAttribute(Attributes.nestHost())
+        .ifPresent(host -> nestHosts.put(name, binaryName(host.nestHost()
+            .asInternalName()))));
+    return nestHosts;
+  }
+
+  private static boolean isSelected(
+      ClassModel kernelClass,
+      Map<String, String> nestHosts,
+      ClassFileLookup lookup,
+      TestSelection selection
+  ) {
+    String host = binaryName(kernelClass.thisClass()
+        .asInternalName());
+    List<String> members = new ArrayList<>();
+    members.add(host);
+    nestHosts.forEach((member, memberHost) -> {
+      if (memberHost.equals(host)) {
+        members.add(member);
+      }
+    });
+    Set<String> methods = new TreeSet<>();
+    members.forEach(member -> methodsOf(member, lookup, methods, new TreeSet<>()));
+    return members.stream()
+        .anyMatch(member -> selection.selectsClass(member) || methods.stream()
+            .anyMatch(method -> selection.selectsMethod(member, method)));
+  }
+
+  private static void methodsOf(String className, ClassFileLookup lookup, Set<String> methods, Set<String> visited) {
+    if (!visited.add(className)) {
+      return;
+    }
+    lookup.find(className)
+        .ifPresent(model -> {
+          model.methods()
+              .stream()
+              .filter(method -> method.findAttribute(Attributes.runtimeVisibleAnnotations())
+                  .stream()
+                  .flatMap(attribute -> attribute.annotations()
+                      .stream())
+                  .anyMatch(annotation -> marksATest(annotation, lookup, new TreeSet<>())))
+              .forEach(method -> methods.add(method.methodName()
+                  .stringValue()));
+          model.superclass()
+              .ifPresent(superclass -> methodsOf(binaryName(superclass.asInternalName()), lookup, methods, visited));
+          model.interfaces()
+              .forEach(contract -> methodsOf(binaryName(contract.asInternalName()), lookup, methods, visited));
+        });
+  }
+
+  private static boolean marksATest(Annotation annotation, ClassFileLookup lookup, Set<String> visited) {
+    if (TEST_MARKS.contains(annotation.classSymbol())) {
+      return true;
+    }
+    String descriptor = annotation.classSymbol()
+        .descriptorString();
+    String name = binaryName(descriptor.substring(1, descriptor.length() - 1));
+    return visited.add(name) && lookup.find(name)
+        .flatMap(model -> model.findAttribute(Attributes.runtimeVisibleAnnotations()))
+        .stream()
+        .flatMap(attribute -> attribute.annotations()
+            .stream())
+        .anyMatch(meta -> marksATest(meta, lookup, visited));
+  }
+
+  private static ClassModel readClass(Path classFile) {
+    try {
+      return ClassFile.of()
+          .parse(Files.readAllBytes(classFile));
+    } catch (IOException unreadable) {
+      throw new UncheckedIOException(unreadable);
+    }
+  }
+
+  private static Set<String> tagsOf(String className, ClassFileLookup lookup, Set<String> visited) {
+    Set<String> tags = new TreeSet<>();
+    if (!visited.add(className)) {
+      return tags;
+    }
+    lookup.find(className)
+        .ifPresent(model -> {
+          model.superclass()
+              .map(superclass -> binaryName(superclass.asInternalName()))
+              .filter(superclass -> !superclass.equals(OBJECT))
+              .ifPresent(superclass -> tags.addAll(tagsOf(superclass, lookup, visited)));
+          model.interfaces()
+              .forEach(contract -> tags.addAll(tagsOf(binaryName(contract.asInternalName()), lookup, visited)));
+          model.findAttribute(Attributes.runtimeVisibleAnnotations())
+              .stream()
+              .flatMap(attribute -> attribute.annotations()
+                  .stream())
+              .forEach(annotation -> tags.addAll(tagsOf(annotation, lookup, visited)));
+        });
+    return tags;
+  }
+
+  private static Set<String> tagsOf(Annotation annotation, ClassFileLookup lookup, Set<String> visited) {
+    if (annotation.classSymbol()
+        .equals(TAG)) {
+      return tagValues(List.of(annotation));
+    }
+    if (annotation.classSymbol()
+        .equals(TAGS)) {
+      return tagValues(elements(annotation, "value").stream()
+          .flatMap(value -> value instanceof AnnotationValue.OfAnnotation nested ? Stream.of(nested.annotation()) : Stream.empty())
+          .filter(nested -> nested.classSymbol()
+              .equals(TAG))
+          .toList());
+    }
+    return tagsOf(binaryName(annotation.classSymbol()
+        .descriptorString()
+        .substring(1, annotation.classSymbol()
+            .descriptorString()
+            .length() - 1)), lookup, visited);
+  }
+
+  private static Set<String> tagValues(List<Annotation> tags) {
+    Set<String> values = new TreeSet<>();
+    tags.forEach(tag -> elements(tag, "value").stream()
+        .flatMap(value -> value instanceof AnnotationValue.OfString text ? Stream.of(text.stringValue()
+            .strip()) : Stream.empty())
+        .forEach(values::add));
+    return values;
   }
 
   private static OsCondition osConditionOf(ClassModel model) {

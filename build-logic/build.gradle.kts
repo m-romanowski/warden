@@ -56,5 +56,9 @@ gradlePlugin {
       id = "dev.marcinromanowski.warden.kernel-tests"
       implementationClass = "dev.marcinromanowski.warden.buildlogic.KernelTestsPlugin"
     }
+    create("payloadLoader") {
+      id = "dev.marcinromanowski.warden.payload-loader"
+      implementationClass = "dev.marcinromanowski.warden.buildlogic.PayloadLoaderPlugin"
+    }
   }
 }

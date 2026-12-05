@@ -12,6 +12,8 @@ record BwrapSessionPaths(Path sessionDirectory, boolean withControlSocket) {
   static final String PROXY_SOCKET_FILE_NAME = "proxy.sock";
   static final String CONTROL_SOCKET_FILE_NAME = "control.sock";
   static final String BRIDGE_SCRIPT_FILE_NAME = "bridge-entrypoint.sh";
+  static final String SOCAT_FILE_NAME = "socat";
+  static final String SLEEP_FILE_NAME = "sleep";
 
   BwrapSessionPaths {
     Preconditions.nonNull(sessionDirectory, "sessionDirectory");
@@ -33,6 +35,22 @@ record BwrapSessionPaths(Path sessionDirectory, boolean withControlSocket) {
     return withControlSocket
         ? Optional.of(sessionDirectory.resolve(CONTROL_SOCKET_FILE_NAME))
         : Optional.empty();
+  }
+
+  Path socat() {
+    return sessionDirectory.resolve(SOCAT_FILE_NAME);
+  }
+
+  Path sleep() {
+    return sessionDirectory.resolve(SLEEP_FILE_NAME);
+  }
+
+  Path inSandboxSocat() {
+    return Path.of(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY, SOCAT_FILE_NAME);
+  }
+
+  Path inSandboxSleep() {
+    return Path.of(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY, SLEEP_FILE_NAME);
   }
 
   Path inSandboxBridgeScript() {

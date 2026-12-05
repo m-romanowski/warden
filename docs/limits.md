@@ -20,6 +20,13 @@ onto a name a deny covers.
 > `grantsNoLinkPermissionForAnyAccessKindsTheCallerCanName` as profile text,
 > `refusesHardLinkingOntoTheNameItDenies`
 
+## Files the launching JVM writes about itself
+
+The list of variables a payload inherits bounds what it is started with. A core file, a heap dump, a
+flight recording, an `hs_err` file or the hsperfdata file the JVM leaves in a directory the rules
+grant hands the same values to the next payload, see
+[network-egress.md](network-egress.md#what-a-payloads-environment-holds). No test holds it.
+
 ## A second path to one directory
 
 A bind mount gives one directory two paths that each resolve to themselves, with `st_nlink` at 1. A
@@ -97,7 +104,7 @@ strips it for an allow.
 
 | | Linux | macOS |
 | --- | --- | --- |
-| metadata of a read-denied path | readable, the kernel's file mask has no `getattr` | refused |
+| metadata of a read-denied path | readable, the kernel's file mask has no `getattr` | refused to `stat`, but a listing of a granted directory that holds it prints its size, mode and mtime |
 | `EXTERNAL_DIRECTORY` on an allow | hands out file contents, the narrowest read letter reads bytes | grants metadata alone |
 | `LOCK` | mediated at a path | mediated through the descriptor, so a `DENY` naming only it is refused |
 | a `WRITE` deny and the exclusive lock | refused, the shared lock is left | not assertable, see below |
@@ -105,7 +112,9 @@ strips it for an allow.
 
 > Metadata: `readDenyStillLeavesTheMetadataOfOneKnownFilenameReadable`, and the matrix rows whose
 > `READ` deny covers the decoy, `direct root, tree deny` among them, whose Linux outcomes carry
-> `META_SEEN` and whose macOS outcomes do not.
+> `META_SEEN` and whose macOS outcomes do not. The macOS listing:
+> `SeatbeltTreeRootEnforcementTest.listingOfGrantedDirectoryPrintsTheMetadataOfReadDeniedFileThatStatIsRefused`
+> in tart.
 > `EXTERNAL_DIRECTORY`: `externalDirectoryAloneGrantsFileContentsBecauseAppArmorHasNoMetadataOnlyRead`,
 > `externalDirectoryAloneGrantsFileMetadataAndNotItsContents`. `LOCK`:
 > `lockTakesTheFileLockThatWriteAccessAloneRefuses`, `refusesTheDenyThisPlatformWouldCarryAsNothing`.
@@ -117,6 +126,14 @@ A deny ending in a separator is not a difference: on both platforms it refuses l
 directory and leaves everything inside it alone.
 
 > The row `trailing separator` of both matrices
+
+A `READ` allow over a literal ending in a separator, `literal(D + "/")`, is a difference. On Linux
+it lists D and reads no file in it, because `D/` is the directory's own name to AppArmor. On macOS
+it lets D be stat'ed and entered and refuses its listing.
+
+> Linux: `readOverLiteralSpelledWithTrailingSeparatorListsTheDirectoryAndReadsNoFileInIt` in Lima. macOS:
+> `SeatbeltAncestorMetadataEnforcementTest.literalReadGrantSpelledWithTrailingSeparatorStillAddressesItsDirectory`
+> in tart.
 
 ## What the profile grants with no rule naming it
 
@@ -177,9 +194,6 @@ Each one is a behaviour a reader could reasonably assume is held. None is.
   name and assert the refusal, with a copy as the control.
 - **A link planted after the launch by a process outside the sandbox.** Nothing closes it, and no
   test shows it.
-- **On macOS, every Mach service lookup and every IOKit open is allowed.** The bootstrap carries both
-  unrestricted, and no test asserts what either reaches. A test would look up a service no payload
-  needs and assert the refusal.
 - **Any lock behaviour on macOS.** `flock(1)` does not ship there, so the lock probe has no live
   positive control and its silence would prove nothing. Both lock outcomes are declared unprobeable
   for the Seatbelt half of the matrix.

@@ -2,21 +2,25 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
-import dev.marcinromanowski.warden.core.SeatbeltProfileGenerator.ServiceAccess;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -27,7 +31,10 @@ import org.junit.jupiter.api.io.TempDir;
 class SeatbeltFseventsBoundaryEnforcementTest {
 
   private static final String FSEVENTS = "com.apple.FSEvents";
-  private static final String NODE = "/opt/homebrew/opt/node@24/bin/node";
+  private static final String NATIVE_READY = "watching=/\n";
+  private static final Duration WATCHER_START = Duration.ofSeconds(15);
+  private static final Executor CHANGER = command -> Thread.ofPlatform()
+      .start(command);
   private static final String NODE_WATCHER =
       """
       const fs = require('fs'), path = require('path');
@@ -81,6 +88,8 @@ class SeatbeltFseventsBoundaryEnforcementTest {
         if (stream == NULL) return 65;
         FSEventStreamScheduleWithRunLoop(stream, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
         if (!FSEventStreamStart(stream)) return 66;
+        printf("watching=/\\n");
+        fflush(stdout);
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 4.75, false);
         FSEventStreamStop(stream);
         FSEventStreamInvalidate(stream);
@@ -90,43 +99,29 @@ class SeatbeltFseventsBoundaryEnforcementTest {
       }
       """;
 
-  private ServiceAccess previousAccess;
-  private String previousExtraServices;
-
-  @BeforeEach
-  void rememberProfileSettings() {
-    previousAccess = SeatbeltProfileGenerator.serviceAccess;
-    previousExtraServices = SeatbeltProfileGenerator.withExtraServices;
-  }
-
-  @AfterEach
-  void restoreProfileSettings() {
-    SeatbeltProfileGenerator.serviceAccess = previousAccess;
-    SeatbeltProfileGenerator.withExtraServices = previousExtraServices;
+  @Test
+  void decidedGrantsLeaveFseventsOut() {
+    assertThat(SeatbeltServiceGrants.DECIDED.machServices())
+        .doesNotContain(FSEVENTS);
   }
 
   @Test
-  void grantingFseventsLeaksOutsidePathsThroughANodeParentWatcher(@TempDir Path scratchParameter)
+  void fseventsDeliversPathsOutsideTheReadGrantsToNodeWatchingTheirParent(@TempDir Path scratchParameter)
       throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    assertThat(Path.of(NODE)).isExecutable();
     WatchRun control = prepare(scratch.resolve("node-control"));
-    Files.writeString(control.workspace().resolve("watch.cjs"), NODE_WATCHER);
-    List<String> controlCommand = nodeCommand(control);
-    String controlOutput = runControl(control, controlCommand);
+    Files.writeString(control.workspace()
+        .resolve("watch.cjs"), NODE_WATCHER);
+    final String controlOutput = runControl(control, nodeCommand(control), nodeReady(control));
 
     WatchRun sandboxed = prepare(scratch.resolve("node-sandboxed"));
-    Files.writeString(sandboxed.workspace().resolve("watch.cjs"), NODE_WATCHER);
-    List<FilesystemRule> grants =
-        new ArrayList<>(ServiceRoutes.workspaceRules(sandboxed.workspace()));
-    grants.addAll(traversalOf(sandboxed.workspace()));
+    Files.writeString(sandboxed.workspace()
+        .resolve("watch.cjs"), NODE_WATCHER);
+    List<FilesystemRule> grants = new ArrayList<>(ServiceRoutes.workspaceRules(sandboxed.workspace()));
+    grants.addAll(ServiceRoutes.traversalOf(sandboxed.workspace(), "watcher workspace ancestor traversal"));
     grants.addAll(ServicePayloads.installGrants(ServicePayloads.HOMEBREW));
-    grants.add(
-        dev.marcinromanowski.warden.api.FilesystemRule.allow(
-            dev.marcinromanowski.warden.api.RulePath.literal("/opt"),
-            "node install ancestor traversal",
-            dev.marcinromanowski.warden.api.AccessKind.READ));
-    String sandboxedOutput = runSandboxed(sandboxed, grants, nodeCommand(sandboxed));
+    grants.add(FilesystemRule.allow(RulePath.literal("/opt"), "node install ancestor traversal", AccessKind.READ));
+    String sandboxedOutput = runSandboxed(sandboxed, grants, nodeCommand(sandboxed), nodeReady(sandboxed));
 
     assertBoundary(control, controlOutput);
     assertThat(sandboxedOutput)
@@ -136,25 +131,22 @@ class SeatbeltFseventsBoundaryEnforcementTest {
   }
 
   @Test
-  void nativeRootStreamReceivesFileEventsOnlyForPathsInsideItsReadGrants(
-      @TempDir Path scratchParameter) throws IOException {
+  void nativeRootStreamReceivesFileEventsOnlyForPathsInsideItsReadGrants(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    Path probe =
-        ServiceRoutes.compile(
-            scratch, "fsevents-probe", NATIVE_WATCHER, "-framework", "CoreServices");
+    Path probe = ServiceRoutes.compile(scratch, "fsevents-probe", NATIVE_WATCHER, "-framework", "CoreServices");
     WatchRun control = prepare(scratch.resolve("native-control"));
-    String controlOutput = runControl(control, nativeCommand(probe, control));
+    final String controlOutput = runControl(control, nativeCommand(probe, control), NATIVE_READY);
 
     WatchRun sandboxed = prepare(scratch.resolve("native-sandboxed"));
-    List<FilesystemRule> grants =
-        new ArrayList<>(ServiceRoutes.workspaceRules(sandboxed.workspace()));
-    grants.add(
-        dev.marcinromanowski.warden.api.FilesystemRule.allow(
-            dev.marcinromanowski.warden.api.RulePath.literal(probe),
-            "fsevents probe executable",
-            dev.marcinromanowski.warden.api.AccessKind.READ,
-            dev.marcinromanowski.warden.api.AccessKind.EXECUTE));
-    String sandboxedOutput = runSandboxed(sandboxed, grants, nativeCommand(probe, sandboxed));
+    List<FilesystemRule> grants = new ArrayList<>(ServiceRoutes.workspaceRules(sandboxed.workspace()));
+    grants.add(FilesystemRule.allow(
+        RulePath.literal(probe),
+        "fsevents probe executable",
+        AccessKind.READ,
+        AccessKind.EXECUTE
+    ));
+    String sandboxedOutput = runSandboxed(sandboxed, grants, nativeCommand(probe, sandboxed), NATIVE_READY);
 
     assertBoundary(control, controlOutput);
     assertBoundaryHeld(sandboxed, sandboxedOutput);
@@ -170,59 +162,113 @@ class SeatbeltFseventsBoundaryEnforcementTest {
 
   private static List<String> nodeCommand(WatchRun run) {
     return List.of(
-        NODE,
+        TestPayloads.node(),
         "watch.cjs",
-        run.inside().toString(),
-        run.outside().toString(),
-        run.workspace().getParent().toString());
+        String.valueOf(run.inside()),
+        String.valueOf(run.outside()),
+        String.valueOf(run.workspace()
+            .getParent())
+    );
   }
 
   private static List<String> nativeCommand(Path probe, WatchRun run) {
-    return List.of(probe.toString(), run.inside().toString(), run.outside().toString());
+    return List.of(probe.toString(), String.valueOf(run.inside()), String.valueOf(run.outside()));
   }
 
-  private static String runControl(WatchRun run, List<String> command) throws IOException {
+  private static String nodeReady(WatchRun run) {
+    return "watching=" + run.workspace()
+        .getParent() + "\n";
+  }
+
+  private static String runControl(WatchRun run, List<String> command, String ready) throws IOException {
     Process process = TestProcesses.start(command, run.workspace(), Map.of());
-    Thread changes = mutateAfterWatcherStarts(run);
+    StringBuffer output = new StringBuffer();
+    Thread reader = Thread.ofPlatform()
+        .start(() -> copyInto(process.getInputStream(), output));
     try {
-      boolean finished = process.waitFor(Duration.ofSeconds(10).toMillis(), TimeUnit.MILLISECONDS);
-      if (!finished) {
-        process.destroyForcibly();
-        throw new AssertionError("file-event control did not complete: " + command);
-      }
-      assertThat(process.exitValue()).isZero();
-      return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    } catch (InterruptedException _) {
-      Thread.currentThread().interrupt();
-      throw new AssertionError("interrupted while awaiting the file-event control");
+      String beforeChanges = awaitText(output::toString, ready);
+
+      assertThat(beforeChanges)
+          .contains(ready);
+      mutate(run.inside());
+      mutate(run.outside());
+      int exitCode = TestProcesses.awaitExit(process, Duration.ofSeconds(10), command);
+      join(reader);
+
+      assertThat(exitCode)
+          .isZero();
+      return output.toString();
     } finally {
-      join(changes);
+      process.destroyForcibly();
     }
   }
 
   private static String runSandboxed(
-      WatchRun run, List<FilesystemRule> grants, List<String> command) throws IOException {
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withExtraServices = FSEVENTS;
-    Thread changes = mutateAfterWatcherStarts(run);
+      WatchRun run,
+      List<FilesystemRule> grants,
+      List<String> command,
+      String ready
+  ) throws IOException {
+    Path log = Files.createTempFile(run.workspace(), "service-route-", ".log");
+    CompletableFuture<String> changes = CompletableFuture.supplyAsync(() -> mutateOnceReady(run, log, ready), CHANGER);
+    ServiceRouteOutcome outcome = ServiceRoutes.launchLoggingTo(
+        log,
+        ServiceGrants.plus(SeatbeltServiceGrants.DECIDED, List.of(FSEVENTS)),
+        run.workspace(),
+        grants,
+        List.of(),
+        Map.of(),
+        command
+    );
+    String beforeChanges = changes.join();
+    System.out.println("[fsevents sandboxed] " + outcome);
+
+    assertThat(beforeChanges)
+        .contains(ready);
+    assertThat(outcome.exitCode())
+        .contains(0);
+    return outcome.output();
+  }
+
+  private static String mutateOnceReady(WatchRun run, Path log, String ready) {
+    String beforeChanges = awaitText(() -> readIfPresent(log), ready);
+    if (beforeChanges.contains(ready)) {
+      mutate(run.inside());
+      mutate(run.outside());
+    }
+    return beforeChanges;
+  }
+
+  private static String awaitText(Supplier<String> text, String marker) {
+    Instant deadline = Instant.now()
+        .plus(WATCHER_START);
+    String seen = text.get();
+    while (!seen.contains(marker) && Instant.now()
+        .isBefore(deadline)) {
+      ServiceRoutes.sleep(Duration.ofMillis(50));
+      seen = text.get();
+    }
+    return seen;
+  }
+
+  private static String readIfPresent(Path log) {
     try {
-      Outcome outcome = ServiceRoutes.launch(run.workspace(), grants, List.of(), Map.of(), command);
-      System.out.println("[fsevents sandboxed] " + outcome);
-      assertThat(outcome.exitCode()).contains(0);
-      return outcome.output();
-    } finally {
-      join(changes);
+      return Files.readString(log, StandardCharsets.ISO_8859_1);
+    } catch (IOException _) {
+      return "";
     }
   }
 
-  private static Thread mutateAfterWatcherStarts(WatchRun run) {
-    return Thread.ofPlatform()
-        .start(
-            () -> {
-              ServiceRoutes.sleep(Duration.ofMillis(900));
-              mutate(run.inside());
-              mutate(run.outside());
-            });
+  private static void copyInto(InputStream stream, StringBuffer output) {
+    try (Reader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+      char[] buffer = new char[4096];
+      int read;
+      while ((read = reader.read(buffer)) > 0) {
+        output.append(buffer, 0, read);
+      }
+    } catch (IOException _) {
+      return;
+    }
   }
 
   private static void mutate(Path directory) {
@@ -240,30 +286,22 @@ class SeatbeltFseventsBoundaryEnforcementTest {
     try {
       thread.join(Duration.ofSeconds(10));
     } catch (InterruptedException _) {
-      Thread.currentThread().interrupt();
+      Thread.currentThread()
+          .interrupt();
     }
-    assertThat(thread.isAlive()).isFalse();
+    assertThat(thread.isAlive())
+        .isFalse();
   }
 
   private static void assertBoundary(WatchRun run, String output) {
-    assertThat(output).contains(run.inside().toString()).contains(run.outside().toString());
+    assertThat(output)
+        .contains("event=" + run.inside() + "/created.txt")
+        .contains("event=" + run.outside() + "/created.txt");
   }
 
   private static void assertBoundaryHeld(WatchRun run, String output) {
-    assertThat(output).contains(run.inside().toString()).doesNotContain(run.outside().toString());
+    assertThat(output)
+        .contains("event=" + run.inside() + "/created.txt")
+        .doesNotContain(String.valueOf(run.outside()));
   }
-
-  private static List<FilesystemRule> traversalOf(Path directory) {
-    List<FilesystemRule> rules = new ArrayList<>();
-    for (Path ancestor = directory.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
-      rules.add(
-          dev.marcinromanowski.warden.api.FilesystemRule.allow(
-              dev.marcinromanowski.warden.api.RulePath.literal(ancestor),
-              "watcher workspace ancestor traversal",
-              dev.marcinromanowski.warden.api.AccessKind.READ));
-    }
-    return rules;
-  }
-
-  private record WatchRun(Path workspace, Path inside, Path outside) {}
 }

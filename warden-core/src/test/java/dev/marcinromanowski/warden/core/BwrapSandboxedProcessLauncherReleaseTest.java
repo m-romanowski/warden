@@ -1,0 +1,1334 @@
+package dev.marcinromanowski.warden.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
+
+import dev.marcinromanowski.warden.api.LinuxHostTools;
+import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import dev.marcinromanowski.warden.api.SandboxedProcess;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class BwrapSandboxedProcessLauncherReleaseTest {
+
+  private static final Supplier<Process> NO_PROCESS = () -> {
+    throw new IllegalStateException("no process expected");
+  };
+
+  private Path sessions;
+
+  @BeforeEach
+  void openTheStubSessionsDirectory() throws IOException {
+    sessions = Files.createTempDirectory(Path.of("/tmp"), "warden-release-");
+  }
+
+  @AfterEach
+  void removeTheStubSessionsDirectory() throws IOException {
+    try (Stream<Path> tree = Files.walk(sessions)) {
+      tree.sorted(Comparator.reverseOrder())
+          .forEach(BwrapSandboxedProcessLauncherReleaseTest::delete);
+    }
+  }
+
+  @Test
+  void launchFailingAfterItsSessionOpenedUnloadsAndRemovesTheSessionAndReleasesItsLock(@TempDir Path scratch)
+      throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    SandboxEstablishmentException policyFailure = new SandboxEstablishmentException("policy refused");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {
+      throw policyFailure;
+    }, NO_PROCESS), _ -> {});
+
+    assertThat(thrown)
+        .isSameAs(policyFailure);
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhosePolicyOutcomeIsUnknownKeepsTheSessionDirectoryAndReleasesItsLockWithoutUnloading(@TempDir Path scratch)
+      throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {
+      throw new PrivilegedOutcomeUnknownException("load timed out");
+    }, NO_PROCESS), _ -> {});
+
+    assertThat(thrown)
+        .isInstanceOf(PrivilegedOutcomeUnknownException.class);
+    assertThat(unloads)
+        .hasValue(0);
+    assertThat(thrown.getSuppressed())
+        .noneMatch(SandboxEndUnconfirmedException.class::isInstance);
+    assertThat(entries())
+        .singleElement()
+        .satisfies(root -> assertThat(AppArmorSessionProfileNames.isSessionId(root))
+            .isTrue());
+  }
+
+  @Test
+  void failedUnloadKeepsTheSessionDirectoryReleasesItsLockAndLaterSweepUnloadsAndRemovesIt(@TempDir Path scratch)
+      throws IOException {
+    IllegalStateException unloadFailure = new IllegalStateException("unload refused");
+    SandboxEstablishmentException policyFailure = new SandboxEstablishmentException("policy refused");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, () -> {
+      throw unloadFailure;
+    }, () -> {
+      throw policyFailure;
+    }, NO_PROCESS), _ -> {});
+    List<String> kept = entries();
+    AtomicInteger sweptUnloads = new AtomicInteger();
+    BwrapSessionStore.sweep(sessions, (root, lock) -> BwrapSessions.nothingAlive(root, lock, SandboxTimeouts.defaults(),
+        sweptUnloads::incrementAndGet), _ -> {});
+
+    assertThat(thrown)
+        .isSameAs(policyFailure)
+        .hasSuppressedException(unloadFailure);
+    assertThat(kept)
+        .singleElement()
+        .satisfies(root -> assertThat(AppArmorSessionProfileNames.isSessionId(root))
+            .isTrue());
+    assertThat(sweptUnloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhoseDiagnosticsFailAfterItsProcessStartedStillDestroysTheProcessStopsTheProxyAndClosesTheSession(
+      @TempDir Path scratch
+  ) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    AtomicReference<Process> started = new AtomicReference<>();
+    List<Integer> ports = new ArrayList<>();
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+    IllegalStateException stoppedFailure = new IllegalStateException("diagnostics failed after the stop");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> {
+      started.set(sleeping());
+      return started.get();
+    }), message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+      }
+      if (message.startsWith("sandboxed process started")) {
+        throw startedFailure;
+      }
+      if (message.startsWith("proxy stopped")) {
+        throw stoppedFailure;
+      }
+    });
+
+    assertThat(thrown)
+        .isSameAs(startedFailure)
+        .hasSuppressedException(stoppedFailure);
+    assertThat(exitedWithin(started.get()))
+        .isTrue();
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchFailingOnItsStartedReportStopsWhatThePayloadForkedBeforeTheSessionGoes(@TempDir Path scratch) throws IOException {
+    AtomicReference<Process> started = new AtomicReference<>();
+    List<ProcessHandle> forked = new ArrayList<>();
+    List<String> aliveAtTheUnload = new ArrayList<>();
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, () -> forked.stream()
+        .filter(ProcessHandle::isAlive)
+        .forEach(child -> aliveAtTheUnload.add(String.valueOf(child.pid()))), () -> {}, () -> {
+          started.set(forking());
+          return started.get();
+        }), message -> {
+          if (message.startsWith("sandboxed process started")) {
+            forked.addAll(childrenOnceForked(started.get()));
+            throw startedFailure;
+          }
+        });
+    forked.forEach(ProcessHandle::destroyForcibly);
+
+    assertThat(thrown)
+        .isSameAs(startedFailure);
+    assertThat(forked)
+        .hasSize(2);
+    assertThat(aliveAtTheUnload)
+        .isEmpty();
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchFailingOnItsStartedReportAsksThePayloadToStopAsCloseDoes(@TempDir Path scratch) throws IOException {
+    Path marker = scratch.toRealPath()
+        .resolve("termed");
+    AtomicReference<Process> started = new AtomicReference<>();
+    List<ProcessHandle> forked = new ArrayList<>();
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      started.set(trapping(marker));
+      return started.get();
+    }), message -> {
+      if (message.startsWith("sandboxed process started")) {
+        forked.addAll(childrenOnceForked(started.get(), 1));
+        awaitFile(Path.of(marker + ".ready"));
+        throw new IllegalStateException("diagnostics failed after the start");
+      }
+    });
+    forked.forEach(ProcessHandle::destroyForcibly);
+
+    assertThat(thrown)
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(forked)
+        .hasSize(1);
+    assertThat(marker)
+        .hasContent("termed");
+  }
+
+  @Test
+  void launchFailingOnItsStartedReportAfterThePayloadExitedReleasesOnce(@TempDir Path scratch) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    AtomicReference<Process> started = new AtomicReference<>();
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> {
+      started.set(exited());
+      return started.get();
+    }), message -> {
+      if (message.startsWith("sandboxed process started")) {
+        throw startedFailure;
+      }
+    });
+
+    assertThat(thrown)
+        .isSameAs(startedFailure);
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchWithControlPlaneWhoseDiagnosticsFailAfterItsProcessStartedStopsTheControlPlaneRelay(@TempDir Path scratch)
+      throws IOException {
+    Path root = scratch.toRealPath();
+    AtomicReference<Process> started = new AtomicReference<>();
+    List<Integer> relayPorts = new ArrayList<>();
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(root)
+        .logFile(root.resolve("launch.log")
+            .toFile())
+        .controlPlaneHint(URI.create("http://127.0.0.1:9"))
+        .build();
+
+    Throwable thrown = launched(request, new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      started.set(sleeping());
+      return started.get();
+    }), message -> {
+      if (message.startsWith("control-plane relay started port=")) {
+        relayPorts.add(Integer.parseInt(message.substring("control-plane relay started port=".length())
+            .split(" ")[0]));
+      }
+      if (message.startsWith("sandboxed process started")) {
+        throw startedFailure;
+      }
+    });
+
+    assertThat(thrown)
+        .isSameAs(startedFailure);
+    assertThat(exitedWithin(started.get()))
+        .isTrue();
+    assertThat(relayPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+  }
+
+  @Test
+  void launchWhoseConsumerThrowsCheckedFailureOnTheStartedReportReleasesEverythingAndThrowsItAsItself(@TempDir Path scratch)
+      throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    AtomicReference<Process> started = new AtomicReference<>();
+    List<Integer> ports = new ArrayList<>();
+    CheckedFailure checked = new CheckedFailure("a consumer written in Kotlin may throw this");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> {
+      started.set(sleeping());
+      return started.get();
+    }), message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+      }
+      if (message.startsWith("sandboxed process started")) {
+        checked.throwUndeclared();
+      }
+    });
+
+    assertThat(thrown)
+        .isSameAs(checked);
+    assertThat(exitedWithin(started.get()))
+        .isTrue();
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void closeWhoseConsumerThrowsCheckedFailureOnTheRelayStopStillRunsEveryStepAndThrowsItAsItself(@TempDir Path scratch)
+      throws IOException {
+    Path root = scratch.toRealPath();
+    AtomicInteger unloads = new AtomicInteger();
+    List<Integer> ports = new ArrayList<>();
+    CheckedFailure checked = new CheckedFailure("a consumer written in Kotlin may throw this");
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(root)
+        .logFile(root.resolve("launch.log")
+            .toFile())
+        .controlPlaneHint(URI.create("http://127.0.0.1:9"))
+        .build();
+    SandboxedProcess process = TestHostTools.trustedLauncher(message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+      }
+      if (message.contains("relay stopped")) {
+        checked.throwUndeclared();
+      }
+    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new StubProcess(Optional.empty())))
+        .launch(request);
+
+    Throwable thrown = catchThrowable(process::close);
+
+    assertThat(thrown)
+        .isSameAs(checked);
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void failedLaunchKillsItsProcessThenScansThenUnloads(@TempDir Path scratch) throws IOException {
+    List<String> order = new ArrayList<>();
+    Process started = new Process() {
+      @Override
+      public OutputStream getOutputStream() {
+        return OutputStream.nullOutputStream();
+      }
+
+      @Override
+      public InputStream getInputStream() {
+        return InputStream.nullInputStream();
+      }
+
+      @Override
+      public InputStream getErrorStream() {
+        return InputStream.nullInputStream();
+      }
+
+      @Override
+      public int waitFor() {
+        return 0;
+      }
+
+      @Override
+      public int exitValue() {
+        return 0;
+      }
+
+      @Override
+      public void destroy() {
+        order.add("destroy");
+      }
+
+      @Override
+      public Process destroyForcibly() {
+        order.add("kill");
+        return this;
+      }
+
+      @Override
+      public boolean isAlive() {
+        return !order.contains("kill");
+      }
+
+      @Override
+      public Stream<ProcessHandle> descendants() {
+        return Stream.empty();
+      }
+
+      @Override
+      public long pid() {
+        return 1;
+      }
+    };
+    SessionScan scan = _ -> {
+      order.add("scan");
+      return SandboxEndScanOutcome.empty();
+    };
+
+    launched(scratch, new StubBwrapLaunchHost(sessions, () -> order.add("unload"), () -> {}, () -> started, scan), message -> {
+      if (message.startsWith("sandboxed process started")) {
+        throw new IllegalStateException("stop after the start");
+      }
+    });
+
+    assertThat(order)
+        .containsExactly("kill", "scan", "unload");
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void failedLaunchWhoseSessionCannotBeProvedEmptyKeepsProfileAndDirectoryAndSaysSo(@TempDir Path scratch) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    List<String> reported = new ArrayList<>();
+    SandboxEstablishmentException policyFailure = new SandboxEstablishmentException("policy refused");
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {
+      throw policyFailure;
+    }, NO_PROCESS, _ -> SandboxEndScanOutcome.carrying(List.of(7001L), "a process would not die")), reported::add);
+
+    assertThat(thrown)
+        .isSameAs(policyFailure);
+    assertThat(unloads)
+        .hasValue(0);
+    assertThat(entries())
+        .singleElement()
+        .satisfies(root -> assertThat(AppArmorSessionProfileNames.isSessionId(root))
+            .isTrue());
+    assertThat(reported)
+        .singleElement(STRING)
+        .contains("its profile stays loaded and its directory stays, because a process would not die");
+    assertThat(thrown.getSuppressed())
+        .singleElement()
+        .isInstanceOfSatisfying(SandboxEndUnconfirmedException.class, unconfirmed -> {
+          assertThat(unconfirmed.reason())
+              .isEqualTo(SandboxEndUnconfirmedReason.LABEL_CARRIERS_LEFT);
+          assertThat(unconfirmed.outerPid())
+              .isEmpty();
+        });
+  }
+
+  @Test
+  void twoConcurrentClosesAndThenThirdReleaseTheSessionOnce(@TempDir Path scratch) throws Exception {
+    AtomicInteger unloads = new AtomicInteger();
+    AtomicInteger unloading = new AtomicInteger();
+    AtomicInteger mostAtOnce = new AtomicInteger();
+    SandboxedProcess process = launchedAndRunning(scratch, message -> {}, () -> {
+      unloads.incrementAndGet();
+      mostAtOnce.accumulateAndGet(unloading.incrementAndGet(), Math::max);
+      SandboxedPayloadRows.pause(Duration.ofMillis(100));
+      unloading.decrementAndGet();
+    });
+    Thread first = Thread.ofPlatform()
+        .start(() -> catchThrowable(process::close));
+    Thread second = Thread.ofPlatform()
+        .start(() -> catchThrowable(process::close));
+    first.join(Duration.ofSeconds(5));
+    second.join(Duration.ofSeconds(5));
+
+    catchThrowable(process::close);
+
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(mostAtOnce)
+        .hasValue(1);
+  }
+
+  @Test
+  void closeDuringRunningReleaseWaitsForItsEndAndThrowsNothingOfItWhileTheCloseThatRanItThrowsItsFailure(
+      @TempDir Path scratch
+  ) throws Exception {
+    IllegalStateException unloadFailure = new IllegalStateException("unload failed");
+    CountDownLatch unloading = new CountDownLatch(1);
+    CountDownLatch finish = new CountDownLatch(1);
+    SandboxedProcess process = launchedAndRunning(scratch, message -> {}, () -> {
+      unloading.countDown();
+      awaitAtMost(finish, Duration.ofSeconds(5));
+      throw unloadFailure;
+    });
+    AtomicReference<Throwable> byTheFirst = new AtomicReference<>();
+    AtomicReference<Throwable> byTheSecond = new AtomicReference<>();
+    final Thread first = Thread.ofPlatform()
+        .start(() -> byTheFirst.set(catchThrowable(process::close)));
+    unloading.await(5, TimeUnit.SECONDS);
+    Thread second = Thread.ofPlatform()
+        .start(() -> byTheSecond.set(catchThrowable(process::close)));
+    final boolean secondReturnedDuringTheRelease = second.join(Duration.ofMillis(300));
+
+    finish.countDown();
+    first.join(Duration.ofSeconds(5));
+    second.join(Duration.ofSeconds(5));
+
+    assertThat(secondReturnedDuringTheRelease)
+        .isFalse();
+    assertThat(byTheFirst.get())
+        .isSameAs(unloadFailure);
+    assertThat(byTheSecond.get())
+        .isNull();
+  }
+
+  @Test
+  void closeInterruptedWhileAnotherCloseReleasesReturnsOnlyOnceThatReleaseEndedAndKeepsTheStatus(@TempDir Path scratch)
+      throws Exception {
+    CountDownLatch unloading = new CountDownLatch(1);
+    CountDownLatch finish = new CountDownLatch(1);
+    AtomicBoolean unloadEnded = new AtomicBoolean();
+    SandboxedProcess process = launchedAndRunning(scratch, message -> {}, () -> {
+      unloading.countDown();
+      awaitAtMost(finish, Duration.ofSeconds(5));
+      unloadEnded.set(true);
+    });
+    final Thread first = Thread.ofPlatform()
+        .start(() -> catchThrowable(process::close));
+    assertThat(unloading.await(5, TimeUnit.SECONDS))
+        .isTrue();
+    AtomicBoolean endedWhenTheSecondReturned = new AtomicBoolean();
+    AtomicBoolean kept = new AtomicBoolean();
+    Thread second = Thread.ofPlatform()
+        .start(() -> {
+          catchThrowable(process::close);
+          endedWhenTheSecondReturned.set(unloadEnded.get());
+          kept.set(Thread.currentThread()
+              .isInterrupted());
+        });
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (second.getState() != Thread.State.WAITING && System.nanoTime() - deadline < 0) {
+      TimeUnit.MILLISECONDS.sleep(1);
+    }
+    second.interrupt();
+    final boolean returnedDuringTheRelease = second.join(Duration.ofMillis(200));
+
+    finish.countDown();
+    first.join(Duration.ofSeconds(5));
+    second.join(Duration.ofSeconds(5));
+
+    assertThat(returnedDuringTheRelease)
+        .isFalse();
+    assertThat(endedWhenTheSecondReturned)
+        .isTrue();
+    assertThat(kept)
+        .isTrue();
+  }
+
+  @Test
+  void closeAndForcedDestroyFromTheDiagnosticsConsumerAfterTheVerdictReturnAndRunNothingAgain(@TempDir Path scratch)
+      throws Exception {
+    AtomicInteger unloads = new AtomicInteger();
+    AtomicInteger proxyStops = new AtomicInteger();
+    AtomicReference<SandboxedProcess> self = new AtomicReference<>();
+    ScriptedProcess direct = new ScriptedProcess(false, Stream::empty);
+    SandboxedProcess process = launchedAndRunning(scratch, direct, message -> {
+      if (message.startsWith("proxy stopped") && proxyStops.incrementAndGet() < 20) {
+        catchThrowable(self.get()::close);
+        catchThrowable(self.get()::destroyForcibly);
+      }
+    }, unloads::incrementAndGet);
+    self.set(process);
+
+    boolean returned = Thread.ofPlatform()
+        .daemon()
+        .start(() -> catchThrowable(process::close))
+        .join(Duration.ofSeconds(5));
+
+    assertThat(returned)
+        .isTrue();
+    assertThat(proxyStops)
+        .hasValue(1);
+    assertThat(unloads)
+        .hasValue(1);
+  }
+
+  @Test
+  void forcedDestroyOnAnotherThreadDuringTheReleaseKillsWithoutWaitingForIt(@TempDir Path scratch) throws Exception {
+    CountDownLatch unloading = new CountDownLatch(1);
+    CountDownLatch finish = new CountDownLatch(1);
+    ScriptedProcess direct = new ScriptedProcess(false, Stream::empty);
+    SandboxedProcess process = launchedAndRunning(scratch, direct, message -> {}, () -> {
+      unloading.countDown();
+      awaitAtMost(finish, Duration.ofSeconds(5));
+    });
+    Thread closing = Thread.ofPlatform()
+        .start(() -> catchThrowable(process::close));
+    assertThat(unloading.await(5, TimeUnit.SECONDS))
+        .isTrue();
+
+    boolean returnedDuringTheRelease = Thread.ofPlatform()
+        .start(() -> catchThrowable(process::destroyForcibly))
+        .join(Duration.ofSeconds(1));
+    finish.countDown();
+    closing.join(Duration.ofSeconds(5));
+
+    assertThat(returnedDuringTheRelease)
+        .isTrue();
+    assertThat(direct.killed)
+        .hasValue(1);
+  }
+
+  @Test
+  void forcedDestroyFromTheDiagnosticsConsumerAfterTheVerdictStillKillsTheTree(@TempDir Path scratch) throws Exception {
+    AtomicInteger killedBeforeTheProxyStopped = new AtomicInteger(-1);
+    AtomicReference<SandboxedProcess> self = new AtomicReference<>();
+    ScriptedProcess direct = new ScriptedProcess(false, Stream::empty);
+    SandboxedProcess process = launchedAndRunning(scratch, direct, message -> {
+      if (message.startsWith("proxy stopped")) {
+        killedBeforeTheProxyStopped.set(direct.killed.get());
+        self.get()
+            .destroyForcibly();
+      }
+    }, () -> {});
+    self.set(process);
+
+    catchThrowable(process::close);
+
+    assertThat(killedBeforeTheProxyStopped)
+        .hasValue(0);
+    assertThat(direct.killed)
+        .hasValue(1);
+  }
+
+  private SandboxedProcess launchedAndRunning(Path scratch, Consumer<String> diagnostics, Runnable unload) throws IOException {
+    return launchedAndRunning(scratch, new StubProcess(Optional.empty()), diagnostics, unload);
+  }
+
+  private SandboxedProcess launchedAndRunning(Path scratch, Process direct, Consumer<String> diagnostics, Runnable unload)
+      throws IOException {
+    Path root = scratch.toRealPath();
+    return TestHostTools.trustedLauncher(diagnostics,
+        new StubBwrapLaunchHost(sessions, unload, () -> {}, () -> direct))
+        .launch(SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+            .sandboxRoot(root)
+            .logFile(root.resolve("launch.log")
+                .toFile())
+            .build());
+  }
+
+  private static void awaitAtMost(CountDownLatch latch, Duration limit) {
+    try {
+      latch.await(limit.toNanos(), TimeUnit.NANOSECONDS);
+    } catch (InterruptedException _) {
+      Thread.currentThread()
+          .interrupt();
+    }
+  }
+
+  private static Throwable launched(Path scratch, BwrapLaunchHost host, Consumer<String> diagnostics) throws IOException {
+    Path root = scratch.toRealPath();
+    return launched(SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(root)
+        .logFile(root.resolve("launch.log")
+            .toFile())
+        .build(), host, diagnostics);
+  }
+
+  private static Throwable launched(SandboxLaunchRequest request, BwrapLaunchHost host, Consumer<String> diagnostics) {
+    BwrapSandboxedProcessLauncher launcher = TestHostTools.trustedLauncher(diagnostics, host);
+    return catchThrowable(() -> launcher.launch(request));
+  }
+
+  private List<String> entries() throws IOException {
+    try (Stream<Path> listed = Files.list(sessions)) {
+      return listed.map(entry -> entry.getFileName()
+              .toString())
+          .sorted()
+          .toList();
+    }
+  }
+
+  private static Process sleeping() {
+    try {
+      return TestProcesses.start(List.of("/bin/sleep", "30"));
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    }
+  }
+
+  private static Process forking() {
+    try {
+      return TestProcesses.start(List.of("/bin/sh", "-c", "/bin/sleep 30 & /bin/sleep 30 & wait"));
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    }
+  }
+
+  private static void awaitFile(Path file) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!Files.exists(file) && System.nanoTime() - deadline < 0) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+    }
+  }
+
+  private static Process trapping(Path marker) {
+    try {
+      String trap = "trap \"echo termed > " + marker + "; exit\" TERM";
+      String child = trap + "; : > " + marker + ".ready; while :; do /bin/sleep 1 & wait $!; done";
+      return TestProcesses.start(List.of("/bin/sh", "-c", "/bin/sh -c '" + child + "' & wait"));
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    }
+  }
+
+  private static Process exited() {
+    try {
+      Process process = TestProcesses.start(List.of("/bin/sh", "-c", "true"));
+      process.waitFor();
+      return process;
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread()
+          .interrupt();
+      throw new IllegalStateException(interrupted);
+    }
+  }
+
+  private static List<ProcessHandle> childrenOnceForked(Process process) {
+    return childrenOnceForked(process, 2);
+  }
+
+  private static List<ProcessHandle> childrenOnceForked(Process process, int expected) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    List<ProcessHandle> children = process.children()
+        .toList();
+    while (children.size() < expected && System.nanoTime() - deadline < 0) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      children = process.children()
+          .toList();
+    }
+    return children;
+  }
+
+  private static boolean exitedWithin(Process process) {
+    try {
+      return process.waitFor(10, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread()
+          .interrupt();
+      return false;
+    }
+  }
+
+  private static boolean listening(int port) {
+    try (Socket probe = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      return probe.isConnected();
+    } catch (IOException refused) {
+      return false;
+    }
+  }
+
+  private static void delete(Path entry) {
+    try {
+      Files.deleteIfExists(entry);
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    }
+  }
+
+  @Test
+  void sessionOfTheStartAbandonedAtItsBoundIsReleasedOnlyOnceThatStartHasEnded(@TempDir Path scratch) throws Exception {
+    SessionProcessStarter starter = new SessionProcessStarter(Duration.ofMillis(300), serve -> SandboxThreads.namedDaemonThread(
+        "starter-under-test", serve));
+    CountDownLatch startMayEnd = new CountDownLatch(1);
+    List<String> events = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> events.add("unload"), () -> {}, () -> starter.start(() -> {
+      awaitQuietly(startMayEnd);
+      events.add("start ended");
+      return new StubProcess(Optional.empty());
+    }));
+
+    final Throwable thrown = launched(scratch, host, message -> {});
+    SandboxedPayloadRows.pause(Duration.ofMillis(300));
+    final List<String> beforeTheEnd = List.copyOf(events);
+    final List<String> entriesBeforeTheEnd = entries();
+    startMayEnd.countDown();
+    long deadline = System.nanoTime() + Duration.ofSeconds(10)
+        .toNanos();
+    List<String> left = entries();
+    while (!left.isEmpty() && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(10));
+      left = entries();
+    }
+
+    assertThat(thrown)
+        .isInstanceOf(SessionStartAbandonedException.class);
+    assertThat(beforeTheEnd)
+        .isEmpty();
+    assertThat(entriesBeforeTheEnd)
+        .isNotEmpty();
+    assertThat(events)
+        .containsExactly("start ended", "unload");
+    assertThat(left)
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhoseInitCannotBeCapturedFailsAndLeavesNothing(@TempDir Path scratch) throws Exception {
+    AtomicInteger unloads = new AtomicInteger();
+    Process started = sleeping();
+    SandboxEstablishmentException refusal = new SandboxEstablishmentException("bwrap started no pid-namespace init within 5000 ms");
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, unloads::incrementAndGet, () -> started, _ -> {
+      throw refusal;
+    });
+
+    Throwable thrown = launched(scratch, host, message -> {});
+
+    assertThat(thrown)
+        .isSameAs(refusal);
+    assertThat(started.waitFor(5, TimeUnit.SECONDS))
+        .isTrue();
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void failingReleaseOfAnAbandonedStartReachesTheDiagnostics(@TempDir Path scratch) throws Exception {
+    SessionProcessStarter starter = new SessionProcessStarter(Duration.ofMillis(300), serve -> SandboxThreads.namedDaemonThread(
+        "starter-under-test", serve));
+    CountDownLatch startMayEnd = new CountDownLatch(1);
+    List<String> diagnostics = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {
+      throw new IllegalStateException("the unload was refused");
+    }, () -> {}, () -> starter.start(() -> {
+      awaitQuietly(startMayEnd);
+      return new StubProcess(Optional.empty());
+    }));
+
+    final Throwable thrown = launched(scratch, host, diagnostics::add);
+    startMayEnd.countDown();
+    long deadline = System.nanoTime() + Duration.ofSeconds(10)
+        .toNanos();
+    while (diagnostics.stream()
+        .noneMatch(line -> line.contains("was not released once that start ended")) && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(10));
+    }
+
+    assertThat(thrown)
+        .isInstanceOf(SessionStartAbandonedException.class);
+    assertThat(diagnostics)
+        .anyMatch(line -> line.contains("was not released once that start ended") && line.contains("the unload was refused"));
+  }
+
+  @Test
+  void bothPlumbingExecutablesAreBoundReadOnlyIntoTheBridgeDirectoryAfterEveryMountOfTheCaller(@TempDir Path scratch)
+      throws Exception {
+    Path root = scratch.toRealPath();
+    Path socat = Files.createFile(root.resolve("socat"));
+    Path sleep = Files.createFile(root.resolve("sleep"));
+    Path mounted = Files.createDirectories(root.resolve("mounted"));
+    Path sandboxRoot = Files.createDirectories(root.resolve("root"));
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      throw new IllegalStateException("stop at the start");
+    });
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(sandboxRoot)
+        .logFile(root.resolve("launch.log")
+            .toFile())
+        .pathMount(PathMount.readWrite(mounted))
+        .build();
+    Path shell = Path.of("/bin/sh");
+    BwrapSandboxedProcessLauncher launcher = TestHostTools.trustedLauncher(LinuxHostTools.builder()
+        .sudo(TestHostTools.SUDO)
+        .bwrap(shell)
+        .socat(socat)
+        .sleep(sleep)
+        .shell(shell)
+        .build(), _ -> {}, host);
+
+    catchThrowable(() -> launcher.launch(request));
+    List<String> arguments = host.arguments();
+
+    int caller = indexOf(arguments, List.of("--bind", mounted.toString(), mounted.toString()));
+    assertThat(caller)
+        .isPositive();
+    for (Path executable : List.of(socat, sleep)) {
+      String inTheBridge = AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY + "/" + executable.getFileName();
+      int bridge = arguments.indexOf(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY);
+      assertThat(indexOf(arguments, List.of("--ro-bind", executable.toString(), inTheBridge)))
+          .isGreaterThan(caller);
+      assertThat(arguments)
+          .doesNotContainSequence("--ro-bind", executable.toString(), executable.toString())
+          .doesNotContainSequence("--bind", executable.toString(), inTheBridge);
+      assertThat(bridge)
+          .isLessThan(indexOf(arguments, List.of("--ro-bind", executable.toString(), inTheBridge)));
+    }
+  }
+
+  private static int indexOf(List<String> arguments, List<String> wanted) {
+    return Collections.indexOfSubList(arguments, wanted);
+  }
+
+  @Test
+  void launchOfCapturedLiveInitWritesOneByteToItsSandboxAfterTheStartedReport(@TempDir Path scratch) throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    SessionEnd live = NoNamespace.endOf(new FakeInitPidfd(new CopyOnWriteArrayList<>(), () -> PollOutcome.CLEAN, () -> KillAnswer.SENT));
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.running(events),
+        _ -> {
+          events.add("captured");
+          return live;
+        });
+    Path root = scratch.toRealPath();
+
+    Throwable thrown = launched(root, host, line -> {
+      if (line.startsWith("sandboxed process started")) {
+        events.add("reported");
+      }
+    });
+
+    assertThat(thrown)
+        .isNull();
+    assertThat(events)
+        .containsExactly("captured", "reported", RecordedInputProcess.WROTE + "1");
+  }
+
+  @Test
+  void launchWhoseOuterEndedBeforeTheByteIsRefusedNamingItsExitAndKillsItsInitThroughItsPidfdFirst(@TempDir Path scratch)
+      throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    Process ended = TestProcesses.start(List.of("/bin/sh", "-c", "exit 0"));
+    ended.waitFor();
+    SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(events, () -> PollOutcome.READABLE, () -> KillAnswer.SENT));
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> ended, _ -> end);
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageStartingWith("writing the byte that lets the payload go to bwrap pid " + ended.pid() + " failed (")
+        .hasMessageEndingWith("), and bwrap pid " + ended.pid() + " ended with exit 0, so warden let no payload go");
+    assertThat(events)
+        .first()
+        .isEqualTo("KILL init");
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhoseLiveOuterClosedItsInputIsRefusedAndKillsItsInitThroughItsPidfdBeforeTheTermRound(@TempDir Path scratch)
+      throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    long[] captured = new long[1];
+    List<Duration> kills = new CopyOnWriteArrayList<>();
+    Path ready = scratch.resolve("input-closed");
+    Process closing = TestProcesses.start(List.of("/bin/sh", "-c", "exec 0<&-; : > " + ready + "; exec /bin/sleep 30"));
+    SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(events, () -> PollOutcome.READABLE, () -> {
+      events.add(closing.isAlive() ? "the outer runs" : "the outer ended");
+      kills.add(Duration.ofNanos(System.nanoTime() - captured[0]));
+      return KillAnswer.SENT;
+    }));
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> closing, _ -> {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (!Files.exists(ready) && System.nanoTime() - deadline < 0) {
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+      }
+      captured[0] = System.nanoTime();
+      return end;
+    });
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageStartingWith("writing the byte that lets the payload go to bwrap pid " + closing.pid() + " failed (")
+        .hasMessageEndingWith("), so warden let no payload go");
+    assertThat(events)
+        .startsWith("KILL init", "the outer runs");
+    assertThat(kills.getFirst())
+        .isLessThan(SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN.dividedBy(5));
+    assertThat(closing.isAlive())
+        .isFalse();
+  }
+
+  @Test
+  void launchWhoseOuterEndsWithinTheWaitAfterItsByteFailedIsRefusedNamingThatExit(@TempDir Path scratch) throws Exception {
+    Process ending = new EndingInTheTimedWaitProcess(4244, true);
+    SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(new CopyOnWriteArrayList<>(), () -> PollOutcome.READABLE,
+        () -> KillAnswer.SENT));
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> ending, _ -> end);
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("writing the byte that lets the payload go to bwrap pid 4244 failed (Broken pipe), and bwrap pid 4244 ended with exit"
+            + " 0, so warden let no payload go");
+  }
+
+  @Test
+  void launchRefusedAtItsCaptureWritesNothingToItsSandbox(@TempDir Path scratch) throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.ended(events),
+        _ -> {
+          throw new SandboxEstablishmentException("the seam refused the capture");
+        });
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("the seam refused the capture");
+    assertThat(events)
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhoseStartedReportFailsWritesNothingToItsSandbox(@TempDir Path scratch) throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.running(events),
+        _ -> NoNamespace.end());
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+
+    Throwable thrown = launched(scratch, host, line -> {
+      if (line.startsWith("sandboxed process started")) {
+        throw startedFailure;
+      }
+    });
+
+    assertThat(thrown)
+        .isSameAs(startedFailure);
+    assertThat(events)
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhoseInitCannotBeCapturedWritesNothingToItsSandbox(@TempDir Path scratch) throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    SandboxEstablishmentException refusal = new SandboxEstablishmentException("bwrap started no pid-namespace init within 5000 ms");
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.running(events), _ -> {
+      throw refusal;
+    });
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .isSameAs(refusal);
+    assertThat(events)
+        .isEmpty();
+  }
+
+  @Test
+  void failedLaunchWhoseScanIsEmptyWhileItsOuterHasNotEndedKeepsTheSessionForLaterOpen(@TempDir Path scratch) throws Exception {
+    AtomicInteger unloads = new AtomicInteger();
+    List<String> reported = new CopyOnWriteArrayList<>();
+    Process unkillable = RecordedInputProcess.unkillable(new CopyOnWriteArrayList<>());
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, unloads::incrementAndGet, () -> unkillable, _ -> {
+      throw new SandboxEstablishmentException("no read of the outer");
+    });
+
+    Throwable thrown = launched(scratch, host, reported::add);
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxEstablishmentException.class);
+    assertThat(unloads)
+        .hasValue(0);
+    assertThat(entries())
+        .singleElement()
+        .satisfies(root -> assertThat(AppArmorSessionProfileNames.isSessionId(root))
+            .isTrue());
+    assertThat(reported)
+        .anyMatch(line -> line.contains("its profile stays loaded and its directory stays"));
+  }
+
+  @Test
+  void abandonedStartWhoseDestroyWasRefusedKeepsTheSessionForLaterOpen(@TempDir Path scratch) throws Exception {
+    SessionProcessStarter starter = new SessionProcessStarter(Duration.ofMillis(300), serve -> SandboxThreads.namedDaemonThread(
+        "starter-under-test", serve));
+    CountDownLatch startMayEnd = new CountDownLatch(1);
+    AtomicInteger unloads = new AtomicInteger();
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> starter.start(() -> {
+      awaitQuietly(startMayEnd);
+      return RecordedInputProcess.unkillable(new CopyOnWriteArrayList<>());
+    }));
+
+    final Throwable thrown = launched(scratch, host, _ -> {});
+    startMayEnd.countDown();
+    SandboxedPayloadRows.pause(Duration.ofSeconds(4));
+
+    assertThat(thrown)
+        .isInstanceOf(SessionStartAbandonedException.class);
+    assertThat(unloads)
+        .hasValue(0);
+    assertThat(entries())
+        .hasSize(1);
+  }
+
+  private static void awaitQuietly(CountDownLatch latch) {
+    boolean interrupted = false;
+    while (latch.getCount() > 0) {
+      try {
+        latch.await();
+      } catch (InterruptedException _) {
+        interrupted = true;
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread()
+          .interrupt();
+    }
+  }
+
+  @Test
+  void launchChecksTheInstallAfterTheRefusalAndBeforeItOpensTheSession(@TempDir Path scratch) throws IOException {
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> new StubProcess(Optional.empty()));
+
+    launched(scratch, host, message -> {
+      if (message.startsWith("sandboxed process started")) {
+        throw new IllegalStateException("stop after the start");
+      }
+    });
+
+    assertThat(host.calls())
+        .startsWith("refuse", "install", "open");
+  }
+
+  @Test
+  void launchFailingWithAnErrorStopsItsProxyAndClosesItsSession(@TempDir Path scratch) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    List<Integer> ports = new ArrayList<>();
+    StubError failure = new StubError();
+
+    Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
+        () -> new StubProcess(Optional.empty())), message -> {
+          recordPort(message, "proxy started port=", ports);
+          if (message.startsWith("sandboxed process started")) {
+            throw failure;
+          }
+        });
+
+    assertThat(thrown)
+        .isSameAs(failure);
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void launchWhoseUnloadFailsWithAnErrorStillReleasesTheSessionLockForLaterSweep(@TempDir Path scratch) throws IOException {
+    launched(scratch, new StubBwrapLaunchHost(sessions, () -> {
+      throw new StubError();
+    }, () -> {}, () -> new StubProcess(Optional.empty())), message -> {
+      if (message.startsWith("sandboxed process started")) {
+        throw new IllegalStateException("stop after the start");
+      }
+    });
+    List<String> kept = entries();
+    AtomicInteger swept = new AtomicInteger();
+    BwrapSessionStore.sweep(sessions, (root, lock) -> BwrapSessions.nothingAlive(root, lock, SandboxTimeouts.defaults(),
+        swept::incrementAndGet), message -> {});
+
+    assertThat(kept)
+        .singleElement()
+        .satisfies(root -> assertThat(AppArmorSessionProfileNames.isSessionId(root))
+            .isTrue());
+    assertThat(swept)
+        .hasValue(1);
+  }
+
+  @Test
+  void releaseWhoseRelayStopFailsStillStopsTheProxyAndClosesTheSession(@TempDir Path scratch) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    List<Integer> proxyPorts = new ArrayList<>();
+    List<Integer> relayPorts = new ArrayList<>();
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+    IllegalStateException relayStopFailure = new IllegalStateException("diagnostics failed on the relay stop");
+
+    Throwable thrown = launched(withControlPlane(scratch), new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
+        () -> new StubProcess(Optional.empty())), message -> {
+          recordPort(message, "proxy started port=", proxyPorts);
+          recordPort(message, "control-plane relay started port=", relayPorts);
+          if (message.startsWith("sandboxed process started")) {
+            throw startedFailure;
+          }
+          if (message.startsWith("control-plane relay stopped")) {
+            throw relayStopFailure;
+          }
+        });
+
+    assertThat(thrown)
+        .isSameAs(startedFailure)
+        .hasSuppressedException(relayStopFailure);
+    assertThat(proxyPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(relayPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void releaseWhoseProcessDestroyFailsStillStopsTheRelayAndProxyAndClosesTheSession(@TempDir Path scratch) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    List<Integer> proxyPorts = new ArrayList<>();
+    List<Integer> relayPorts = new ArrayList<>();
+    IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
+    IllegalStateException destroyFailure = new IllegalStateException("destroy refused");
+
+    Throwable thrown = launched(withControlPlane(scratch), new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
+        () -> new StubProcess(Optional.of(destroyFailure), true)), message -> {
+          recordPort(message, "proxy started port=", proxyPorts);
+          recordPort(message, "control-plane relay started port=", relayPorts);
+          if (message.startsWith("sandboxed process started")) {
+            throw startedFailure;
+          }
+        });
+
+    assertThat(thrown)
+        .isSameAs(startedFailure)
+        .hasSuppressedException(destroyFailure);
+    assertThat(proxyPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(relayPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void closeWhoseStopReportsFailStillStopsTheRelayAndProxyClosesTheSessionAndThrowsTheFirstReportFailure(
+      @TempDir Path scratch
+  ) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    List<Integer> proxyPorts = new ArrayList<>();
+    List<Integer> relayPorts = new ArrayList<>();
+    IllegalStateException relayStopFailure = new IllegalStateException("diagnostics failed on the relay stop");
+    IllegalStateException proxyStopFailure = new IllegalStateException("diagnostics failed on the proxy stop");
+    BwrapSandboxedProcessLauncher launcher = TestHostTools.trustedLauncher(message -> {
+      recordPort(message, "proxy started port=", proxyPorts);
+      recordPort(message, "control-plane relay started port=", relayPorts);
+      if (message.startsWith("control-plane relay stopped")) {
+        throw relayStopFailure;
+      }
+      if (message.startsWith("proxy stopped")) {
+        throw proxyStopFailure;
+      }
+    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new StubProcess(Optional.empty())));
+    SandboxedProcess launched = launcher.launch(withControlPlane(scratch));
+
+    Throwable thrown = catchThrowable(launched::close);
+
+    assertThat(thrown)
+        .isSameAs(relayStopFailure)
+        .hasSuppressedException(proxyStopFailure);
+    assertThat(proxyPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(relayPorts)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+    assertThat(unloads)
+        .hasValue(1);
+    assertThat(entries())
+        .isEmpty();
+  }
+
+  @Test
+  void relayStopLineOfTheLaunchedProcessArrivesOnlyAfterTheUnload(@TempDir Path scratch) throws IOException {
+    AtomicInteger unloads = new AtomicInteger();
+    List<Integer> unloadsAtTheRelayStop = new ArrayList<>();
+    BwrapSandboxedProcessLauncher launcher = TestHostTools.trustedLauncher(message -> {
+      if (message.startsWith("control-plane relay stopped")) {
+        unloadsAtTheRelayStop.add(unloads.get());
+      }
+    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new StubProcess(Optional.empty())));
+    SandboxedProcess launched = launcher.launch(withControlPlane(scratch));
+
+    launched.close();
+
+    assertThat(unloadsAtTheRelayStop)
+        .containsExactly(1);
+  }
+
+  private static SandboxLaunchRequest withControlPlane(Path scratch) throws IOException {
+    Path root = scratch.toRealPath();
+    return SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(root)
+        .logFile(root.resolve("launch.log")
+            .toFile())
+        .controlPlaneHint(URI.create("http://127.0.0.1:9"))
+        .build();
+  }
+
+  private static void recordPort(String message, String prefix, List<Integer> ports) {
+    if (message.startsWith(prefix)) {
+      ports.add(Integer.parseInt(message.substring(prefix.length())
+          .split(" ")[0]));
+    }
+  }
+}

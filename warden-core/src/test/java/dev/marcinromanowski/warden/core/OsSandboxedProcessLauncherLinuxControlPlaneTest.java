@@ -32,6 +32,9 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class OsSandboxedProcessLauncherLinuxControlPlaneTest {
 
+  @TempDir
+  static Path logs;
+
   private static final Duration READY_TIMEOUT = Duration.ofSeconds(20);
   private static final Duration POLL_INTERVAL = Duration.ofMillis(100);
   private static final int SOCKET_TIMEOUT_MILLIS = 5000;
@@ -48,7 +51,7 @@ class OsSandboxedProcessLauncherLinuxControlPlaneTest {
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path workspaceRoot = tempDirParameter.toRealPath();
-    Path logFile = Files.createTempFile("warden-control-plane-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-control-plane-", ".log");
     String payload = "socat TCP-LISTEN:" + SANDBOX_CONTROL_PLANE_PORT
         + ",bind=127.0.0.1,reuseaddr,fork EXEC:/bin/cat &"
         + " echo " + LISTENER_MARKER + "; sleep 60";
@@ -62,7 +65,7 @@ class OsSandboxedProcessLauncherLinuxControlPlaneTest {
         .build();
 
     try (
-        SandboxedProcess process = new OsSandboxedProcessLauncher()
+        SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
             .launch(request)
     ) {
       URI controlPlane = process.controlPlaneUri()

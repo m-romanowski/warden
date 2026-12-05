@@ -2,18 +2,17 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URI;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 final class OsSandboxedProcess implements SandboxedProcess {
+
+  private static final Duration UNBOUNDED = UnboundedWait.FROM;
 
   private final Process process;
   private final SandboxProxyServer proxy;
@@ -21,6 +20,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
   private final Optional<URI> resolvedControlPlaneUri;
   private final Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard;
   private final SandboxTimeouts timeouts;
+  private final ReleaseOnce release = new ReleaseOnce();
+  private final SignalGate signals = new SignalGate();
 
   OsSandboxedProcess(
       Process process,
@@ -28,7 +29,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
       Path profilePath,
       Optional<URI> controlPlaneUri,
       Consumer<String> diagnostics,
-      SandboxTimeouts timeouts
+      SandboxTimeouts timeouts,
+      Supplier<PortListeners> portListeners
   ) {
     this.timeouts = timeouts;
     this.process = process;
@@ -38,7 +40,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
     this.controlPlaneBindGuard = controlPlaneUri
         .map(URI::getPort)
         .filter(port -> port > 0)
-        .map(port -> SandboxControlPlaneBindGuard.start(process, port, this::destroyForcibly, diagnostics));
+        .map(port -> SandboxControlPlaneBindGuard.start(process, port, this::destroyForcibly, diagnostics, portListeners.get(),
+            timeouts));
   }
 
   @Override
@@ -65,22 +68,23 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void destroy() {
-    descendants()
-        .forEach(ProcessHandle::destroy);
-    process.destroy();
+    ProcessTree.askToStop(process, signals);
   }
 
   @Override
   public void destroyForcibly() {
-    descendants()
-        .forEach(ProcessHandle::destroyForcibly);
-    process.destroyForcibly();
+    signals.killing();
+    ProcessTree.destroyTreeForcibly(process);
   }
 
   @Override
   public boolean waitFor(Duration timeout) {
     try {
-      return process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+      if (timeout.compareTo(UNBOUNDED) >= 0) {
+        process.waitFor();
+        return true;
+      }
+      return process.waitFor(timeout.toNanos(), TimeUnit.NANOSECONDS);
     } catch (InterruptedException _) {
       Thread.currentThread()
           .interrupt();
@@ -95,34 +99,24 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void close() {
-    controlPlaneBindGuard.ifPresent(SandboxControlPlaneBindGuard::close);
-    stopProcessIfAlive();
-    proxy.close();
-    deleteProfile();
+    release.run(() -> LaunchCleanup.runEach(
+        () -> controlPlaneBindGuard.ifPresent(SandboxControlPlaneBindGuard::close),
+        this::stopProcessIfAlive,
+        proxy::close,
+        this::deleteProfile
+    ));
   }
 
   private void stopProcessIfAlive() {
-    if (!process.isAlive()) {
-      return;
+    if (process.isAlive()) {
+      ProcessTree.stop(process, timeouts.gracefulShutdown(), signals);
     }
-    destroy();
-    if (waitFor(timeouts.gracefulShutdown())) {
-      return;
-    }
-    destroyForcibly();
-  }
-
-  private List<ProcessHandle> descendants() {
-    return process.toHandle()
-        .descendants()
-        .toList();
   }
 
   private void deleteProfile() {
-    try {
-      Files.deleteIfExists(profilePath);
-    } catch (IOException e) {
-      throw new UncheckedIOException("Failed to delete sandbox profile file " + profilePath, e);
+    if (profilePath == null) {
+      return;
     }
+    SeatbeltProfileFile.remove(profilePath);
   }
 }

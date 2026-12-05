@@ -18,7 +18,7 @@ public final class KernelTestFilter implements PostDiscoveryFilter {
   private Boolean permitted;
 
   public KernelTestFilter() {
-    this(KernelEnvironment::permitsKernelWork);
+    this(KernelEnvironment::permitsKernelToolStarts);
   }
 
   KernelTestFilter(BooleanSupplier environment) {

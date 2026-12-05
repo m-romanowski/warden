@@ -1,0 +1,145 @@
+package dev.marcinromanowski.warden.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class PayloadEnvironmentTest {
+
+  private static final String PROXY = "http://127.0.0.1:1080";
+  private static final String NAMED = "ROW_NAMED";
+  private static final String TWIN = "ROW_NAMED_TWIN";
+
+  @Test
+  void keepsTheListedVariablesAloneWithTheValuesTheBuilderHolds() {
+    Map<String, String> listed = InheritanceDecoys.listed(Path.of("/nonexistent-home"));
+    Map<String, String> held = new LinkedHashMap<>(listed);
+    held.putAll(InheritanceDecoys.unlisted());
+
+    Map<String, String> expected = new HashMap<>(listed);
+    expected.put("HTTP_PROXY", PROXY);
+    expected.put("HTTPS_PROXY", PROXY);
+    assertThat(environmentOf(held, builder()))
+        .isEqualTo(expected);
+  }
+
+  @Test
+  void keepsNamedVariableBesideTheListedOnesAndNotItsTwin() {
+    Map<String, String> held = Map.of("PATH", "/usr/bin", NAMED, InheritanceDecoys.JVM_VALUE, TWIN, InheritanceDecoys.JVM_VALUE);
+
+    assertThat(environmentOf(held, builder()
+        .inheritEnvironment(NAMED)))
+        .containsOnly(Map.entry("PATH", "/usr/bin"), Map.entry(NAMED, InheritanceDecoys.JVM_VALUE), Map.entry("HTTP_PROXY", PROXY),
+            Map.entry("HTTPS_PROXY", PROXY));
+  }
+
+  @Test
+  void emptyValueStaysEmptyAndVariableNobodyHoldsStaysAbsent() {
+    Map<String, String> environment = environmentOf(Map.of("COLORTERM", "", NAMED, ""), builder()
+        .inheritEnvironment(NAMED, TWIN));
+
+    assertThat(environment)
+        .containsEntry("COLORTERM", "")
+        .containsEntry(NAMED, "")
+        .doesNotContainKeys("TERM", TWIN);
+  }
+
+  @Test
+  void callersValueWinsOverTheInheritedOneAndItsOtherNamesStay() {
+    Map<String, String> held = Map.of("TERM", InheritanceDecoys.LISTED_VALUE, NAMED, InheritanceDecoys.JVM_VALUE);
+    Map<String, String> environment = environmentOf(held, builder()
+        .inheritEnvironment(NAMED)
+        .environment("TERM", InheritanceDecoys.CALLER_VALUE)
+        .environment(NAMED, InheritanceDecoys.CALLER_VALUE)
+        .environment(InheritanceDecoys.CALLER_MARKER, InheritanceDecoys.CALLER_VALUE));
+
+    assertThat(environment)
+        .containsEntry("TERM", InheritanceDecoys.CALLER_VALUE)
+        .containsEntry(NAMED, InheritanceDecoys.CALLER_VALUE)
+        .containsEntry(InheritanceDecoys.CALLER_MARKER, InheritanceDecoys.CALLER_VALUE);
+  }
+
+  @Test
+  void wardensProxyWinsOverTheCallersAndTheJvms() {
+    Map<String, String> held = Map.of("HTTP_PROXY", InheritanceDecoys.JVM_VALUE, "HTTPS_PROXY", InheritanceDecoys.JVM_VALUE);
+    Map<String, String> environment = environmentOf(held, builder()
+        .environment("HTTP_PROXY", InheritanceDecoys.CALLER_VALUE)
+        .environment("HTTPS_PROXY", InheritanceDecoys.CALLER_VALUE));
+
+    assertThat(environment)
+        .containsEntry("HTTP_PROXY", PROXY)
+        .containsEntry("HTTPS_PROXY", PROXY);
+  }
+
+  @ParameterizedTest
+  @MethodSource("launchers")
+  void launcherGivesWhatItStartsTheListedVariablesOfThisJvmThenTheCallersThenItsProxySet(
+      Function<SandboxLaunchRequest, ProcessBuilder> launcher,
+      String proxy
+  ) {
+    Map<String, String> caller = InheritanceDecoys.callers();
+    Map<String, String> expected = new HashMap<>(System.getenv());
+    expected.keySet()
+        .retainAll(InheritanceDecoys.LISTED);
+    expected.putAll(caller);
+    expected.put("HTTP_PROXY", proxy);
+    expected.put("HTTPS_PROXY", proxy);
+    Set<String> unlisted = new TreeSet<>(System.getenv()
+        .keySet());
+    unlisted.removeAll(expected.keySet());
+
+    Map<String, String> given = launcher.apply(builder()
+        .environment(caller)
+        .build())
+        .environment();
+
+    assertThat(unlisted)
+        .isNotEmpty();
+    assertThat(given.keySet())
+        .containsExactlyInAnyOrderElementsOf(expected.keySet());
+    assertThat(given.equals(expected))
+        .isTrue();
+  }
+
+  static Stream<Arguments> launchers() {
+    return Stream.of(
+        Arguments.of(Named.<Function<SandboxLaunchRequest, ProcessBuilder>>of("macOS", request ->
+            OsSandboxedProcessLauncher.processBuilder(request, List.of("never-started"), 4711)), "http://127.0.0.1:4711"),
+        Arguments.of(Named.<Function<SandboxLaunchRequest, ProcessBuilder>>of("Linux", request ->
+            BwrapSandboxedProcessLauncher.processBuilder(request, List.of("never-started"))),
+            "http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT)
+    );
+  }
+
+  private static Map<String, String> environmentOf(Map<String, String> held, SandboxLaunchRequestBuilder request) {
+    ProcessBuilder builder = BwrapSandboxedProcessLauncher.processBuilder(builder()
+        .build(), List.of("never-started"));
+    Map<String, String> environment = builder.environment();
+    environment.clear();
+    environment.putAll(held);
+    return PayloadEnvironment.given(builder, request.build(), PROXY)
+        .environment();
+  }
+
+  private static SandboxLaunchRequestBuilder builder() {
+    return SandboxLaunchRequest.command("agent", "run")
+        .sandboxRoot(Path.of("/tmp/workspace"))
+        .logFile(new File("/tmp/launch.log"));
+  }
+}

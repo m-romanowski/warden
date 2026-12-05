@@ -4,8 +4,9 @@
 # before the first gate and after each, because a later gate's sweep reclaims what an earlier one leaked.
 # Exit 0 when every case passed and nothing leaked, 1 when a case failed, Gradle failed or a gate leaked,
 # 2 when this is no guest platform, when the guest holds warden state from an earlier run or when that
-# state cannot be counted, 3 when a kernel class was reported by no gate, executed none of its tests on
-# the platform it is meant for or is meant for no guest platform, or when nothing executed at all.
+# state cannot be counted, or on macOS when the payloads its kernel tests run could not be installed,
+# 3 when a kernel class was reported by no gate, executed none of its tests on the platform it is meant
+# for or is meant for no guest platform, or when nothing executed at all.
 # See docs/real-kernel-validation.md
 set -uo pipefail
 
@@ -76,6 +77,14 @@ if [[ "$(uname -s)" == "Linux" ]]; then
 fi
 
 : > "${LOG}"
+if [[ "${platform}" == "MAC" ]]; then
+  "${TREE}/scripts/provision-macos-test-payloads.sh" >> "${LOG}" 2>&1
+  provisioned=$?
+  if [[ "${provisioned}" -ne 0 ]]; then
+    echo "the payloads the macOS kernel tests run could not be installed, exit ${provisioned}, see ${LOG}. No gate ran."
+    exit 2
+  fi
+fi
 trap './gradlew --stop > /dev/null 2>&1' EXIT
 
 gates="$(./gradlew --console=plain enforcementGate --dry-run 2>> "${LOG}" \

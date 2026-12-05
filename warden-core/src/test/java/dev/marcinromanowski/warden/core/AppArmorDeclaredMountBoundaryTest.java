@@ -10,8 +10,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -176,30 +174,6 @@ class AppArmorDeclaredMountBoundaryTest {
         .containsExactly(real);
     assertThat(BindSpellings.reachedBy(base.resolve("absent")))
         .containsExactly(base.resolve("absent"));
-  }
-
-  @Test
-  void refusesTheHelperExecutableSpelledThroughLink(@TempDir Path raw) throws IOException {
-    Path base = raw.toRealPath();
-    Path real = Files.createFile(base.resolve("socat1"));
-    Files.createSymbolicLink(base.resolve("socat"), real);
-
-    assertThatThrownBy(() -> AppArmorProfileGenerator.generate(
-        "p", List.of(), Optional.empty(), Optional.of(base.resolve("socat")), Optional.empty(), Set.of()
-    ))
-        .isInstanceOf(SandboxRuleRejectedException.class)
-        .hasMessageContaining(real.toString());
-  }
-
-  @Test
-  void carriesTheHelperExecutableAlreadySpelledAsResolved(@TempDir Path raw) throws IOException {
-    Path base = raw.toRealPath();
-    Path real = Files.createFile(base.resolve("socat1"));
-
-    assertThatCode(() -> AppArmorProfileGenerator.generate(
-        "p", List.of(), Optional.empty(), Optional.of(real), Optional.empty(), Set.of()
-    ))
-        .doesNotThrowAnyException();
   }
 
   @Test

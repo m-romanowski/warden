@@ -18,7 +18,7 @@ final class LoadedAppArmorProfile implements AutoCloseable {
   static LoadedAppArmorProfile load(List<FilesystemRule> rules) throws IOException {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
     String body = AppArmorProfileGenerator.sessionProfileBody(
-        names.sessionProfile(), rules, Optional.empty(), Optional.empty(), Optional.empty(),
+        names.sessionProfile(), rules, Optional.empty(), Optional.empty(),
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
     SandboxExecResult loaded = TestProcesses.run(policyHelperCommand("load", names.sessionId()), body);

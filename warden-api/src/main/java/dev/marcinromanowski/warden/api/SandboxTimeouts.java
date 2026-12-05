@@ -1,44 +1,137 @@
 package dev.marcinromanowski.warden.api;
 
 import java.time.Duration;
+import java.util.Optional;
 
 /**
  * How long the sandbox waits at each point where it can wait forever. A caller whose payload or
  * machine differs overrides the one that does not fit rather than the whole set.
  *
  * @param privilegedCommand how long a root helper invocation may take before it is killed and the
- *     launch fails
+ *     launch fails, and on macOS how long the {@code getconf} call that names
+ *     {@code DARWIN_USER_TEMP_DIR} may take. A JVM keeps {@code getconf}'s answer, and asks again at
+ *     its next launch after a call that failed. A root helper's wait counts only the time warden spends waiting on it:
+ *     each check adds the time since the last one, but at most an eighth of this timeout and at most 250 ms, so a stop
+ *     of the JVM costs at most that much of it. It is at least {@link #MINIMUM_PRIVILEGED_COMMAND}
  * @param privilegedOutputDrain how long to keep collecting a killed helper's output after it has
  *     exited, so a failure still carries what the helper said
  * @param gracefulShutdown how long a sandboxed process is given to exit on its own before it is
  *     killed
  * @param controlPlaneRelayDrain how long the control-plane relay waits for its other pump to
- *     finish once a response is complete
+ *     finish once a response is complete, and for its accept loop to leave its listener when it
+ *     closes
+ * @param bindGuardPollInterval on macOS, how long the control-plane bind guard waits between the
+ *     end of one query and the start of the next
+ * @param bindGuardQueryTimeout on macOS, how long one bind guard query may take, its output
+ *     included, before it counts as no answer
+ * @param bindGuardBlindLimit on macOS, how long the bind guard may go without an answer before its
+ *     next failed query destroys the process tree
+ * @param bindGuardLastUserWait on macOS, how long the destroy waits for the query that names the
+ *     socket's last user in its report
+ * @param bindGuardStillListeningWait on macOS, how long after the destroy the bind guard asks what
+ *     still listens
+ * @param bindGuardCloseWait on macOS, the caller's setting for how long closing the bind guard
+ *     waits, from the close's start, for the reports of a destroy it made, or for reports already
+ *     offered, before it drops what has not come. Empty means derived from the destroy's own
+ *     deadlines, see {@link #effectiveBindGuardCloseWait()}
+ * @param payloadStart on Linux, how long a launch waits from the capture's start, right after bwrap starts, for
+ *     bwrap's pid-namespace init to appear, and then how long that init may go without its CPU time changing before it
+ *     has started bwrap's command process and waits on it, the point at which the init ends with bwrap. A launch that
+ *     passes it is refused, its sandbox killed, and warden lets no payload go. A launch returns only once that point is
+ *     reached. It lies between {@link #MINIMUM_PAYLOAD_START} and {@link #MAXIMUM_PAYLOAD_START}
+ * @param setupCeiling on Linux, the longest a launch waits from the capture's start for that point however busy the
+ *     init is, so a setup that keeps burning CPU still ends. It lies between {@code payloadStart} and
+ *     {@link #MAXIMUM_SETUP_CEILING}. Both bounds count only the time the launch spends sampling: each sample adds the time
+ *     since the last one, but at most an eighth of {@code payloadStart} and at most 250 ms, so a JVM stopped or starved
+ *     for any length loses no launch to that time, and a refusal comes later instead
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
     Duration privilegedOutputDrain,
     Duration gracefulShutdown,
-    Duration controlPlaneRelayDrain
+    Duration controlPlaneRelayDrain,
+    Duration bindGuardPollInterval,
+    Duration bindGuardQueryTimeout,
+    Duration bindGuardBlindLimit,
+    Duration bindGuardLastUserWait,
+    Duration bindGuardStillListeningWait,
+    Optional<Duration> bindGuardCloseWait,
+    Duration payloadStart,
+    Duration setupCeiling
 ) {
 
   /**
    * The privileged-command timeout used unless overridden.
    */
   public static final Duration DEFAULT_PRIVILEGED_COMMAND = Duration.ofMinutes(3);
+  /** The shortest privileged-command timeout. */
+  public static final Duration MINIMUM_PRIVILEGED_COMMAND = Duration.ofSeconds(1);
   /** The privileged-output drain timeout used unless overridden. */
   public static final Duration DEFAULT_PRIVILEGED_OUTPUT_DRAIN = Duration.ofSeconds(5);
   /** The graceful-shutdown timeout used unless overridden. */
   public static final Duration DEFAULT_GRACEFUL_SHUTDOWN = Duration.ofSeconds(5);
   /** The control-plane relay drain timeout used unless overridden. */
   public static final Duration DEFAULT_CONTROL_PLANE_RELAY_DRAIN = Duration.ofSeconds(5);
+  /** The bind guard poll interval used unless overridden. */
+  public static final Duration DEFAULT_BIND_GUARD_POLL_INTERVAL = Duration.ofMillis(500);
+  /** The bind guard query timeout used unless overridden. */
+  public static final Duration DEFAULT_BIND_GUARD_QUERY_TIMEOUT = Duration.ofSeconds(3);
+  /** The bind guard blind limit used unless overridden. */
+  public static final Duration DEFAULT_BIND_GUARD_BLIND_LIMIT = Duration.ofSeconds(15);
+  /** The bind guard last-user wait used unless overridden. */
+  public static final Duration DEFAULT_BIND_GUARD_LAST_USER_WAIT = Duration.ofMillis(250);
+  /** The bind guard still-listening wait used unless overridden. */
+  public static final Duration DEFAULT_BIND_GUARD_STILL_LISTENING_WAIT = Duration.ofMillis(300);
+  /** The payload start bound used unless overridden. */
+  public static final Duration DEFAULT_PAYLOAD_START = Duration.ofSeconds(63);
+  /** The shortest payload start bound. */
+  public static final Duration MINIMUM_PAYLOAD_START = Duration.ofSeconds(1);
+  /** The longest payload start bound. */
+  public static final Duration MAXIMUM_PAYLOAD_START = Duration.ofMinutes(10);
+  /** The setup ceiling used unless overridden. */
+  public static final Duration DEFAULT_SETUP_CEILING = Duration.ofSeconds(1554);
+  /** The longest setup ceiling. The shortest is the payload start bound. */
+  public static final Duration MAXIMUM_SETUP_CEILING = Duration.ofHours(24);
+  /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
+  public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
+  /**
+   * The longest any timeout may be. The derived bind guard close wait adds two timeouts, and a timeout is held in
+   * nanoseconds, as a deadline that is a reading of {@link System#nanoTime()} plus the timeout or as a bound that counted
+   * time is compared with, so a longer one would overflow a {@code long} where it is used rather than where it is set.
+   */
+  public static final Duration MAXIMUM = Duration.ofDays(10_000);
 
-  /** Validates that every timeout is present and positive. */
+  /**
+   * Validates that every timeout is present, positive and at most {@link #MAXIMUM}, and that each
+   * one with a range of its own lies inside it.
+   */
   public SandboxTimeouts {
-    privilegedCommand = positive(privilegedCommand, "privilegedCommand");
+    privilegedCommand = atLeast(positive(privilegedCommand, "privilegedCommand"), "privilegedCommand", MINIMUM_PRIVILEGED_COMMAND);
     privilegedOutputDrain = positive(privilegedOutputDrain, "privilegedOutputDrain");
     gracefulShutdown = positive(gracefulShutdown, "gracefulShutdown");
     controlPlaneRelayDrain = positive(controlPlaneRelayDrain, "controlPlaneRelayDrain");
+    bindGuardPollInterval = positive(bindGuardPollInterval, "bindGuardPollInterval");
+    bindGuardQueryTimeout = positive(bindGuardQueryTimeout, "bindGuardQueryTimeout");
+    bindGuardBlindLimit = positive(bindGuardBlindLimit, "bindGuardBlindLimit");
+    bindGuardLastUserWait = positive(bindGuardLastUserWait, "bindGuardLastUserWait");
+    bindGuardStillListeningWait = positive(bindGuardStillListeningWait, "bindGuardStillListeningWait");
+    bindGuardCloseWait = Preconditions.nonNull(bindGuardCloseWait, "bindGuardCloseWait")
+        .map(wait -> positive(wait, "bindGuardCloseWait"));
+    payloadStart = within(payloadStart, "payloadStart", MINIMUM_PAYLOAD_START, MAXIMUM_PAYLOAD_START);
+    setupCeiling = within(setupCeiling, "setupCeiling", payloadStart, MAXIMUM_SETUP_CEILING);
+  }
+
+  /**
+   * The bind guard close wait in use: the one the caller set, counted from the close's start, after
+   * which a close drops what has not come. Or else the derived one, counted from the instant the
+   * destroy ran: the still-listening wait and the query timeout, which end at the third query's own
+   * deadline, then the delivery allowance. A derived close waits for the destroy's last report to be
+   * handed over, however late the machine wakes the thread that hands it, and only then for at most
+   * the delivery allowance for the consumer.
+   */
+  public Duration effectiveBindGuardCloseWait() {
+    return bindGuardCloseWait.orElseGet(() -> bindGuardStillListeningWait.plus(bindGuardQueryTimeout)
+        .plus(BIND_GUARD_DELIVERY_ALLOWANCE));
   }
 
   /** The defaults every launch uses unless the caller overrides them. */
@@ -47,34 +140,256 @@ public record SandboxTimeouts(
         DEFAULT_PRIVILEGED_COMMAND,
         DEFAULT_PRIVILEGED_OUTPUT_DRAIN,
         DEFAULT_GRACEFUL_SHUTDOWN,
-        DEFAULT_CONTROL_PLANE_RELAY_DRAIN
+        DEFAULT_CONTROL_PLANE_RELAY_DRAIN,
+        DEFAULT_BIND_GUARD_POLL_INTERVAL,
+        DEFAULT_BIND_GUARD_QUERY_TIMEOUT,
+        DEFAULT_BIND_GUARD_BLIND_LIMIT,
+        DEFAULT_BIND_GUARD_LAST_USER_WAIT,
+        DEFAULT_BIND_GUARD_STILL_LISTENING_WAIT,
+        Optional.empty(),
+        DEFAULT_PAYLOAD_START,
+        DEFAULT_SETUP_CEILING
     );
   }
 
   /** Returns a copy with the privileged-command timeout replaced. */
   public SandboxTimeouts withPrivilegedCommand(Duration timeout) {
-    return new SandboxTimeouts(timeout, privilegedOutputDrain, gracefulShutdown, controlPlaneRelayDrain);
+    return new SandboxTimeouts(
+        timeout,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
   }
 
   /** Returns a copy with the privileged-output drain timeout replaced. */
   public SandboxTimeouts withPrivilegedOutputDrain(Duration timeout) {
-    return new SandboxTimeouts(privilegedCommand, timeout, gracefulShutdown, controlPlaneRelayDrain);
+    return new SandboxTimeouts(
+        privilegedCommand,
+        timeout,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
   }
 
   /** Returns a copy with the graceful-shutdown timeout replaced. */
   public SandboxTimeouts withGracefulShutdown(Duration timeout) {
-    return new SandboxTimeouts(privilegedCommand, privilegedOutputDrain, timeout, controlPlaneRelayDrain);
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        timeout,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
   }
 
   /** Returns a copy with the control-plane relay drain timeout replaced. */
   public SandboxTimeouts withControlPlaneRelayDrain(Duration timeout) {
-    return new SandboxTimeouts(privilegedCommand, privilegedOutputDrain, gracefulShutdown, timeout);
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        timeout,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the bind guard poll interval replaced. */
+  public SandboxTimeouts withBindGuardPollInterval(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        timeout,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the bind guard query timeout replaced. */
+  public SandboxTimeouts withBindGuardQueryTimeout(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        timeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the bind guard blind limit replaced. */
+  public SandboxTimeouts withBindGuardBlindLimit(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        timeout,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the bind guard last-user wait replaced. */
+  public SandboxTimeouts withBindGuardLastUserWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        timeout,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the bind guard still-listening wait replaced. */
+  public SandboxTimeouts withBindGuardStillListeningWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        timeout,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the bind guard close wait replaced. */
+  public SandboxTimeouts withBindGuardCloseWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        Optional.of(Preconditions.nonNull(timeout, "bindGuardCloseWait")),
+        payloadStart,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the payload start bound replaced. */
+  public SandboxTimeouts withPayloadStart(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        timeout,
+        setupCeiling
+    );
+  }
+
+  /** Returns a copy with the setup ceiling replaced. */
+  public SandboxTimeouts withSetupCeiling(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        timeout
+    );
+  }
+
+  private static Duration within(Duration timeout, String name, Duration shortest, Duration longest) {
+    Duration required = Preconditions.nonNull(timeout, name);
+    if (required.compareTo(shortest) < 0 || required.compareTo(longest) > 0) {
+      throw new IllegalArgumentException(name + " must be between " + shortest + " and " + longest);
+    }
+    return required;
+  }
+
+  private static Duration atLeast(Duration timeout, String name, Duration shortest) {
+    if (timeout.compareTo(shortest) < 0) {
+      throw new IllegalArgumentException(name + " must be at least " + shortest);
+    }
+    return timeout;
   }
 
   private static Duration positive(Duration timeout, String name) {
     Duration required = Preconditions.nonNull(timeout, name);
     if (required.isZero() || required.isNegative()) {
       throw new IllegalArgumentException(name + " must be positive");
+    }
+    if (required.compareTo(MAXIMUM) > 0) {
+      throw new IllegalArgumentException(name + " must be at most " + MAXIMUM);
     }
     return required;
   }

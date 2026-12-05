@@ -91,7 +91,7 @@ class AppArmorDenyEnforcementMatrixTest {
     for (FilesystemRule rule : rules) {
       builder = builder.filesystemRule(rule);
     }
-    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost());
     try (SandboxedProcess process = launcher.launch(builder.build())) {
       process.waitFor(LAUNCH_TIMEOUT);
       return Files.readString(logFile);

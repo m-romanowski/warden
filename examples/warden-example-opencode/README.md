@@ -20,6 +20,8 @@ set (workspace read/write, credential-glob denies, one LLM-provider host allowed
 ./gradlew :examples:warden-example-opencode:run
 ```
 
+The `run` task starts the JVM with `--enable-native-access=ALL-UNNAMED`, which warden's Linux launcher needs.
+
 ## What the sample does and why
 
 - the executable carries its own `READ` and `EXECUTE` allow, built from its path after `toRealPath()`

@@ -81,7 +81,7 @@ class SeatbeltDenyEnforcementMatrixTest {
   }
 
   private static String profileFor(List<FilesystemRule> rules) {
-    return SeatbeltProfileGenerator.generate(rules, 1080, Optional.empty());
+    return SeatbeltProfiles.generate(rules, 1080, Optional.empty(), SeatbeltServiceGrants.DECIDED);
   }
 
   private static String run(

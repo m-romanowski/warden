@@ -12,7 +12,7 @@ verdict is the job step after `check`, so a green job carries it from each runne
 | environment | AppArmor and bwrap            | Seatbelt                  |
 |-------------|-------------------------------|---------------------------|
 | local       | `warden-linux` Lima guest     | `warden-macos` tart guest |
-| CI          | native, `ubuntu-26.04` runner | native, `macos-14` runner |
+| CI          | native, `ubuntu-26.04` runner | native, `macos-26` runner |
 
 Locally the tests never run on the development host. They unlink, rename, plant symlinks and rebuild
 directories. The payload is caged by the profile under test, but the fixtures that set it up are plain
@@ -98,6 +98,122 @@ The guest ships `/usr/bin/sandbox-exec`, a `python3` under `/opt/homebrew`, an `
 passwordless sudo, and the Tart Guest Agent. It ships no JDK, so the script installs Temurin 25 and
 prints the version it got.
 
+### The payloads the Seatbelt tests run
+
+```
+./scripts/provision-macos-test-payloads.sh [directory]
+```
+
+The service grant tests run Go, Bun, OpenCode, Rust and Go probes, Python and Node under the profile,
+so their results depend on those versions. The script pins each one: every archive and `rustup-init`
+is checked against a pinned sha256 before it is unpacked or run, rustup checks the toolchain it
+fetches against its own channel manifest, and cargo builds the Rust probe with `--locked`, so
+`Cargo.lock`'s checksums decide its crates. `run-gates.sh` and the macOS CI job run it before the
+gates. It installs into one directory, the argument, else `WARDEN_TEST_PAYLOADS`, else
+`warden-test-payloads` in the home directory. The kernel gate asks the script for that directory with
+`--print-directory`, which prints it and installs nothing, and hands it to the tests as
+`warden.testPayloads`, so the default lives in one place. A test whose payload is absent fails and
+names the command, because a skip would turn a missing payload into a green run.
+
+- **The directory sits outside the source tree.** The verify scripts wipe the guest's copy of the tree
+  on every run, and the Rust toolchain alone is a long download.
+- **The script owns the directory, and nothing in it may point elsewhere.** It writes a marker into
+  it before anything else, so a run killed at any later point leaves a directory the next run
+  accepts, and refuses a directory that holds files without one, that it cannot fully list, read and write,
+  that another user's files sit in, that is itself a symbolic link, or that holds a symbolic link
+  resolving outside it, a dangling one, or a file with a second hard link, all before it writes
+  anything. A link resolving inside it, as a toolchain may carry, is allowed. An unpacked archive is
+  checked before it replaces the payload it updates: one holding an absolute link, a link resolving
+  outside its own payload, a relative link whose target takes a step above the payload, a file with
+  a second hard link or anything else the directory check refuses is removed and refused, so the old
+  payload stays and the next run starts clean. The target is walked one component at a time from
+  where the link sits, following every link of the payload it passes through, so a link that climbs
+  out only through another of its links is refused too. Each target is read byte for byte, so a
+  target ending in a newline is followed to the entry the kernel follows. A relative link that climbs
+  only within the payload, through its other links or not, is installed, and so is one that resolves
+  to the payload root itself, while one step above the root is refused. Every file the script writes lands in a fresh
+  directory of its own first and is renamed into place, a download only once its sha256 matches, and
+  a rename onto a symbolic link is refused, so nothing is written through a link an archive planted.
+  Every path it writes or removes is resolved first and refused outside the directory, and it writes
+  nothing into the home directory: rustup runs with `--no-modify-path`, so the shell profiles stay as
+  they were. A payload is replaced by removing its directory, so a directory it does not own would
+  lose files.
+- **A stamp records what was installed**: the pin and the sha256 of each payload's named executables,
+  `go/bin/go`, `bun`, `opencode`, `cargo` and `rustc`, and each probe. A run that finds either
+  disagreeing installs that payload again, so a deleted or edited executable is repaired rather than
+  trusted, and a changed probe source rebuilds its probe. The other files of a payload are not
+  stamped, so an edit to one of them goes unnoticed.
+- **Python and Node come from Homebrew**, `python@3.15` and the keg-only `node@24`, because those are
+  what the grant measurements ran. They go into Homebrew's prefix, not the script's directory. The
+  tests run `python3.15`, which outlives 3.15 being Homebrew's default. Homebrew checks its bottles'
+  digests but cannot pin a patch release, so the script checks the minor version instead and fails on
+  any other.
+- **The Command Line Tools are a prerequisite, not a payload.** git, the osxkeychain helper and `cc`
+  come from them, and they install only through `xcode-select --install`.
+
+> `installsEveryPayloadAndNeedsNoDownloadTheSecondTime`, `reinstallsPayloadWhoseExecutableWasRemovedOrChanged`,
+> `reinstallsPayloadWhosePinChanged`, `rebuildsProbeWhoseSourcesChanged` for both probes,
+> `refusesDirectoryItCannotListAndLeavesItsFilesAlone`, `refusesOwnedDirectoryHoldingAnUnreadableEntry`,
+> `refusesOwnedDirectoryHoldingAnUnreadableFile`, `refusesDirectoryItCannotWriteInto`,
+> `refusesSymbolicLinkResolvingOutsideItsDirectoryAndWritesNothingThroughIt`,
+> `acceptsSymbolicLinkResolvingInsideItsDirectory`, `refusesDanglingSymbolicLinkInsideItsDirectory`,
+> `refusesDirectoryThatIsItselfSymbolicLink`, `refusesArchiveThatPlantsLinkLeadingOutside`,
+> `refusesArchiveWhoseTopEntryIsLinkLeadingOutsideWritesNothingThroughItAndInstallsOnTheNextGoodRun`,
+> `refusesArchiveWithLinkLeadingOutsideBeforeReplacingThePayloadAndInstallsOnTheNextGoodRun`,
+> `refusesArchiveWhoseLinkLeavesItsOwnPayloadAndInstallsOnTheNextGoodRun`,
+> `refusesArchiveWithAbsoluteLinkAndInstallsOnTheNextGoodRun`,
+> `refusesArchiveWhoseRelativeLinkClimbsAboveItsPayloadAndKeepsTheOldPayload`,
+> `refusesArchiveWhoseLinkClimbsAboveItsPayloadThroughAnotherOfItsLinksAndKeepsTheOldPayload`,
+> `installsArchiveWhoseRelativeLinkClimbsOnlyWithinItsPayload`,
+> `installsArchiveWhoseLinkPassesThroughAnotherOfItsLinksWithinItsPayload`,
+> `refusesLinkThatClimbsThroughLinkWhoseTargetEndsInNewline`, `installsLinkToEntryWhoseNameEndsInNewline`,
+> `installsTopLevelLinkWhoseTargetIsAnEntryNamedDotDotAndNewline`,
+> `installsLinkThatClimbsOnlyToThePayloadRootItself`, `refusesLinkThatClimbsOneStepAboveThePayloadRoot`,
+> `refusesArchiveWithSecondHardLinkAndKeepsTheOldPayload`,
+> `refusesToWriteItsStampThroughLinkTheArchivePlantedAndLeavesTheLinkedFileAlone`,
+> `refusesStampWithSecondHardLinkAndLeavesTheLinkedFileAlone`,
+> `refusesDirectoryHoldingFilesItDidNotPutThere`, `exitsOneWhenDownloadFailsOrDoesNotMatchItsPin`,
+> `downloadsAgainWhenTheCachedArchiveDoesNotMatchItsPin`, `followsRedirectsToTheArchive`,
+> `leavesNoTransientEntryAfterSuccessAndNothingOfTheRefusedDownloadAfterFailure`,
+> `refusesHomebrewPayloadOfAnotherMinorVersion`, `refusesAnotherPlatform`, `refusesRelativeDirectory`,
+> `refusesMachineWithoutTheCommandLineToolsBeforeWritingAnything`,
+> `refusesMachineWithoutHomebrewBeforeWritingAnything`, `installsIntoDirectoryNamedThroughLinkedParent`,
+> `failsWhenAnArchiveLacksItsExecutable`, `printsTheDirectoryItInstallsIntoByDefault`,
+> `printsTheNamedDirectoryAndInstallsNothing`, `installsAfterFirstRunKilledBeforeItsOwnerMarkerLanded`,
+> `installsAfterFirstRunKilledAtItsFirstLanding`, `refusesMoreThanOneDirectory`,
+> `installsMissingHomebrewFormulaThroughBrew`, `buildsTheProbesWithThePinnedToolchainLockedCratesAndLocalGo`,
+> `writesNothingIntoTheHomeDirectoryNotEvenItsShellProfiles`,
+> `reinstallsPayloadWhoseExecutableLostItsExecuteBit`, `installsNothingFromStaleStagingDirectory`
+
+What will bite you: the link walk refuses a link that leaves the payload and comes back by name,
+such as `../go/bin/go` at the top of the Go payload, although it points at the same file after the
+move. What the script writes outside the home directory and the payload directory, `TMPDIR` and
+the caches of go, cargo and Homebrew included, is not measured.
+
+Nine guards have no test. Refusing a directory, or a file in it, that another user owns needs root
+to create one, which is two guards. The guard that stops the script removing its own directory is
+unreachable, since the refusals before it already rule out every path that would trip it. So is the
+check, just before an unpacked payload is moved into place, that its destination still resolves
+inside the directory: the destination's parent was resolved when the script made it, and whatever
+stood at the destination was removed the line before. Moving the payload with `-f` changes nothing a
+test sees, for the same reason, since nothing stands at the destination to overwrite. Writing
+the owner marker without clobbering is unreachable the same way: the one marker it would refuse to
+write through is a dangling link, which the directory check refuses first. Unpacking without
+overwriting is unreachable as well, because the staging directory is always fresh, so a file already
+in place could only be a second entry of the same name in one archive, and the pinned sha256 decides
+the archive. Reading a link's own target whole decides: a top-level link whose target is `..` and a
+newline names the entry of that name inside the payload, while the same target with its newline
+dropped climbs above the payload and is refused. Reading the resolved path whole, rather than with
+its trailing newline dropped, changes no verdict: a resolved path that differs from the payload's own
+path only by a final newline names a sibling of the payload, which only a target climbing above the
+payload reaches, and the walk refuses that climb whichever way the path was read. The same holds
+for the inside check accepting a path that only starts with the payload's own, a sibling such as
+`go-other`: only an absolute target or one climbing above the payload resolves to a sibling, and the
+walk refuses both, so the inside check never decides alone. The walk's reads of the links it passes
+through and the read of each link's own target decide, and both are held. curl's
+certificate check is not a guarantee either: turning it off changes nothing a test sees, because the
+pinned sha256 decides what is unpacked.
+
 ### It is driven over vsock, not SSH
 
 `scripts/verify-on-macos-vm.sh` uses `tart exec`, which talks to the Tart Guest Agent over vsock.
@@ -146,16 +262,192 @@ Four layers ask that decision, two act everywhere, and each catches a hole in th
 
 | layer                                                                  | asks the decision | what it refuses                                                    |
 |------------------------------------------------------------------------|-------------------|--------------------------------------------------------------------|
-| discovery filter, in any JUnit launcher, Gradle's and an IDE's alike    | yes               | every `kernel` test outside a guest or runner, and anywhere a `kernel` tag the outermost class does not declare through `@KernelTest` |
-| session listener, before any test class loads                          | yes               | sets `warden.processStart=refuse` outside a guest or runner        |
-| `PrivilegedProcesses` and both launchers' `startProcess`               | through the property | every start while `warden.processStart` is `refuse`             |
-| `TestProcesses`, for every process a test starts                       | yes               | an argument naming `sandbox-exec`, `bwrap`, `aa-exec`, `sudo` or `apparmor_parser` as a word, in any case, outside a guest or runner |
+| discovery filter, in any JUnit launcher, Gradle's and an IDE's alike    | yes, and the gate | every `kernel` test outside a gate in a guest or runner, and anywhere a `kernel` tag the outermost class does not declare through `@KernelTest` |
+| session listener, before any test class loads                          | yes, and the gate | sets `warden.processStart=refuse` in every task but a gate, a guest's or runner's `test` included |
+| `PrivilegedProcesses`, both launchers' entry and their `startProcess`  | through the property | every start while `warden.processStart` is `refuse`, and a launch before it creates anything |
+| `TestProcesses`, for every process a test starts                       | yes, and the gate | an argument naming `sandbox-exec`, `bwrap`, `aa-exec`, `sudo` or `apparmor_parser` as a word, in any case, in every task but a gate, a guest's or runner's `test` included |
 | `processStartPolicy<SourceSet>`, every source set but `main`           | no                | `new ProcessBuilder`, `ProcessBuilder::new`, an `exec` call and `startPipeline` outside the declared helper, everywhere |
 | JFR `jdk.ProcessStart` recording, every test task but the gates        | no                | a recorded command naming one of the five tools the same way, and a recording that is missing, empty or unreadable, everywhere |
 
 The two comparisons ignore case, because APFS resolves `/USR/BIN/SANDBOX-EXEC` to the tool, and read
 each argument as text rather than as a path, because `sh -c 'sudo …'` starts the tool through a shell.
 Both are `KernelTools` in `build-logic/kernel-guard`.
+
+A kernel tool may start only where the machine permits kernel work and the JVM runs in a gate, and
+the session listener, the discovery filter and `TestProcesses` all ask that of one predicate,
+`KernelEnvironment.permitsKernelToolStarts`, so the production launchers are refused through the
+property, and a bare JUnit launcher leaves the kernel classes out, in exactly the JVMs where
+`TestProcesses` refuses a kernel tool. The plugin marks a gate's test JVMs with
+`warden.enforcementGate=true` on the same tasks it tells apart as gates everywhere else, the
+`EnforcementGate` ones, and every other test JVM with `warden.enforcementGate=false`, on the JVM's
+command line. The predicate reads the marker from the arguments the JVM itself reports it received,
+`RuntimeMXBean.getInputArguments()`, not from the property: a gate is a JVM whose input arguments
+carry `-Dwarden.enforcementGate=true` exactly once, and any other count, value or spelling, `false`
+and `true` both present or `true` twice included, reads as no gate. Measured on JDK 25, the command
+line, an argument file, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` plain or naming an argument file,
+`_JAVA_OPTIONS` and `-XX:VMOptionsFile` all appear there as that same argument, so a marker from the
+environment beside the plugin's `false` makes two and reads as no gate, whichever of the two the
+property ends up holding. A property a test sets after the start reads as no gate. So a
+guest's or a runner's `test` refuses a kernel tool before anything starts, as a development machine's
+does, and only the two gates start one. The audit records only the tasks that are not gates and
+refuses every kernel tool it finds there. The wrapper of `TestProcesses` really starts perl for a
+command that names one, so a start the machine alone permitted would be recorded and fail the audit.
+
+What this cannot hold: the input arguments do not say where an entry came from. A JVM whose
+environment carries the marker and whose command line carries no marker of the plugin's, such as a
+JVM a test forks, reads as a gate on a machine that permits kernel work, and it gets no
+`warden.processStart=refuse` either, because no session listener runs in it. A JVM a test forks with
+no marker at all reads as no gate, but it gets no `warden.processStart=refuse` for the same reason, so
+the production launcher in it is unrefused on any machine. A build script or an
+init script that sets `warden.enforcementGate` on a test task replaces the plugin's `false` with its
+own value, and is build code that can set anything. That matters only where the machine check
+already permits kernel work, a provisioned guest or a GitHub-hosted runner, where the build's
+environment is build configuration. The machine check itself reads the guest marker from the file
+system and `GITHUB_ACTIONS` and `RUNNER_ENVIRONMENT` from the JVM's own environment, so on any machine
+a JVM forked with those two variables set as on a GitHub-hosted runner and with the marker in its
+environment reads as permitted. That is the limit: the check trusts the environment a JVM was handed.
+A machine that permits no kernel work, with neither the guest marker nor those two variables, refuses
+every kernel tool start whatever marker a JVM carries.
+
+> `KernelEnvironmentTest`: `permitsKernelToolStartsOnlyInAnEnforcementGateOnAMachinePermittingKernelWork`,
+> `readsAJvmWhoseInputArgumentsCarryTheMarkerOnceAsTrueAsAnEnforcementGate`,
+> `readsAJvmWithAnyOtherCountValueOrSpellingOfTheMarkerAsOutsideAGate`, `readsAPropertySetAfterTheStartAsOutsideAGate`,
+> `refusesKernelToolStartsInATestJvmNoEnforcementGateMarked`.
+> `KernelTestsPluginFunctionalTest`: `permits kernel tool starts in the gates' test JVMs on a runner and in no test
+> task's JVM`, `fails a test task on a runner that starts a decoy named like a kernel tool, as it fails one
+> elsewhere`, `refuses kernel tool starts in a runner's test task whose environment adds the marker to the plugin's
+> false`, `refuses kernel tool starts in a runner's test task whose build adds the marker to the plugin's false`,
+> `reads a runner's test task as a gate when its build sets the marker itself, which replaces the plugin's false`,
+> `reads a JVM a test forks with the marker only in its environment as a gate on a runner, unrefused`,
+> `ProcessStartRefusalTest.jvmForkedWithTheMarkerInItsEnvironmentReadsAsGateExactlyWhereTheMachinePermitsKernelWorkAndIsNeverRefused`,
+> `ProcessStartRefusalTest.jvmForkedWithNoMarkerReadsAsNoGateAndLeavesTheProductionLauncherUnrefused`,
+> `refuses kernel tool starts in that forked JVM on a machine that permits no kernel work`,
+> `leaves out a kernel class of a bare JUnit launcher on a runner, where every other reader refuses its starts`.
+> `TestProcessesTest`:
+> `refusesKernelToolsBeforeAnythingStartsInEveryTaskThatIsNotAnEnforcementGate`.
+> `TestProcessesEnforcementGateTest`: `startsCommandNamingKernelToolThroughTheWrapperInAnEnforcementGate`.
+> `ProcessStartRefusalTest`: `refusesEveryProcessStartInEveryTaskButAnEnforcementGate`,
+> `linuxLaunchIsRefusedBeforeItChecksTheInstallOrOpensItsSession`, `macOsLaunchIsRefusedBeforeItStartsItsProxy`.
+> `LaunchCleanupTest`: `cleanupFailureDuringFailedLaunchIsSuppressedOnTheLaunchFailure`,
+> `cleanupThatSucceedsLeavesTheLaunchFailureAsItWas`, `errorFromCleanupStepIsSuppressedOnTheLaunchFailureRatherThanThrown`,
+> `everyCleanupStepRunsAfterAnEarlierOneFailedAndEachFailureIsSuppressedInOrder`,
+> `stepsThatRunEachThrowTheFirstFailureCarryingTheLaterOnesAfterEveryStepRan`, `stepsThatRunEachThrowAnErrorThatFailedFirst`,
+> `releaseStepThrowingTheLaunchFailureItselfLetsEveryLaterStepRunAndSuppressesNothingOntoItself`,
+> `stepsThrowingTheSameFailureRunEachAndThrowItOnceWithNothingSuppressedOntoItself`.
+> `BwrapSandboxedProcessLauncherReleaseTest`: `launchFailingAfterItsSessionOpenedUnloadsAndRemovesTheSessionAndReleasesItsLock`,
+> `launchWhosePolicyOutcomeIsUnknownKeepsTheSessionDirectoryAndReleasesItsLockWithoutUnloading`,
+> `failedUnloadKeepsTheSessionDirectoryReleasesItsLockAndLaterSweepUnloadsAndRemovesIt`,
+> `launchWhoseDiagnosticsFailAfterItsProcessStartedStillDestroysTheProcessStopsTheProxyAndClosesTheSession`,
+> `launchWithControlPlaneWhoseDiagnosticsFailAfterItsProcessStartedStopsTheControlPlaneRelay`,
+> `launchChecksTheInstallAfterTheRefusalAndBeforeItOpensTheSession`, `launchFailingWithAnErrorStopsItsProxyAndClosesItsSession`,
+> `launchWhoseUnloadFailsWithAnErrorStillReleasesTheSessionLockForLaterSweep`,
+> `releaseWhoseRelayStopFailsStillStopsTheProxyAndClosesTheSession`,
+> `releaseWhoseProcessDestroyFailsStillStopsTheRelayAndProxyAndClosesTheSession`,
+> `closeWhoseStopReportsFailStillStopsTheRelayAndProxyClosesTheSessionAndThrowsTheFirstReportFailure`,
+> `launchFailingOnItsStartedReportStopsWhatThePayloadForkedBeforeTheSessionGoes`,
+> `launchFailingOnItsStartedReportAsksThePayloadToStopAsCloseDoes`, `launchFailingOnItsStartedReportAfterThePayloadExitedReleasesOnce`.
+> `BwrapSessionReleaseEnforcementTest.launchFailingOnItsStartedReportAtAnyMomentOfTheSetupLeavesNoProcessOfTheSession`.
+> `OsSandboxedProcessLauncherReleaseEnforcementTest`: `launchFailingOnItsStartedReportOnceThePayloadStoppedForkingLeavesNoProcess`,
+> `launchFailingWhileThePayloadForksLeavesNoProcessOutsideItsSandboxAndNoProxyAccepting`.
+> `ControlPlaneRelayStartTest`: `startWhoseDiagnosticsFailAfterItBoundStopsListeningBeforeItThrows`,
+> `startWhoseUnixSocketBindFailsLeavesNoTcpListenerBehind`, `startWhoseDiagnosticsFailWithAnErrorStopsListening`,
+> `startWhoseDiagnosticsFailStopsItsUnixListenerToo`, `startWhoseUnixBindFailsWithAnErrorLeavesNoListenerOfEitherKindAndThrowsTheError`,
+> `startsWhoseUnixBindFailsLeaveNoUnixDescriptorBehind`.
+> `SandboxProxyServerStartTest`: `startWhoseUnixSocketConnectorFailsLeavesNoListenerAndNoJettyThreadBehind`,
+> `startWhoseDiagnosticsFailWithAnErrorStopsListening`,
+> `startWhoseUnixSocketConnectorFailsWithAnErrorLeavesNoListenerAndNoJettyThreadBehind`,
+> `startsWhoseUnixSocketConnectorFailsToBindLeaveOneUnixDescriptorEachThatJettyNeverCloses`.
+> `BwrapSessionStoreReleaseTest`: `sessionOpenWhoseDirectoryRemovalFailsKeepsTheCreationFailureAndStillReleasesTheLock`,
+> `sweepThatMeetsAnErrorFromOneSessionReclaimsEveryOtherAndThrowsTheFirstErrorCarryingTheRest`,
+> `sweepThatMeetsRuntimeFailureFromOneSessionReportsItAndReclaimsEveryOther`,
+> `sessionWhoseDirectoryRemovalFailsAfterItsUnloadStillReleasesItsLock`,
+> `sweepWhoseDiagnosticsFailOnEveryMessageReclaimsEverySessionReportsEachOnceAndThrowsTheFirstFailureCarryingTheRest`,
+> `sweepWhoseDiagnosticsFailBesideAnErrorThrowsTheErrorCarryingTheDiagnosticsFailure`,
+> `sweepMeetingTheSameErrorFromTwoSessionsReachesEverySessionAndThrowsThatErrorOnce`,
+> `sweepWhoseSessionHolderFailsForOneSessionReportsItReleasesItsLockAndReclaimsEveryOther`,
+> `sessionOpenMeetingAnErrorWhileCreatingItsDirectoriesRemovesTheDirectoryReleasesTheLockAndThrowsTheError`.
+> `OsSandboxedProcessLauncherReleaseTest`:
+> `launchWhoseDiagnosticsFailAfterItsProcessStartedDestroysTheProcessRemovesItsProfileAndStopsItsProxy`,
+> `launchWhoseDiagnosticsFailAfterItsProcessForkedDestroysTheChildrenAsCloseDoes`,
+> `launchWhoseStartFailsAfterItsProxyStartedStopsTheProxyAndRemovesItsProfile`,
+> `releaseWhoseProcessDestroyFailsStillRemovesTheProfileAndStopsTheProxy`, `launchFailingWithAnErrorStopsItsProxy`,
+> `launchFailingOnItsStartedReportAsksThePayloadToStopAsCloseDoes`,
+> `closeWhoseProxyStopReportFailsStillRemovesTheProfileAndThrowsTheReportFailure`.
+> `closeWhoseConsumerThrowsCheckedFailureOnTheProxyStopStillRemovesTheProfileAndThrowsItAsItself`.
+> `GateTemporaryDirectoriesTest`: `refuses a directory spelled with a dot and removes it`, `resolves a link in the root,
+> so the directory is spelled through no link`, `tries every directory and throws the first failure carrying the rest,
+> naming each path and entry`.
+> `SandboxProxyServerStartTest`: `startWhoseDiagnosticsFailAfterItBoundStopsListeningBeforeItThrows`,
+> `startWhoseDiagnosticsFailWithCheckedFailureStopsListening`.
+> `LaunchCleanupTest`: `stepsThatRunEachGoOnPastCheckedFailureAndThrowItAsItself`,
+> `oneInstanceMetTwiceBehindAnotherFailureIsCarriedOnce`, `everyStepRunsUninterruptedAndTheStatusComesBackAfterThem`,
+> `stepThatInterruptsItsThreadLeavesTheNextStepUninterruptedAndTheStatusSet`, `failureWhoseGetCauseThrowsStopsNoLaterStep`,
+> `failureWithSuppressionOffStopsNoLaterStepAndCarriesNothing`,
+> `instanceAlreadyCarriedDeeperAsSuppressedOrAsCauseIsNotCarriedAgain`.
+> `BwrapSessionStoreReleaseTest`: `sweepWhoseConsumerThrowsCheckedFailureReclaimsEverySessionAndThrowsItAsItself`,
+> `sweepThatMeetsAnUncheckedLockFailureReportsThatSessionAndReachesEveryOther`,
+> `BwrapSessionStoreTest.consumerFailingOnTheSweepFailsTheFirstOpenOfJvmWithItsOwnFailureAndTheNextRuns`,
+> `secondFailureMetTwiceInTheSweepIsCarriedOnce`, `sweepThatCannotListReportsItAndThrowsTheConsumersFailureOnce`,
+> `sessionWhoseCloseFailsIsReportedOnceAsNotReclaimedAndNeverAsReclaimed`,
+> `sessionOpenFailingRemovesItsDirectoryBeforeItReleasesItsLock`.
+> `InterruptedReleaseTest`: `closeOnAnInterruptedThreadCompletesItsReleaseAndKeepsTheStatus`,
+> `proxyClosedOnAnInterruptedThreadStopsReportsAndKeepsTheStatus`,
+> `interruptArrivingWhileTheServerStopsStillEndsWithTheServerStoppedAndTheStatusSet`,
+> `seatbeltLaunchOnAnInterruptedThreadKeepsTheStatusAndLeavesNoListener`,
+> `bwrapLaunchOnAnInterruptedThreadKeepsTheStatusAndLeavesNoListener`.
+> `SandboxedProcessTreeTest.gracefulWaitInterruptedOnceItWaitsParksRatherThanSpinsAndKeepsTheStatus`.
+> `PrivilegedProcessesTest`: `releaseCommandWaitsThroughAnInterruptToItsOwnEndAndKeepsTheStatus`,
+> `releaseCommandThatHangsStillEndsAtItsBound`, `releaseCommandRunOnInterruptedThreadWaitsForItsOwnEndWithoutSpinningAndKeepsTheStatus`.
+> `SandboxProxyServerStopTest`: `slowStopRunsOnItsOwnNamedDaemonThreadThatHasEndedWhenTheStopReturns`,
+> `stopThatNeverReturnsEndsTheWaitAtItsBoundAndKeepsTheInterrupt`,
+> `stopThatOverrunsEndsAtTheThreadPoolStopTimeoutPlusOneSecondAndThrowsNamingThatBound`,
+> `stopThatFailsIsThrownCarryingWhatTheStopThrew`, `stopThatOverrunsItsBoundLeavesNoTcpListenerThatAccepts`,
+> `stopThatOverrunsItsBoundLeavesNoUnixListenerThatAccepts`,
+> `stopThatOverrunsWhileInterruptedKeepsTheStatusAndLeavesNothingAccepting`, `stopThatHangsAcceptsNothingWhileItIsWaitedFor`,
+> `listenerThatFailsToShutDownIsThrownAndTheServerStillStopsWithNothingAccepting`,
+> `stopThatOverrunsBeforeTheAcceptorThreadRanLeavesNoTcpListenerThatAccepts`,
+> `stopThatOverrunsBeforeTheAcceptorThreadRanLeavesNoUnixListenerThatAccepts`,
+> `listenerWhoseCloseFailsIsThrownOnceAndTheServerStillStopsWithNothingAccepting`.
+> `SandboxProxyServerStartTest`: `serverHoldingConnectorWithoutAcceptorThreadIsRefusedBeforeItListens`,
+> `proxyStartsItsTcpAndUnixConnectorsEachWithAnAcceptorThread`.
+> `BwrapSessionReleaseEnforcementTest.closeLeavesNeitherTheProxyPortNorItsUnixSocketAccepting`.
+> `SandboxedProcessTreeTest.interruptArrivingAnywhereInTheCloseIsKept`.
+> `OsSandboxedProcessLauncherReleaseEnforcementTest.closeInterruptedAnywhereInItsRunThrowsNothingKeepsTheStatusAndLeavesNothing`.
+> `BwrapSandboxedProcessLauncherReleaseTest`: `twoConcurrentClosesAndThenThirdReleaseTheSessionOnce`,
+> `closeDuringRunningReleaseWaitsForItsEndAndThrowsNothingOfItWhileTheCloseThatRanItThrowsItsFailure`,
+> `closeAndForcedDestroyFromTheDiagnosticsConsumerAfterTheVerdictReturnAndRunNothingAgain`,
+> `forcedDestroyFromTheDiagnosticsConsumerAfterTheVerdictStillKillsTheTree`,
+> `closeInterruptedWhileAnotherCloseReleasesReturnsOnlyOnceThatReleaseEndedAndKeepsTheStatus`,
+> `forcedDestroyOnAnotherThreadDuringTheReleaseKillsWithoutWaitingForIt`.
+> `ReleaseOnceTest`: `waiterInterruptedWhileItWaitsStillReturnsOnlyOnceTheReleaseHasEnded`,
+> `waiterInterruptedWhileItWaitsKeepsTheStatus`, `waiterInterruptedBeforeItCallsStillWaitsAndKeepsTheStatus`.
+> `OsSandboxedProcessLauncherReleaseTest`: `twoConcurrentClosesAndThenThirdStopTheProxyOnce`,
+> `closeAndForcedDestroyFromTheDiagnosticsConsumerDuringTheReleaseReturnAndRunNothingAgain`,
+> `forcedDestroyFromTheDiagnosticsConsumerDuringTheReleaseStillKillsTheTree`,
+> `forcedDestroyOnAnotherThreadDuringTheReleaseKillsWithoutWaitingForIt`.
+> `OsSandboxedProcessSignalRaceTest.closeDuringTheBindGuardsActKillsTheTreeBeforeAnyTermAsTheGuardReports`,
+> `SandboxControlPlaneBindGuardEnforcementTest.closeDuringTheGuardsActKillsThePayloadBeforeItHandlesAnyTerm`.
+> `OsSandboxedProcessLauncherReleaseTest.launchWhoseProcessObjectCannotBeBuiltKillsTheWholeTreeStopsTheProxyAndRemovesTheProfile`,
+> `launchWhoseProfileWriteFailsLeavesNoProfileStartsNothingAndStopsTheProxy`.
+> `SandboxTimeoutsTest`: `everyTimeoutRefusesValueAboveTheMaximumByItsName`,
+> `everyTimeoutAtTheMaximumLeavesTheDerivedCloseWaitAndEveryDeadlineInsideLongOfNanoseconds`.
+> `ControlPlaneRelayDiagnosticsTest`: `acceptFailureWhoseReportFailsKeepsTheLoopAcceptingAndTheCloseHolds`,
+> `connectionFailureWhoseReportFailsReachesTheThreadsHandlerAndNeverTheClose`, `closeLeavesNoListenerByTheTimeItReturns`,
+> `closeReturnsOnlyOnceTheAcceptLoopHasLeftItsListener`, `interruptArrivingWhileCloseWaitsDoesNotEndTheWaitAndComesBack`,
+> `waitForAnAcceptLoopThatNeverLeavesEndsAtTheDrain`, `drainUnderOneMillisecondCannotMakeCloseWaitForever`,
+> `closeFromTheAcceptThreadsOwnConsumerDoesNotWaitForItself`, `acceptFailingForGoodPausesBetweenItsReports`,
+> `socketFailureWhileOpenIsReportedAndTheLoopKeepsAccepting`, `acceptFailingBecauseTheRelayClosesIsNotReported`,
+> `acceptThreadThatCannotStartClosesBothListenersAndThrows`,
+> `connectionThreadThatCannotStartClosesThatConnectionReportsItAndKeepsAccepting`,
+> `closingAgainOrFromSeveralThreadsReportsStoppedOnce`, `connectionWaitingWhenTheRelayClosesReportsNoFailure`.
+> `SandboxProxyServerDiagnosticsTest`:
+> `deniedRequestIsAnswered403WhateverTheConsumerThrowsAndTheFailureReachesTheThreadsHandler`.
+> `OsSandboxedProcessLauncherLinuxEnforcementTest`:
+> `launchFailingAfterItsPolicyLoadedAndItsProxyStartedLeavesNoSessionNoProfileAndStopsItsProxy`,
+> `refusesTheLaunchWhenTheDenyCoversWardensOwnReservedPaths`. > `OsSandboxedProcessLauncherLinuxRefusalTest`:
+> `launchRefusedByTheProcessStartPropertyLeavesTheSessionsDirectoryAsItFoundIt`.
+> `KernelTestsPluginFunctionalTest`: `tells every test JVM outside a guest to refuse a process start, a runner's test
+> task's too`, `leaves a process start unrefused in both gates' test JVMs on a runner`.
 
 The filter and the listener sit in a library on the runtime classpath of every JVM test suite. A test
 task whose classpath does not hold it refuses to start, so one given some other classpath cannot run a
@@ -188,12 +480,392 @@ What will bite you:
 
 - a kernel class whose annotation is lost still runs its fixtures up to the first refusal, so it can
   compile its C probes with `cc` before the production guard or `TestProcesses` stops it
-- a refused launch on Linux leaves its directory in `/var/lib/warden/sessions`, because the teardown
-  unloads the profile through the same refused helper and keeps a session it cannot prove unloaded.
-  This only happens to a kernel class run where kernel work is refused
+- a launch is refused before it checks the install, opens a session, copies a tool or starts a proxy, so
+  a refused launch leaves nothing in `/var/lib/warden/sessions`. On Linux the request's checks and the
+  checks of the host tools run before the refusal and create nothing, so a refused launch on a machine
+  without `bwrap` reports the missing tool, not the refusal. A
+  launch that fails before its process started releases what it created, every step whether an earlier one
+  failed, the relay, the proxy and the session on Linux and the profile and the proxy on macOS, a profile file whose
+  write failed half way included. One that fails
+  after the start closes the process it built right after the start, as `close()` does: the TERM round and the
+  graceful wait, the kill of what outlived it, then the release once. Between the start and that process object only
+  the object's own construction runs, and a failure there kills the whole tree with the forced kill before it
+  releases the rest as above. On macOS that construction starts the bind guard, and a timeout whose use overflowed
+  reached it until `SandboxTimeouts` refused every timeout above 10000 days. Before that a failed launch killed the
+  direct process alone, so on Linux it left the tree to the session's own scan before the unload, and on macOS
+  to one walk. Either way each step's failure, an `Error` included, is added to the launch's own failure as a
+  suppressed exception, never a failure onto itself. A diagnostics consumer that throws on the launch's own
+  report of the started process fails that launch, which closes as above, because the caller never receives
+  the process. A process's close runs every one of the same steps whether an earlier one failed, and
+  throws the first failure carrying the rest. A session whose unload fails keeps its directory, which is
+  the sweep's only handle on a profile that may still be loaded, and still releases its lock, so a later
+  sweep unloads and removes it. A session whose unload succeeds removes its directory and releases its
+  lock even when one of the two fails. A session whose directories cannot be created, an `Error`
+  included, removes what it made and releases its lock, and throws the creation failure with a failed
+  removal suppressed on it, and it removes the directory before it releases the lock, so no other JVM's sweep
+  takes the session while it goes. A sweep goes on past a session it cannot lock or reclaim, whatever failed:
+  a runtime failure, a failing session holder or an overlapping lock in this JVM included, reports that session
+  once in the diagnostics and releases its lock, and an `Error` is thrown after every other session was reached,
+  the first one carrying the rest, an instance already carried anywhere under the first being carried once. A
+  diagnostics consumer may throw anything, a checked exception too, because Kotlin has none and
+  `Consumer<String>` declares none. What it throws changes nothing on a release. On a calling thread, the
+  launch, the close and the sweep, every step still runs, each session is still reported once, and the
+  consumer's first failure comes out as itself, undeclared, suppressed onto what the operation throws or
+  thrown at its end carrying the rest. The first sweep runs on the first open of a JVM, so a consumer failing on it
+  fails that JVM's first launch with that very exception after every session it reached, and the next
+  launch runs. A later sweep runs on a thread nobody waits on. On a thread nobody waits on there is nothing to carry it: the relay's accept and connection
+  reports, the proxy's report of each request's decision and everything the macOS bind guard reports hand what
+  the consumer threw to that thread's uncaught exception handler and go on. The accept loop keeps accepting and
+  a denied request still gets its 403. A proxy's request report has no route to a launch, so a failing consumer
+  there is seen only by that handler, which prints to stderr unless the embedder set one. A release does not stop for an
+  interrupt: each step of a close or a failed launch runs on a thread that is not interrupted, what the proxy reports
+  it still reports, and the status comes back when the steps are done, so a close on an interrupted thread costs what any close
+  costs and throws nothing for it. That holds for an interrupt that arrives while a step runs, too: the AppArmor `unload`
+  a release runs is waited for to its own end through it, and only its privileged-command timeout, 3 min by default,
+  ends a command that hangs, killing it and reporting the release's outcome unknown. Without that 24 of 70 interrupts
+  timed into the release on a Linux guest made `close()` throw and left the session directory behind. The proxy's
+  Jetty stop runs on a daemon thread of its own, because Jetty's stop clears the interrupt status of the thread it runs
+  on: 46 of 176 interrupts timed into a proxy close were lost that way. Close waits for that thread through an interrupt
+  for at most Jetty's thread-pool stop timeout plus one second, 6 s by default, and past that throws that the stop did
+  not end while the stop finishes on its own thread. Before it waits, close shuts every proxy connector down and closes
+  its listening socket, TCP and unix, on its own thread, so a close that throws past that bound leaves nothing accepting
+  on the connectors warden builds. Jetty closes its listeners inside its stop, so a stop that hung before that point
+  left the port accepting after close threw. Each connector warden builds has one acceptor thread, and the proxy
+  refuses to start a connector without one: Jetty leaves the socket of a connector without an acceptor thread to its
+  selector, which closes it only in the stop, and 20 of 20 such TCP and 20 of 20 such unix connectors still accepted
+  after close threw on the host. With one acceptor the close shuts the socket at once, also before the acceptor
+  thread first ran. The release runs once per process on both platforms. A `close()` that comes while another close
+  releases waits for it to end, through an interrupt with the status kept, and throws nothing of it. The close that
+  ran the release throws its failures. On Linux every `close()` reaches its own verdict on the end, a concurrent or
+  later one included, and the diagnostics lines produced while closes run are delivered only after the verdict, so a
+  consumer that calls `close()` from a line makes an ordinary later call.
+  `destroyForcibly()` has no such exception: on any thread, that one included, it shuts the gate and kills the tree,
+  and it never waits for the release. On macOS the whole close runs inside the release, and when a close comes during
+  the bind guard's act the close may be the thread that runs the guard's kill. A forced call that returned on that
+  thread left the payload that bound outside loopback to the close's TERM and graceful wait in 40 of 40 such closes
+  on the host. Before the release ran once three closes unloaded a Linux session three times, two of them at once,
+  and a `close()` from the consumer's report that the proxy stopped re-entered the release on its own thread without
+  end. A launch on an
+  interrupted thread fails closed with the status kept. What this does not hold is a
+  throwable built to fight it: one whose `getCause` throws stops no later step and its cause goes unread, and one with
+  suppression turned off stops no later step and silently carries nothing. A proxy or a control-plane relay whose start fails after it bound, an
+  `Error`, a diagnostics consumer that throws on its start or a unix socket that cannot be bound
+  included, stops listening, and the proxy stops its Jetty threads, before the start throws. The relay
+  waits for its accept loop to leave the listener before a close or a failed start returns, through an interrupt and for
+  at most its drain time, because on Linux a listener keeps accepting until the thread blocked on it wakes, and a closing
+  relay reports no connection it cut. An accept that fails for good, real `EMFILE` being the known way, reports and pauses
+  100 ms, so it costs a report ten times a second rather than a spinning thread. The relay
+  closes the unix listener it could not bind. Jetty does not: its connector opens the channel and binds
+  it inside one private method, so a proxy whose unix socket cannot be bound leaves one unix descriptor
+  open that warden cannot reach, one per failed start. Each gate run gives its test JVMs a
+  `java.io.tmpdir` of their own, a fresh owner-only `warden-gate-` directory under `/tmp` as the kernel
+  resolves it, `/private/tmp` on macOS, spelled without a dot or a link in at most 45 bytes, shorter than
+  the per-user one, because a unix socket path has 104 bytes on macOS. After the gate's test JVM ended, a
+  failed test or a halted JVM included, the gate fails if that directory holds any entry, naming the
+  entries, and also if it cannot read the directory any more, because a class removed or closed it. A static
+  initializer that ran before JUnit's first callback, a `PER_CLASS` constructor and a static `@TempDir` JUnit is
+  told to keep are all seen by it, and it blames nobody. Each JVM also reports the `java.io.tmpdir` it reads when
+  its session opens and after each kernel class, and the gate compares those with the directory it created,
+  not with anything the build could move along with it, so `_JAVA_OPTIONS`, an argument provider, a `doFirst` or
+  `System.setProperty` fails the gate whatever else they move. To name a class, `@KernelTest` carries the kernel
+  guard's extension, which lists the directory before and after the class, JUnit's own `junit-<digits>` directories
+  aside, and fails a class whose `java.io.tmpdir` is not what the gate's property says. Parallel classes or forks can
+  make that extension name the wrong class, and the gate's check holds all the same. The directories are removed at the
+  end of the build, every one tried, a directory that cannot be removed fails the build naming its path and entries,
+  and one already gone is nothing to report. What this leaves out: a class that moves `java.io.tmpdir` and restores it
+  inside itself, so no report reads the move, and a process outliving the test JVM that writes after the check, whose
+  entry goes with the directory unnamed. A build killed from outside leaves its directory with nothing to
+  reclaim it. The per-user temporary directory on macOS is not checked, because the system's own services write into it
+  while a class runs, a background download from a sandboxed payload's own `CFNetworkDownload_` file included, so a
+  class can leave an entry there unseen. And a JVM a test forks reads its platform's default unless it is given the
+  path, the per-user directory on macOS and `/tmp` on Linux, so what it leaves is out of sight too.
+  The Linux launch classes write their launch
+  logs into such a directory, and the classes that write a log beside it remove the log after its
+  launch. `AppArmorExceptionContainmentEnforcementTest` and `AppArmorResolvedSpellingEnforcementTest`
+  also hold that each of their launches, the refused ones included, leaves no session and no warden
+  profile behind. The host cases reach these failures through
+  package-private launch seams whose refusal, install check, session store, policy load and process
+  start a test replaces, so none of them clears `warden.processStart` or starts a kernel tool
 - a test JVM that halts writes an empty recording, which fails its task, while one that exits normally
   writes a recording only of what it started through the JDK. A process forked by native code is not
   recorded
+- `TestProcesses` starts a command through `/usr/bin/perl` in a process group of its own when the
+  call names a working directory and an environment, `start(command, directory, environment)`, and
+  for every `run`, on macOS and Linux alike, so perl is a prerequisite of the tests. `start(command)`,
+  `start(command, input)` and `startWithoutTheWrapper` are plain JDK starts that run in the test
+  JVM's process group, recorded for the cleanup like the others. perl receives the program as the command
+  names it and does the JDK's own search, ported from `JDK_execvpe` and `execve_with_shell_fallback`
+  in `childproc.c` of the JDK the build runs on, so the Java side predicts nothing about a command.
+  A program holding a `/` is executed as given, a relative one from the command's working directory.
+  A start that hands an environment searches a bare name on the `PATH` the test JVM started with, or
+  `:/bin:/usr/bin` without one, the JDK's `parentPathv`: an empty entry becomes `.`, the name is
+  joined with one `/` unless the entry already ends in one, an entry whose joined length reaches
+  `PATH_MAX`, 1024 on macOS and 4096 on Linux, is skipped, and each joined spelling is executed
+  through `execvp`, whose shell fallback runs a script without a `#!` line, so a script sees the
+  `$0` a plain start gives it and the command's own `PATH` plays no part in the search. `run` leaves
+  the environment untouched, so perl executes a bare name through `execvp` over the environment it
+  hands the command, as the JDK does for such a start, and without a `PATH` that search does not
+  look in the working directory. A start enters the cleanup record once its exec is reported, so a
+  refused one leaves nothing in it, while the JDK's process-start recording holds the perl of every
+  wrapped start. The bare-name cases run both starts in a
+  child JVM that `env -i` starts with a `PATH` the case builds, so the search over the JVM's own
+  `PATH` is held without the host's environment. perl starts with an empty
+  environment and reads the command's from its standard input, a pipe from the JVM: a length, then
+  every variable in the encoding the JDK writes an environment in. A short or malformed read refuses
+  the start with its reason, so the environment never reaches the disk and the command never runs
+  with less of it. No variable acts on perl, dyld, libmalloc, libobjc or the Linux loader before the
+  exec, `OBJC_HELP`, `MallocStackLogging` and `LD_DEBUG` included, `LD_DEBUG` held by the variable
+  case's run in the Linux guest, and the command receives exactly the environment a plain start hands it, an empty value,
+  an equals sign and a newline in a value, a key outside ASCII, `PERL*`, `OBJC_*` and locale
+  variables, a 200 KB value, 3000 variables and an empty key included. On Linux the kernel refuses a
+  single string over 128 KiB, so the 200 KB value refuses both starts alike, and neither start
+  delivers an empty key, so the case compares the two outcomes whole, a refusal included. The input's path, or a dash
+  when there is none, comes before the program in perl's arguments, so a relative program named like a switch, `-l/tool`, runs. perl
+  reports the exec on its standard error, which it keeps close-on-exec and replaces with the
+  command's merged output, so `start` returns at the exec itself, also for a set-user-ID command
+  such as `top` whose arguments no other user can read. A command that cannot be executed is refused
+  with an `IOException` reading `Cannot run program "…" (in directory "…"): Exec failed, error: N
+  (text) `, with the working directory where one was set and the trailing space. For a path, N is the
+  exec's own errno, 2, 13, 20, 62 or 63 among them on macOS. For a bare name the search passes over
+  an entry whose exec failed with 13, 2, 20, a loop, a stale handle, an absent device or a timeout,
+  and stops at the first entry that failed with any other errno, which N then is, 63 for a spelling
+  with a component over the 255-byte name limit among them. A search that passes every entry gives 13 when any entry
+  gave 13, a file without execute permission, a directory, `.` or an entry that cannot be searched,
+  and otherwise the last entry's errno, 63 when the last entry was skipped for its length. An empty
+  name gives 2.
+  The text is the C library's own for that errno. A NUL anywhere in the command is refused with an
+  `IOException` reading `invalid null character in command`. The tests compare each of these with a
+  plain start of the same command, and a perl that
+  ends before it reports the exec says that no errno came back. A start the JDK refuses itself, a
+  missing working directory or an argument list too long, names the command with the JDK's own
+  text and keeps the JDK's exception as its cause. A perl stopped before its exec is killed with its
+  group and the start refused after ten seconds. A start on an interrupted thread waits for the
+  exec, returns the process and leaves the interrupt set, as a plain start does, and `run` then fails
+  its own wait at once with an `AssertionError` for a command still running, as it did before the
+  wrapper. `run` hands the command its input through a file holding only the input, which perl
+  opens onto the command's standard input once the environment is read, and removes it afterwards, so
+  one that exits without reading it still completes. `run` hands the command the test JVM's
+  environment in the order a plain start that hands its child an environment does, which need not be
+  the order of a plain start that leaves the environment untouched. The command's standard input is therefore a
+  regular file, not the pipe a plain start hands it. The input is written in UTF-8, and one holding a
+  lone surrogate is refused with an `UnmappableCharacterException` before anything starts, leaving no
+  input file behind. The process a start returns has its error stream read to the end and closed,
+  because perl's standard error carried the exec report and the command's own goes into its output,
+  so reading it throws an `IOException` reading `Stream closed`, where a plain start that merges the
+  error stream returns its end at once. A
+  command under the decided profile reads that file through the descriptor it is handed although it
+  cannot open the file by name, `cat` and Node alike, unlike the inherited log file Node aborts on,
+  an open finding in `macos-seatbelt.md`
+- what bites you in `TestProcesses`: the command's environment and the search equal a plain start's
+  for every value valid in the JVM's `sun.jnu.encoding`. An inherited value or a `PATH` entry with
+  bytes invalid in it reaches the command, or is searched, as the JVM decoded it, while a plain
+  start hands an unmodified inherited value's own bytes and searches the `PATH` the JVM started with
+  byte for byte. On macOS the encoding is UTF-8 under every locale the cases set, so a value holding
+  a byte that is no UTF-8 differs, and on Linux the C locale makes it ASCII, so a UTF-8 value differs
+  as well. A `PATH` entry that ends in such a byte one byte under the limit is skipped by the
+  wrapper, which measures the three bytes of the replacement character, and searched by a plain
+  start. The same decoding can make the wrapper run another program: it searches the
+  entry spelled with the replacement character's bytes, so a directory of that name is searched in
+  place of the raw one, and on Linux a plain start runs the raw directory's program while the
+  wrapper runs the decoded directory's. APFS refuses a name holding such a byte, so on macOS the
+  plain start gives 2 there. The environment still goes over the pipe, so the wrapper's own perl never reads the
+  command's variables
+- the command's exec carries exactly the bytes a plain start's would, so its environment limit is
+  the plain limit to the byte, and so is its argument limit as long as the command's environment is
+  larger than the wrapper's own arguments to perl, its path, its script, the input's path, the
+  search mode, the `PATH` it searches and the program. With a smaller one the start of perl decides:
+  the wrapped start refuses with 7 below the largest argument list a plain start takes by 1898 bytes,
+  plus the bytes of the `PATH` the JVM started with, which goes to perl as the search's argument, plus
+  the program's bytes on macOS and a fixed 13 bytes on Linux, plus the input's path, its bytes for
+  `run` and one byte for a `start`'s `-`, plus the search mode's bytes, `parentPathv` for a `start`
+  and `environ` for `run`, less the bytes of the command's environment as a plain start hands it,
+  each variable's `NAME=value` and its NUL terminator, and eight bytes for each variable. On Linux
+  the program's length cancels, because the kernel counts the exec's file name as well, so the 13
+  bytes stay those of `/usr/bin/true` whatever the program, held in the Linux guest by the rows with
+  `/usr/bin/true` and `/usr/bin/../bin/true`. A variable with bytes invalid
+  in the JVM's encoding counts with its raw bytes, since a plain start hands those. So for `start`
+  with `/usr/bin/true` in a JVM whose environment holds only `PATH=/usr/bin:/bin` it is 1909 bytes on
+  Linux, and on macOS, where the JVM adds `__CF_USER_TEXT_ENCODING` built from
+  `~/.CFUserTextEncoding`, 1863 in the macOS guest, whose file holds 7 bytes, and 1861 on this host,
+  whose file holds 9. A longer `PATH` in the environment adds as many bytes to the wrapper's
+  arguments as to the environment, so it leaves the window as it was. `run` names its input
+  `warden-test-input-` and a UUID in `java.io.tmpdir`, so the path's length is fixed for a given
+  temporary directory. The case
+  that reads back more output than a pipe holds, a `ps` listing of a 200 KB command line, runs on
+  macOS only, because procps-ng 4.0.4's `ps -ww` in the Linux guest prints at most 131072 bytes of a
+  command line whose `/proc` entry holds all 200018. A variable the test JVM inherited
+  under Gradle already arrives with each invalid sequence replaced, so a plain start in that JVM hands
+  the command the same bytes
+- eight of its guards are not held. The wrapper's exit code after a failed exec, 127 or any other,
+  because `start` has thrown before any caller sees the process. Passing over a `PATH` entry whose
+  exec failed with a stale handle, an absent device or a timeout, because no local file system
+  gives an exec those errnos. That a start without a working directory reads a
+  relative program and a relative `PATH` entry from the JVM's own working directory, because no test
+  writes into it. The status reader failing, which reading the wrapper's own pipe never does. perl's
+  refusal of a short or malformed environment, its text and the length check, because the JVM always
+  writes a whole one, and only a JVM that dies ends the pipe early, with no one left to read the
+  refusal. Telling a refusal from the exec report, for the same reason: every refusal perl reports
+  needs an environment it cannot read, an input file it cannot open or a standard error it cannot
+  merge, and the JVM writes a whole environment and creates the input file readable by its owner.
+  Asking for no more of the environment than its length, because nothing follows the environment in
+  the pipe while perl reads it: a `start` caller writes the command's input only after the exec, and
+  `run` closes the pipe after the environment. Closing the pipe once `run` has handed the environment
+  over, which only frees the JVM's end after perl has put the input file on the command's standard
+  input
+- after each `TestProcessesTest` case its cleanup kills the group and every descendant of each
+  process `TestProcesses` started during the case, and spares whatever a process started before
+  the case starts during it. It leaves three kinds of process: one `TestProcesses` started before the
+  case's instance was made, a `@BeforeAll` start included, one that left its group with `setsid` once
+  its parent had exited, and the child of a plain start once that start exited, because none of them
+  is in a group or a tree the cleanup still reaches. A group is killed only while its leader still
+  holds its pid, or while no process holds that pid. A pid is not given to a new process while a group
+  of that number exists, so a group whose leader the JDK has reaped holds only what the leader left in
+  it, and a pid another process now holds names a group that is not the case's. The one window left
+  is a pid handed out between that check and the kill, which takes the pid counter wrapping within
+  milliseconds. `killRecorded` kills the pid a case's command wrote, with its descendants, only when
+  that process started no earlier than the first process the case started, and descends from what the case started or has
+  left the test JVM's tree, so a pid file naming an older process kills nothing. It checks the pid and
+  then kills it, so a pid freed and handed to a new process between the two would be killed, the same
+  window of the pid counter wrapping within milliseconds that the group kill has. Both start times come
+  from `ProcessHandle`, so they share one clock. On macOS it resolves milliseconds and reads up to one
+  millisecond early, measured on the host. On Linux the JDK adds 10 ms ticks to a boot time it reads in
+  whole seconds, so a start time there reads up to a second early against `Instant.now()`, but by the
+  same amount for every process. Measured in the Linux guest, start times read up to 60.8 ms early,
+  which is how far past its `btime` second the guest booted, and they hold only whole milliseconds.
+  A process older than the case's first start by less than one millisecond on
+  macOS, or one tick on Linux, is taken as the case's
+- `LaunchedApps` watches the routes through Safari and Terminal. It records every process named like
+  the apps or their helpers before a case. At the end it stops every app that appeared, whoever started
+  it, matched by its name and its bundle executable, `/Safari.app/Contents/MacOS/Safari` or
+  `/Terminal.app/Contents/MacOS/Terminal`, and every helper-named process that appeared and whose
+  origin is one it stops. The origin is the helper's parent, or, once launchd is the parent, the
+  process macOS holds responsible for it, read with `responsibility_get_pid_responsible_for_pid`
+  through the JDK's foreign function API, so the test JVMs run with native access enabled. A helper
+  is remembered once seen with a stopped origin, so one whose app dies first is still stopped. A
+  helper-named process no stopped app started, an app's lookalike outside its bundle and the helpers
+  of an app that ran before the case are spared. Linux gives no responsible process, so there a
+  helper whose parent exited before it was seen is spared. Measured in the macOS guest, every WebKit
+  and Safari helper a Safari starts has launchd as its parent and that Safari as its responsible
+  process, while a WebKit GPU helper SoftwareUpdateNotificationManager started has that app as its
+  responsible process and is spared. It sends TERM to what it
+  stops and waits up to five seconds for all of it together, then sends KILL in rounds to whatever is
+  left, a helper started in answer to TERM included, waiting up to a second each, all within ten
+  seconds of the start of the close, and then fails the case when one it should have stopped is left, within that limit as well when one outlives every KILL. Four of its guards are not held on the host.
+  Repeating the origin pass within one listing, because the next listing of the same close finds a
+  helper whose origin a later entry condemned. Waiting after a KILL round, because the next listing
+  kills again whatever is still dying and the limit ends the rounds either way. Reading the responsible process and refusing launchd as
+  an origin, because on the host the responsible process of every reparented helper is the terminal
+  that started the JVM, and in the guest Safari's helpers exit with Safari, so a cold Safari case
+  leaves the same processes with either guard dropped. A zombie keeps no command, so it
+  drops out of the listing rather than holding the close
+- `DYLD_*` variables reach a command only when SIP does not protect it. The helper's own perl is
+  protected and starts with an empty environment, the command receives them with the rest of its
+  environment, and a protected command such as `/usr/bin/env` then drops them itself where SIP is
+  on, as it would without the helper. The DYLD test reads `csrutil status` and holds the drop where SIP is on and the
+  variable reaching `/usr/bin/env` where it is off, so its verdict depends on that state of the
+  machine it ran on, and a status other than enabled or disabled fails it. The branch where SIP is
+  on is unverified in a guest, because the macOS guest runs with SIP off, so only a machine with SIP
+  on, such as a development Mac, runs it
+- a command that exits has its process group killed before its output is read, because the JDK
+  closes a pipe nobody is reading yet when the process exits, so an orphan holding the pipe would
+  otherwise end the read on some runs and hold it on others. A command that outlives its timeout
+  loses its group and every descendant alive at that moment. A descendant that called `setsid` and
+  whose parent has already exited is in neither, so it escapes both, holds the read open until the
+  deadline and outlives the call
+
+> `TestProcessesTest`: `resolvesBareExecutableOnTheTestsPathNotTheCommandsPath`,
+> `bareDotIsRefusedWithThePlainStartsText`, `emptyProgramNameIsRefusedWithThePlainStartsText`,
+> `refusedStartsLeaveNothingInTheStartRecordWhileTheStartThatRunsIsRecorded`,
+> `nulInTheCommandIsRefusedWithThePlainStartsExceptionAndText`,
+> `bareScriptFoundThroughAnEmptyPathEntrySeesTheSameDollarZeroAsThePlainStart`,
+> `bareScriptFoundThroughRelativePathEntriesSeesTheSameDollarZeroAsThePlainStart`,
+> `bareNameOnlyBehindAnUnsearchableDirectoryOnThePathGetsThePlainStartsErrno`,
+> `bareNameOverTheNameLimitGetsThePlainStartsErrno`, `everyPathThatCannotBeExecutedGetsThePlainStartsErrno`,
+> `bareNameIsRefusedAtTheFirstEntryWhoseExecStopsTheSearchAsThePlainStartRefusesIt`,
+> `bareNameOnlyBehindEntryThatCannotBeSearchedGetsThePlainStartsErrno`,
+> `bareNameWithoutSearchPathIsSearchedOnTheDefaultPathAsThePlainStartDoes`,
+> `startsWithoutWorkingDirectoryRunInTheTestJvmsProcessGroupWhileTheWrappedStartLeadsItsOwn`,
+> `runRefusesInputHoldingLoneSurrogateAndLeavesNoInputFile`, `runHandsTheCommandItsInputAsRegularFile`,
+> `runHandsTheEnvironmentInTheOrderAnEnvironmentHandingPlainStartHandsIt`,
+> `startedProcessHasItsErrorStreamClosed`,
+> `passesPerlVariablesToTheCommandWithoutApplyingThemToTheWrapper`,
+> `passesPerlVariablesBeyondPerl5ToTheCommand`,
+> `returnsOnlyTheCommandsOutputWhenItsLocaleIsNotInstalled`, `reportsMissingExecutableAsIoExceptionWithItsErrno`,
+> `reportsAnExecutableWhoseInterpreterIsMissingAsIoExceptionWithItsErrno`,
+> `reportsDirectoryAsIoExceptionWithItsErrno`, `reportsAnUnexecutableCommandAsIoExceptionUnderConcurrentStarts`,
+> `startReturnsWhileTheCommandIsStillRunning`, `startReturnsWhileSetUserIdCommandIsStillRunning`,
+> `startReturnsWhileTheCommandWaitsOnFileTheTestCreatesAfterwards`,
+> `runMergesTheCommandsStandardErrorIntoItsOutput`, `startMergesTheCommandsStandardErrorIntoItsOutput`,
+> `completesCommandThatExitsWithoutReadingItsInput`, `runRemovesTheFileItHandedTheCommandAsInput`,
+> `killsWhatTheCommandLeftInItsGroupOnceItExits`, `killsWhatTheCommandLeftInItsGroupEvenWhenItIgnoresTermination`,
+> `killsTheDescendantsOfCommandThatOutlivesTheTimeout`,
+> `killsWhatLeftTheCommandsTreeButStayedInItsGroupWhenTheCommandOutlivesItsLimit`,
+> `killsDescendantThatLeftTheGroupWhileTheCommandOutlivesTheTimeout`,
+> `leavesDescendantThatLeftTheGroupAliveOnceItsParentExited`, `awaitExitKillsTheCommandThatOutlivesItsLimit`,
+> `completedFailsOnceItsOwnLimitPasses`, `boundsTheOutputReadByTheDeadlineSetWhenTheCommandStarted`,
+> `startReturnsTheCommandWhenLibmallocWritesAtLaunch`,
+> `variableSystemLibraryReadsAtLaunchReachesTheCommandAndAddsNothingToItsOutput`,
+> `passesValueHoldingNewlineEqualsSignAndBytesOutsideAsciiAsPlainStartDoes`,
+> `handsTheCommandExactlyTheEnvironmentPlainStartHandsIt`,
+> `startWritesNothingUnderTheTemporaryDirectoryWhileStartsRunAndGetKilled`, `runHandsItsInputFileOnlyTheInput`,
+> `runsEnvironmentUpToThePlainLimitAndRefusesOneByteMoreNamingTheCommand`,
+> `errnoTextInDirectoryEqualsThePlainStarts`, `errnoTextWithoutDirectoryEqualsThePlainStarts`,
+> `startWhosePerlIsKilledBeforeItsExecRefusesNamingTheMissingReport`,
+> `perlStoppedBeforeItsExecIsKilledAndTheStartRefusedWithinTheBound`, `relativeProgramWhoseNameStartsWithDashRuns`,
+> `startOnAnInterruptedThreadReturnsTheCommandAndKeepsTheInterrupt`,
+> `runOnAnInterruptedThreadFailsItsWaitAndKeepsTheInterrupt`, `startFailureNamesTheCommandNotTheWrapper`,
+> `runsArgumentsUpToThePlainLimitAndRefusesOneByteMoreNamingTheCommand`,
+> `inheritedVariableReachesTheCommandAsThePlainStartHandsItOnlyWhenItsBytesAreValidInTheJvmsEncoding`,
+> `wrappedStartRefusesArgumentsByTheWrappersOwnArgumentsLessTheCommandsEnvironmentBelowThePlainLimit`,
+> `returnsOutputLargerThanThePipeBufferFromCommandWhoseArgumentsItCannotRead`,
+> `afterEachSparesWhatProcessFromBeforeTheCaseStartsDuringIt`,
+> `afterEachKillsTheGroupAndDescendantsOfWhatTheCaseStarted`,
+> `afterEachKillsWhatThePlainStartsWithAndWithoutInputFileStarted`, `afterEachLeavesWhatTheCaseStartedBeforeItsMark`,
+> `afterEachLeavesSessionLeaderTheCaseStartedOnceItsParentExited`, `afterEachLeavesChildOfPlainStartOnceThatStartExited`,
+> `killProcessGroupSparesGroupOfProcessThatNowHoldsTheReapedPid`,
+> `killRecordedSparesProcessThatDidNotWriteThePidFile`, `killRecordedKillsTheOrphanTheCaseLeftOutsideTheTestJvmsTree`,
+> `killRecordedKillsTheDescendantsOfTheOrphanTheCaseLeft`,
+> `killRecordedKillsTheCasesOwnFirstStartThatThePidFileNames`,
+> `killRecordedSparesProcessFromBeforeTheCaseStartedAfterTheCasesFirstStart`,
+> `missingProgramWithNulInAnArgumentGetsThePlainStartsText`,
+> `killRecordedKillsTheOrphanOfTheCasesFirstStartAfterLaterStarts`,
+> `killRecordedSparesOlderProcessThatLeftTheTestJvmsTree`, `killRecordedSparesProcessFromBeforeTheCaseStartedDuringIt`,
+> `killRecordedSparesOrphanThatStartedBeforeTheCasesFirstStart`.
+> `TestProcessesSearchTest`: `bareScriptSeesTheSameDollarZeroAsThePlainStart`,
+> `bareNameInTheWorkingDirectoryWithoutPathRunsOnlyFromStartThatHandsAnEnvironmentAsThePlainStartsDo`,
+> `bareNameBehindFirstEntryThatCannotRunItReachesWhatThePlainStartReaches`,
+> `bareNameNoEntryCanRunGetsThePlainStartsErrno`,
+> `bareNameOnEntryWhoseJoinedSpellingEndsJustUnderThePathLimitGetsWhatThePlainStartGets`,
+> `bareNameOnRelativeEntryUnderTheLimitThatTheWorkingDirectoryTakesOverItRunsAsThePlainStartRunsIt`,
+> `relativePathUnderTheLimitThatTheWorkingDirectoryTakesOverItRunsAsThePlainStartRunsIt`,
+> `relativePathOfEveryShapeGetsWhatThePlainStartGets`,
+> `bareNameBehindEntryWhoseJoinedSpellingPassesThePathLimitIsFoundLaterAsThePlainStartFindsIt`,
+> `missingBareNameAfterEntryPastThePathLimitGetsThePlainStartsErrno`,
+> `bareNameWhoseFirstMatchNamesInterpreterThatCannotRunRunsTheLaterMatchAsThePlainStartDoes`,
+> `bareNameBehindShortRelativeEntryUnderDeepWorkingDirectoryRunsAsThePlainStartRunsIt`,
+> `relativeProgramUnderDeepWorkingDirectoryGetsWhatThePlainStartGets`,
+> `bareNameDeniedAtOneEntryAndStoppedAtLaterOneGetsThePlainStartsErrno`,
+> `bareNameStoppedAtEntryOverTheNameLimitAfterMissingOneGetsWhatThePlainStartGets`,
+> `bareNameOnPathOfOnlyColonsIsSearchedAsThePlainStartDoes`,
+> `bareNameBehindEntryThatIsLinkToFileThenDanglingLinkGetsThePlainStartsErrno`,
+> `pathEntryValidInTheJvmsEncodingIsSearchedAsThePlainStartSearchesIt`,
+> `pathEntryWithByteInvalidInTheJvmsEncodingIsSearchedAsTheJvmDecodedIt`,
+> `pathEntryWithByteInvalidInTheJvmsEncodingRunsTheProgramOfItsDecodedSpellingWherePlainStartRunsTheRawOne`,
+> `bareNameOnEntryEndingInSlashIsSkippedByTheEntrysOwnLengthAsThePlainStartSkipsIt`,
+> `bareNameFoundBySearchReceivesItsNameAsArgumentZeroAsThePlainStartGivesIt`.
+> `LaunchedAppsTest`: `launchedAppsSparesWhatRanBeforeAndKillsWhatAppeared`,
+> `launchedAppsSparesServiceThatAppFromBeforeTheCaseStarts`, `launchedAppsKillsTheHelperOfAnAppThatAppeared`,
+> `launchedAppsCloseStaysWithinItsLimitForAppsIgnoringTermination`,
+> `launchedAppsCloseStaysWithinItsLimitWhenAppsStartHelpersAsTheyAreAskedToTerminate`,
+> `launchedAppsSparesHelperNamedProcessThatNoWatchedAppStarted`,
+> `launchedAppsSparesProcessNamedLikeTheAppOutsideItsBundle`, `launchedAppsAsksAppsToTerminateBeforeItKillsThem`,
+> `launchedAppsGivesAppsTimeToTerminateBeforeItKillsThem`, `launchedAppsKillsHelperThatIgnoresTerminationAfterItsAppExited`,
+> `launchedAppsKillsAgainWhatOutlivesTheFirstKill`, `launchedAppsSparesProcessWhoseNameOnlyContainsHelperPrefix`,
+> `launchedAppsFailsTheCaseWithinItsLimitWhenAnAppOutlivesEveryKill`.
+> `SeatbeltInheritedInputEnforcementTest`: `catUnderTheDecidedProfileReadsDescriptorHandedInForFileItCannotOpenByName`,
+> `nodeUnderTheDecidedProfileReadsDescriptorHandedInForFileItCannotOpenByName`.
+> `TestProcessesDyldTest`: `passesDyldVariablesToCommandOutsideSystemIntegrityProtection`,
+> `protectedCommandDropsDyldVariablesItselfExactlyWhenSystemIntegrityProtectionIsOn`
 
 ## The gate
 
@@ -205,14 +877,83 @@ example's, is skipped as `NO-SOURCE` before that refusal and passes anywhere, wh
 it has nothing to run:
 
 1. `sessionSweepEnforcementGate`, or `<suite>SessionSweepEnforcementGate` for another suite, the
-   classes also tagged `session-sweep`, which is `BwrapSessionStoreTest`. It sweeps abandoned sessions,
+   classes also tagged `session-sweep`, which are `BwrapSessionStoreTest` and
+   `BwrapSessionReleaseEnforcementTest`. They sweep abandoned sessions,
    so every sweep gate of a project runs before its other gates and in its own JVM
 2. `kernelEnforcementGate`, or `<suite>KernelEnforcementGate`, every other kernel class
 
 Every project's `check` depends on its gate natively on CI and on `vmEnforcementGate` everywhere else,
 so `./gradlew :warden-api:check` on a development machine runs both guests.
 
-A gate that runs nothing passes on its own. The verdict belongs to `GateVerdict` in
+A gate fails on its own in three cases. Each of its JVMs writes the marker arguments it received. A gate
+with no report fails, and so does one with any JVM that does not read as a gate, naming how many
+arguments that JVM reported and their values, so a `-Dwarden.enforcementGate=false` from
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` beside the gate's own `true` fails it rather
+than leaving its kernel classes unrun. And a gate that ran nothing of a kernel class due on this
+platform fails naming the class, due meaning a class that declares `@KernelTest`, carries the gate's
+tag, `session-sweep` or not, and whose OS condition admits the platform, read from the class files by
+`GateVerdict`'s own reading. The tag is read as JUnit reads a class's tags: a `@Tag` repeated or in
+`@Tags`, on an annotation the class carries at any depth, on a superclass or on an interface, each
+looked up on the gate's classpath. A tag on a method alone makes no class a sweep class. A gate with
+nothing due, a project without kernel classes or a class enabled on no guest platform, passes as before.
+
+The third is a test filter. A gate run with one, `:warden-core:kernelEnforcementGate --tests X`, counts as
+due only the classes the filter selects, read with Gradle's own matcher against each class's name and the
+names of its test methods, its nested classes' and its supertypes', from the test classes, the main sources or
+a jar. A test method is one carrying `@Test`, `@TestFactory` or `@TestTemplate`, directly or through a composed
+annotation, so `@ParameterizedTest` and `@RepeatedTest` count, and a constructor, a helper, `@BeforeEach`, `@AfterAll`,
+`@Deprecated` or `@Timeout` count for nothing. A filter excluding every test method of a class leaves it not due. Qualify the project: an unqualified `kernelEnforcementGate --tests X` runs in every
+project and fails in one where X selects nothing. A filter that selects no class due on this platform fails
+naming the filter and runs no test, because a green run of it would prove nothing. No JVM starts there to report
+its markers, so the check reads the task's own JVM arguments and the three option variables first, quoted or not, and
+a marker beside the gate's fails with the marker reason. A marker inside an argument file is not read that way and reads
+as the filter reason, which fails all the same. A marker set through `jvmArgs` in an init script ends as the gate's
+single value, and that JVM does read as a gate, so nothing fails. Gradle's own `No tests found for given includes` is off in the
+gates, so a filter that does select a class in a JVM that does not read as a gate fails with the marker reason too.
+
+The matcher is Gradle's internal API, `DefaultTestFilter` and `TestSelectionMatcher` from
+`org.gradle.api.internal.tasks.testing.filter`, because no public type answers whether a filter selects a
+method. A removed class stops the plugin compiling or loading, so every build fails at once. A changed reading
+of a class, a method or an exclude does not fail loudly on its own, and these rows are what show it:
+`passes a gate whose test filter selects one due class and runs it, leaving the others it does not select`,
+`fails a gate whose excludes leave no class due, naming them` and `leaves a class not due when a filter
+excludes every test method it has, its constructor and helpers counting for nothing`.
+
+> `KernelTestsPluginFunctionalTest`: `fails a gate whose JVM does not read as a gate, naming the marker arguments it
+> reported`, `passes a gate whose JVM reads as a gate and runs its kernel classes`, `fails a gate that runs nothing
+> of a kernel class due on this platform, naming the class`, `passes a gate whose only kernel class is disabled on
+> this platform`, `passes a gate in a project that has no kernel class`, `passes a gate whose test filter selects
+> one due class and runs it, leaving the others it does not select`, `fails a gate whose test filter selects no
+> class due on this platform, naming the filter, before any test runs`, `fails a filtered gate whose JVM does not
+> read as a gate with the marker reason, not as a filter that matched nothing`, `fails a kernel class that leaves an
+> entry in the gate's own temporary directory, naming the entry`, `fails the gate naming every entry left once its
+> test JVM ended, whatever made it and whatever became of the JVM`, `keeps naming the failing tests beside the entries
+> a failing gate left`, `passes a gate whose BeforeAll takes a TempDir parameter, a static File TempDir and a per-class
+> TempDir field`, `blames only the class that left an entry, not the class after it`, `gives each gate an owner-only
+> directory of its own`, `fails a kernel class whose build moved java io tmpdir away from the gate's directory`, `fails
+> a kernel class whose JVM reads java io tmpdir from _JAVA_OPTIONS`, `fails a kernel class that sets java io tmpdir
+> itself, naming what it left`, `leaves java io tmpdir with the gate when the build or the environment only tries a
+> system property`, `removes every gate's directory it can and names what it could not, after both gates`, `passes a gate
+> whose test filter selects a method inherited from the main sources or a jar`, `reads the sweep gate's own classes when
+> it checks a filter`, `fails a filter selecting nothing with the marker reason when the JVM does not read as a gate`,
+> `fails a filter selecting nothing with the marker reason when the build adds a marker to the JVM`,
+> `fails the gate when java io tmpdir moved together with the property naming the gate's directory`,
+> `fails the gate when a class clears the property naming the gate's directory and moves java io tmpdir`,
+> `fails the gate naming a moved java io tmpdir when the JVM halts before its class ends`,
+> `fails the gate saying what became of its directory and keeps naming the failing test`,
+> `leaves a class not due when a filter excludes every test method, whatever else it annotates`,
+> `counts every kind of test method a filter can select`, `fails a filter naming only a setup method with the filter reason`,
+> `reads a marker quoted in an option variable when a filter selects nothing`,
+> `runs a filter qualified by its project, and an unqualified one fails in a project with no kernel class`, `passes a kernel class while an entry appears in the
+> per-user temporary directory, and removes the gate's own after it`, `runs a sweep class in the sweep gate
+> alone and passes both gates, whichever way JUnit reads its tag`, `fails each gate that runs nothing of a class whose
+> tag JUnit reads through a composed annotation`, `fails a gate whose JVM wrote its marker report somewhere else,
+> after a run that left a report behind`, `fails a gate one of whose forked JVMs reports marker arguments that do not
+> read as a gate, the first one passing`, `fails a gate that runs nothing of a kernel class enabled only on this
+> platform, and passes one enabled only on the other`, `passes a gate whose kernel class runs only nested tests, read
+> through their nest host`.
+
+Past that, a gate that runs nothing passes on its own. The verdict belongs to `GateVerdict` in
 `build-logic/kernel-guard`, which every verify script and the CI job run after the gates. It reads every
 compiled top-level class that declares `@KernelTest` and every gate's result XML, and refuses a kernel
 class that no gate reported on that machine. It reads the annotation from the class files rather than
@@ -268,7 +1009,7 @@ Exit codes:
 |------|------------------------------------------------------------------------------------------|
 | 0    | every executed case passed and no gate leaked                                            |
 | 1    | a case failed, Gradle failed with no failing case recorded, or a gate left a warden profile or session behind |
-| 2    | a guest is absent, stopped or unprovisioned, its marker does not hold, the Linux guest holds warden profiles or sessions from an earlier run or cannot count them, the machine is no guest platform, the verdict is given no guest platform, or `WARDEN_GATE_NATIVE=1` off a GitHub-hosted runner |
+| 2    | a guest is absent, stopped or unprovisioned, its marker does not hold, the Linux guest holds warden profiles or sessions from an earlier run or cannot count them, the macOS test payloads could not be installed, the machine is no guest platform, the verdict is given no guest platform, or `WARDEN_GATE_NATIVE=1` off a GitHub-hosted runner |
 | 3    | a kernel class was reported by no gate on that machine, a kernel class meant for that platform executed none of its tests, a kernel class is meant for no guest platform, or nothing executed at all |
 | 4    | `limactl` or `tart` is not installed                                                     |
 
@@ -319,6 +1060,12 @@ reclaim, so a leak stays where the next run finds it.
   the helper's `unload <id>` alone. Run those inside the guest, `limactl shell warden-linux`. The
   helper unloads the session's three profiles and succeeds when they are already gone, so a directory
   goes only after its profiles.
+
+A new script's first direct exec on macOS is slow. On the development host it took 130 ms to 3 s, while the same
+file run again or read through `/bin/sh` took about 5 ms, on an idle JVM as much as
+under the whole suite. A fake tool that must act inside a short timeout has to be run once first, which is what
+`SandboxControlPlaneBindGuardTest` does with its fake `netstat`, and a row should not read what a process wrote to learn
+that it started.
 
 ## Residuals and forced differences
 

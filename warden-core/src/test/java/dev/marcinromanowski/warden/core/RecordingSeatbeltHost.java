@@ -1,0 +1,36 @@
+package dev.marcinromanowski.warden.core;
+
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.function.Consumer;
+
+record RecordingSeatbeltHost(Consumer<List<String>> started) implements SeatbeltLaunchHost {
+
+  @Override
+  public void refuseWhereForbidden(Path sandboxExec) {
+    started.getClass();
+  }
+
+  @Override
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+    started.accept(wrappedCommand);
+    throw new IllegalStateException("started");
+  }
+
+  @Override
+  public Path userTemporaryDirectory(Path getconf, SandboxTimeouts timeouts) {
+    return UserTemporaryDirectories.ofThisUser();
+  }
+
+  @Override
+  public SeatbeltFilePlace filePlace(Path userTemporaryDirectory) {
+    return UserTemporaryDirectories.filePlace();
+  }
+
+  @Override
+  public PortListeners portListeners(SandboxTimeouts timeouts, Path netstat) {
+    throw new IllegalStateException("no control plane here");
+  }
+}

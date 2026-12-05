@@ -64,11 +64,16 @@ class AppArmorIncludedAbstractionTest {
             AccessKind.READ, AccessKind.WRITE, AccessKind.EXECUTE
         ))
         .build();
-    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher();
-    try (SandboxedProcess process = launcher.launch(request)) {
-      process.waitFor(TIMEOUT);
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost());
+    String output;
+    try {
+      try (SandboxedProcess process = launcher.launch(request)) {
+        process.waitFor(TIMEOUT);
+      }
+      output = Files.readString(logFile);
+    } finally {
+      Files.deleteIfExists(logFile);
     }
-    String output = Files.readString(logFile);
     String[] parts = output.split(SEP);
 
     assertThat(output)

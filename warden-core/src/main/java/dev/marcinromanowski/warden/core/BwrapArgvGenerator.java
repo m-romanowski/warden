@@ -100,6 +100,13 @@ final class BwrapArgvGenerator {
     appendTargetBinaryBind(argv, uniqueTargetBinary);
     appendTargetBinaryBind(argv, payloadShell);
     appendBridgeMount(argv, bridgeMount);
+    for (PlumbingBind bind : bridgeMount.tools()) {
+      argv.add("--ro-bind");
+      argv.add(bind.source()
+          .toString());
+      argv.add(bind.inSandbox()
+          .toString());
+    }
     argv.add("--die-with-parent");
     argv.add("--");
     argv.addAll(requireCommand(command));

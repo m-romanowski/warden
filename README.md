@@ -27,6 +27,15 @@ How it differs from the alternatives:
 - on Linux it does genuine per-session AppArmor profile stacking rather than globally unconfining the
   namespace-creation binary, which is the shortcut that reopens the gap for every process on the
   machine - see [docs/decisions.md](docs/decisions.md)
+- **name every host tool by its absolute path.** warden searches no `PATH`. Each tool, every
+  directory on the way and every link it passes through must be root-owned with no group or world
+  write, checked at every launch. A root-owned sticky directory such as `/tmp` passes before an entry
+  that root or the launching user owns. On Linux `bwrap`, `socat`, `sleep` and the shell may instead
+  come from a tree the launching user owns when the embedder gives their sha256, which warden checks
+  on the bytes it copies. On macOS every hop of both tools and of the fixed `/usr/bin/getconf` must
+  lie on the read-only volume mounted at `/`, and warden starts the file each one resolves to -
+  [docs/linux-apparmor.md](docs/linux-apparmor.md#the-host-tools) and
+  [docs/macos-seatbelt.md](docs/macos-seatbelt.md#the-host-tools-and-the-profile)
 - its egress control is a real network namespace with no route out except the proxy relay it builds,
   so a subprocess that ignores `HTTP_PROXY` still reaches nothing - see
   [docs/network-egress.md](docs/network-egress.md)
@@ -35,10 +44,19 @@ How it differs from the alternatives:
 
 - JDK 25. Building warden also runs Gradle itself on JDK 25, pinned in
   `gradle/gradle-daemon-jvm.properties`, because the build's kernel guard loads in Gradle's own JVM
-- macOS, or Linux with AppArmor and `bwrap`
+- macOS, or Linux on amd64 or arm64 with AppArmor and `bwrap`. warden starts a Linux sandbox through a static
+  program it carries for those two architectures only, so on any other the launch refuses, naming `os.arch` - see
+  [docs/network-egress.md](docs/network-egress.md)
+- building warden-core needs zig 0.17.1 for the build host, as `zig-<arch>-<os>-0.17.1.tar.xz` in
+  `<Gradle user home>/caches/warden-toolchains/zig/0.17.1/`. It is pinned by sha256 for aarch64-macos, aarch64-linux
+  and x86_64-linux, the build refuses any other archive and downloads nothing
 - on Linux, one root-owned install step per machine before any session can launch:
   `sudo ./scripts/install-apparmor-policy.sh "$(whoami)"` - see
   [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md)
+- on Linux, native access for warden: start the JVM with `--enable-native-access=ALL-UNNAMED`, or
+  `--enable-native-access=dev.marcinromanowski.warden.core` with warden on the module path. warden ends a Linux
+  sandbox through a pidfd of its init, and `OsSandboxedProcessLauncher` refuses at construction without it, under
+  `--illegal-native-access=allow` too
 
 ## Using it
 
@@ -51,18 +69,26 @@ SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "ca
     .sandboxRoot(workspace)
     .workingDirectory(workspace.toFile())
     .logFile(workspace.resolve("out.log").toFile())
-    .allowFilesystem(RulePath.literal(workspace), "the root itself, for traversal", AccessKind.READ)
     .allowFilesystem(RulePath.tree(workspace), "the workspace", AccessKind.READ, AccessKind.WRITE)
     .denyFilesystem(RulePath.glob("**/.env"), "credential material", AccessKind.READ)
     .allowNetwork("api.example.com", "the one host this payload may reach")
     .build();
 
-try (SandboxedProcess process = new OsSandboxedProcessLauncher().launch(request)) {
+HostTools tools = LinuxHostTools.builder()
+    .sudo(Path.of("/usr/bin/sudo"))
+    .bwrap(Path.of("/usr/bin/bwrap"))
+    .socat(Path.of("/usr/bin/socat"))
+    .sleep(Path.of("/usr/bin/sleep"))
+    .shell(Path.of("/bin/sh"))
+    .build();
+// on macOS: MacOsHostTools.builder().sandboxExec(Path.of("/usr/bin/sandbox-exec")).netstat(Path.of("/usr/sbin/netstat")).build()
+
+try (SandboxedProcess process = new OsSandboxedProcessLauncher(tools).launch(request)) {
   process.waitFor(Duration.ofSeconds(20));
 }
 ```
 
-Four things bite callers, each covered where it belongs:
+What bites callers, each covered where it belongs:
 
 - **resolve your paths** with `toRealPath()`. Both kernels match the one name they resolve a path to,
   so a rule written in another spelling of the same object mediates nothing. On macOS an `ALLOW`
@@ -75,6 +101,11 @@ Four things bite callers, each covered where it belongs:
   filesystem - [docs/rule-model.md](docs/rule-model.md)
 - **say whether you mean a glob or a path.** `RulePath.glob`, `RulePath.literal` and `RulePath.tree`
   are separate because only you know which - [docs/rule-model.md](docs/rule-model.md)
+- **a payload inherits only the listed variables.** A payload no longer gets the launching JVM's
+  environment beyond the names in `SandboxLaunchRequest.DEFAULT_INHERITED_ENVIRONMENT_VARIABLES`.
+  Name anything else it needs with `inheritEnvironment`, a key, a toolchain home or `TMPDIR` among
+  them, and on Linux give `NO_PROXY` in the caller's map for a loopback server -
+  [docs/network-egress.md](docs/network-egress.md#what-a-payloads-environment-holds)
 
 A deny beats every allow it overlaps wherever either is written, and it costs more than the path it
 names: it also locks the directories its pattern pins against being renamed or removed. What it

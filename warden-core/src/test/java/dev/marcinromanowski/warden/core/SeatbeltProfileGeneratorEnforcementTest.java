@@ -1166,8 +1166,8 @@ class SeatbeltProfileGeneratorEnforcementTest {
         allowRule(RulePath.tree(tempDir))
     );
 
-    assertThatThrownBy(() -> SeatbeltProfileGenerator.generate(
-        List.of(denyRule(RulePath.glob("**/*.{pem,key}"))), PROXY_PORT, Optional.empty()
+    assertThatThrownBy(() -> SeatbeltProfiles.generate(
+        List.of(denyRule(RulePath.glob("**/*.{pem,key}"))), PROXY_PORT, Optional.empty(), SeatbeltServiceGrants.DECIDED
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("**/*.{pem,key}");
@@ -1608,7 +1608,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
       String extraClauses,
       int proxyPort
   ) throws IOException {
-    String profile = SeatbeltProfileGenerator.generate(rules, proxyPort, Optional.empty());
+    String profile = SeatbeltProfiles.generate(rules, proxyPort, Optional.empty(), SeatbeltServiceGrants.DECIDED);
     Path profilePath = tempDir.resolve("profile-" + UUID.randomUUID() + ".sb");
     Files.writeString(profilePath, profile + extraClauses);
     return profilePath;

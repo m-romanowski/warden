@@ -2,6 +2,9 @@ package dev.marcinromanowski.warden.examples.opencode;
 
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.HostTools;
+import dev.marcinromanowski.warden.api.LinuxHostTools;
+import dev.marcinromanowski.warden.api.MacOsHostTools;
 import dev.marcinromanowski.warden.api.NetworkRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
@@ -43,14 +46,13 @@ public final class Main {
                 AccessKind.EXECUTE
             )
         )
-        .filesystemRule(FilesystemRule.allow(RulePath.literal(workspace), "example: workspace root itself, for traversal", AccessKind.READ))
         .filesystemRule(FilesystemRule.allowReadWrite(RulePath.tree(workspace), "example: the workspace OpenCode operates on"))
         .networkRule(NetworkRule.allowHost("api.example.com", "example: an LLM provider host"))
         .build();
 
     System.out.println("Launching a sandboxed OpenCode (" + opencodeExecutable + ") in " + workspace + " ...");
     try (
-        SandboxedProcess process = new OsSandboxedProcessLauncher()
+        SandboxedProcess process = new OsSandboxedProcessLauncher(hostTools())
             .launch(request)
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
@@ -100,5 +102,22 @@ public final class Main {
       }
     }
     return Optional.empty();
+  }
+
+  static HostTools hostTools() {
+    if (System.getProperty("os.name")
+        .startsWith("Mac")) {
+      return MacOsHostTools.builder()
+          .sandboxExec(Path.of("/usr/bin/sandbox-exec"))
+          .netstat(Path.of("/usr/sbin/netstat"))
+          .build();
+    }
+    return LinuxHostTools.builder()
+        .sudo(Path.of("/usr/bin/sudo"))
+        .bwrap(Path.of("/usr/bin/bwrap"))
+        .socat(Path.of("/usr/bin/socat"))
+        .sleep(Path.of("/usr/bin/sleep"))
+        .shell(Path.of("/bin/sh"))
+        .build();
   }
 }

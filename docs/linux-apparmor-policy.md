@@ -5,7 +5,10 @@ once per machine and again whenever the library is upgraded, before any warden-b
 launch on Linux. It creates the state
 directories a session needs, installs the one command the user the library runs as may run as root,
 and grants passwordless sudo for exactly that command. A running session writes nothing under
-`/etc/apparmor.d` and reloads no profile the distribution ships.
+`/etc/apparmor.d` and reloads no profile the distribution ships. warden runs it through the `sudo`
+the embedder names in `LinuxHostTools`, with `-n` and an empty environment, and does not take the
+helper's word for a load: it reads each session profile's `name` and `mode` from the kernel after
+every load, unload and sweep.
 
 The helper's actions are `load`, `unload` and `dump`, which prints the policy it would load and loads
 nothing, so a test can read the clauses the helper writes. Loading and removing a profile is the whole
@@ -63,6 +66,16 @@ blocks until the helper exits, which puts the read ahead of the only timeout the
 timeout unreachable for exactly the hang it exists to bound. Both the call and the output drain have
 their own caller-settable bound in `SandboxTimeouts`, and [decisions.md](decisions.md) says why the
 first is one fixed default.
+
+The call's timeout counts the time the launcher spends waiting on it, not wall time: each wait adds
+the time since the last, but at most a step of 250 ms or an eighth of the timeout, whichever is
+smaller. A stop of the launcher's job while the parser runs would otherwise time the call out once
+the job continues, and the launch would fail with its policy's outcome unknown
+(`stopOfTheLaunchersJobDuringItsPolicyLoadForLongerThanPrivilegedCommandIsAcceptedWithItsPayloadAfterTheContinue`,
+`commandWhoseWaitIsStoppedForTwelveSecondsCountsOnlyOneStepOfTheGapAndEndsWithinPrivilegedCommand`,
+`releaseCommandWhoseWaitIsStoppedForTwelveSecondsCountsOnlyOneStepOfTheGapAndEndsWithinPrivilegedCommand`).
+A helper still running once the counted time reaches the timeout is timed out as before
+(`commandStillRunningOnceItsCountedWaitReachesPrivilegedCommandIsTimedOutAfterOneStepOfTheGap`).
 
 ## Claims with no test behind them
 

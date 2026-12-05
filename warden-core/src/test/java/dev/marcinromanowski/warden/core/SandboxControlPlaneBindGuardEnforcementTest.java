@@ -1,0 +1,425 @@
+package dev.marcinromanowski.warden.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import dev.marcinromanowski.warden.api.SandboxedProcess;
+import dev.marcinromanowski.warden.kernelguard.KernelTest;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+@EnabledOnOs(OS.MAC)
+@KernelTest
+class SandboxControlPlaneBindGuardEnforcementTest {
+
+  private static final SandboxTimeouts DEFAULTS = SandboxTimeouts.defaults();
+
+  private static final String LISTEN =
+      "$| = 1; my @sockets; for my $address (@ARGV[1 .. $#ARGV - 1]) { push @sockets, IO::Socket::INET->new("
+          + "LocalAddr => $address, LocalPort => $ARGV[0], Listen => 1, ReuseAddr => 1, ReusePort => 1)"
+          + " or die qq(bind $address: $!\\n) } print qq(listening $$\\n); sleep 300";
+  private static final int SOCKET_TABLE_HOLDERS = 11;
+  private static final int CLOSES_DURING_THE_ACT = 40;
+  private static final String LEAVE_THE_TREE =
+      "my $first = fork; if ($first) { sleep 300; exit 0 } POSIX::setsid(); POSIX::_exit(0) if fork; ";
+
+  @Test
+  void listenerOnTheWildcardFromInsideTheSandboxCostsTheProcess(@TempDir Path scratch) throws Exception {
+    try (GuardedPayload guarded = launch(scratch, listening("exec ", "", "0.0.0.0"), message -> {})) {
+      assertThat(guarded.logHasListening())
+          .isTrue();
+      assertThat(guarded.goneWithinTheGuardsLimit())
+          .isTrue();
+      assertThat(guarded.reported())
+          .anyMatch(message -> message.contains("(wildcard address \"*\")") && message.contains("last user of this socket was pid"));
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void listenerOnLoopbackFromInsideTheSandboxRunsOn(@TempDir Path scratch) throws Exception {
+    try (GuardedPayload guarded = launch(scratch, listening("exec ", "", "127.0.0.1"), message -> {})) {
+      assertThat(guarded.logHasListening())
+          .isTrue();
+      assertThat(guarded.goneWithinTheGuardsLimit())
+          .isFalse();
+      assertThat(guarded.reported())
+          .noneMatch(message -> message.contains("non-loopback"));
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void childListeningOnTheWildcardFromInsideTheSandboxCostsTheWholeTree(@TempDir Path scratch) throws Exception {
+    try (GuardedPayload guarded = launch(scratch, listening("", " & wait", "0.0.0.0"), message -> {})) {
+      assertThat(guarded.logHasListening())
+          .isTrue();
+      assertThat(guarded.goneWithinTheGuardsLimit())
+          .isTrue();
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void secondListenerOnTheWildcardFromInsideTheSandboxCostsTheProcess(@TempDir Path scratch) throws Exception {
+    try (GuardedPayload guarded = launch(scratch, listening("exec ", "", "127.0.0.1 0.0.0.0"), message -> {})) {
+      assertThat(guarded.logHasListening())
+          .isTrue();
+      assertThat(guarded.goneWithinTheGuardsLimit())
+          .isTrue();
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void listenerThatLeftTheTreeFromInsideTheSandboxIsNamedAndTheTreeIsDestroyed(@TempDir Path scratch) throws Exception {
+    try (GuardedPayload guarded = launch(scratch, "exec /usr/bin/perl -MIO::Socket::INET -MPOSIX -e '" + LEAVE_THE_TREE + LISTEN
+        + "' \"$PORT\" 0.0.0.0 TOKEN", message -> {})) {
+      assertThat(guarded.logHasListening())
+          .isTrue();
+      assertThat(guarded.processAliveAfterTheGuardsLimit())
+          .isFalse();
+      long left = guarded.pidInTheLog();
+      List<String> reported = guarded.reportedThroughWhatStillListens();
+      ProcessHandle.of(left)
+          .ifPresent(ProcessHandle::destroyForcibly);
+      assertThat(reported)
+          .anyMatch(message -> message.contains("last user of this socket was pid " + left));
+      assertThat(reported)
+          .anyMatch(message -> message.contains("still listens, outside the process tree and left running"));
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void consumerFailingOnTheViolationReportStillCostsTheProcessAndCloseIsClean(@TempDir Path scratch) throws Exception {
+    Consumer<String> refusing = message -> {
+      if (message.contains("non-loopback")) {
+        throw new IllegalStateException("report refused");
+      }
+    };
+    try (GuardedPayload guarded = launch(scratch, listening("exec ", "", "0.0.0.0"), refusing)) {
+      assertThat(guarded.goneWithinTheGuardsLimit())
+          .isTrue();
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void listenerHeldOnlyInUnixSocketMessageFromInsideTheSandboxCostsTheProcess(@TempDir Path scratch) throws Exception {
+    String script = "exec /usr/bin/perl -e '" + SandboxControlPlaneBindGuardRealQueryTest.HOLD_IT_ONLY_IN_A_MESSAGE + "' \"$PORT\" TOKEN";
+    try (GuardedPayload guarded = launch(scratch, script, message -> {})) {
+      assertThat(guarded.logHasListening())
+          .isTrue();
+      assertThat(guarded.goneWithinTheGuardsLimit())
+          .isTrue();
+      guarded.closeLeavesNothing();
+    }
+  }
+
+  @Test
+  void listenerOfAnotherUserOnThePortCostsThePayloadAndStaysRunning(@TempDir Path scratch) throws Exception {
+    int port = SandboxedPayloadRows.freePort();
+    Process root = TestProcesses.start(List.of("/usr/bin/sudo", "-n", "/usr/bin/perl", "-MIO::Socket::INET", "-e",
+        "$| = 1; my $socket = IO::Socket::INET->new(LocalAddr => qq(0.0.0.0), LocalPort => $ARGV[0], Listen => 1, ReuseAddr => 1)"
+            + " or die qq(bind: $!\\n); print qq(listening\\n); sleep 15", String.valueOf(port)));
+    assertThat(new BufferedReader(new InputStreamReader(root.getInputStream(), StandardCharsets.US_ASCII))
+        .readLine())
+        .isEqualTo("listening");
+
+    try (GuardedPayload guarded = launchOnPort(scratch, port, "exec /bin/sleep 300 TOKEN", message -> {})) {
+      assertThat(guarded.processAliveAfterTheGuardsLimit())
+          .isFalse();
+      assertThat(root.isAlive())
+          .isTrue();
+      List<String> reported = guarded.reportedThroughWhatStillListens();
+      assertThat(reported)
+          .anyMatch(message -> message.contains("(wildcard address \"*\")"));
+      assertThat(reported)
+          .anyMatch(message -> message.contains("still listens, outside the process tree and left running"));
+    }
+  }
+
+  @Test
+  void reportsOfTheDestroyArriveBeforeCloseRightAfterItReturnsAndBeforeTheProxyStops(@TempDir Path scratch) throws Exception {
+    for (int run = 0; run < 5; run++) {
+      AtomicBoolean closeReturned = new AtomicBoolean();
+      List<String> afterTheClose = new CopyOnWriteArrayList<>();
+      try (GuardedPayload guarded = launch(Files.createDirectories(scratch.resolve("close-" + run)),
+          "exec /usr/bin/perl -MIO::Socket::INET -MPOSIX -e '" + LEAVE_THE_TREE + LISTEN + "' \"$PORT\" 0.0.0.0 TOKEN", message -> {
+            if (closeReturned.get()) {
+              afterTheClose.add(message);
+            }
+          })) {
+        assertThat(guarded.logHasListening())
+            .isTrue();
+        final long left = guarded.pidInTheLog();
+        assertThat(guarded.process()
+            .waitFor(Duration.ofSeconds(10)))
+            .isTrue();
+
+        guarded.process()
+            .close();
+        closeReturned.set(true);
+        List<String> byTheClose = List.copyOf(guarded.reported());
+        ProcessHandle.of(left)
+            .ifPresent(ProcessHandle::destroyForcibly);
+        SandboxedPayloadRows.pause(Duration.ofSeconds(1));
+
+        assertThat(byTheClose)
+            .anyMatch(message -> message.contains("still listens, outside the process tree and left running"));
+        assertThat(byTheClose.getLast())
+            .startsWith("proxy stopped");
+        assertThat(afterTheClose)
+            .isEmpty();
+      }
+    }
+  }
+
+  @Test
+  void closeDuringTheGuardsActKillsThePayloadBeforeItHandlesAnyTerm(@TempDir Path scratchParameter) throws Exception {
+    Path scratch = scratchParameter.toRealPath();
+    List<String> termed = new ArrayList<>();
+    int handlerSeen = 0;
+    for (int run = 0; run < CLOSES_DURING_THE_ACT; run++) {
+      int port = SandboxedPayloadRows.freePort();
+      String token = SandboxedPayloadRows.token();
+      SandboxLaunchRequest request = SandboxedPayloadRows.request(scratch, "act-" + run, List.of("/bin/sh", "-c",
+          "PORT=" + port + "; exec /usr/bin/perl -MIO::Socket::INET -e '$| = 1; $SIG{TERM} = sub { print qq(term\\n); exit 0 }; "
+              + "print qq(handler\\n); " + LISTEN + "' \"$PORT\" 0.0.0.0 " + token), port);
+      CountDownLatch acting = new CountDownLatch(1);
+      CountDownLatch closing = new CountDownLatch(1);
+      List<String> reported = new CopyOnWriteArrayList<>();
+      SandboxedProcess process = TestHostTools.trustedMacOsLauncher(reported::add,
+          heldInTheLastUserQuery(acting, closing))
+          .launch(request);
+      try {
+        assertThat(acting.await(20, TimeUnit.SECONDS))
+            .isTrue();
+        Thread release = Thread.ofPlatform()
+            .daemon()
+            .start(() -> {
+              SandboxedPayloadRows.pause(Duration.ofMillis(50));
+              closing.countDown();
+            });
+        process.close();
+        release.join(Duration.ofSeconds(5));
+      } finally {
+        closing.countDown();
+        SandboxedPayloadRows.destroyEachListed(SandboxedPayloadRows.carrying(token));
+      }
+      List<String> lines = Files.readAllLines(request.logFile()
+          .toPath());
+      handlerSeen += lines.contains("handler") ? 1 : 0;
+      if (lines.contains("term")) {
+        termed.add("close " + run + " " + lines + " " + reported);
+      }
+      assertThat(SandboxedPayloadRows.carryingAfter(token, SandboxedPayloadRows.GONE_LIMIT))
+          .isEmpty();
+      assertThat(reported)
+          .anyMatch(message -> message.contains("Destroying the process tree of pid=") || message.contains("destroyed the process tree"));
+    }
+    System.out.println("OBSERVED closes during the guard's act " + CLOSES_DURING_THE_ACT + ", the TERM handler installed in "
+        + handlerSeen + ", a TERM handled in " + termed.size());
+
+    assertThat(handlerSeen)
+        .isEqualTo(CLOSES_DURING_THE_ACT);
+    assertThat(termed)
+        .isEmpty();
+  }
+
+  private static SeatbeltLaunchHost heldInTheLastUserQuery(CountDownLatch acting, CountDownLatch closing) {
+    KernelSeatbeltLaunchHost kernel = new KernelSeatbeltLaunchHost();
+    return new SeatbeltLaunchHost() {
+      @Override
+      public void refuseWhereForbidden(Path sandboxExec) {
+        kernel.refuseWhereForbidden(sandboxExec);
+      }
+
+      @Override
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+        return kernel.start(request, wrappedCommand, proxyPort);
+      }
+
+      @Override
+      public PortListeners portListeners(SandboxTimeouts timeouts, Path netstatPath) {
+        PortListeners netstat = kernel.portListeners(timeouts, netstatPath);
+        return new PortListeners() {
+          @Override
+          public List<PortListener> listeningOn(int port) throws IOException, InterruptedException {
+            return netstat.listeningOn(port);
+          }
+
+          @Override
+          public List<Long> lastUsersOf(int port) throws IOException, InterruptedException {
+            acting.countDown();
+            closing.await();
+            return netstat.lastUsersOf(port);
+          }
+        };
+      }
+    };
+  }
+
+  @Test
+  void closeWithConsumerBlockedThroughTheActEndsWithinTheDeliveryAllowanceOfItsHandOver(@TempDir Path scratch) throws Exception {
+    SandboxTimeouts timeouts = SandboxTimeouts.defaults();
+    long allowanceMillis = SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.toMillis();
+    long marginMillis = LateWake.TIMER_MARGIN.toMillis();
+    long closeWaitMillis = timeouts.effectiveBindGuardCloseWait()
+        .toMillis();
+    List<String> runs = new ArrayList<>();
+    List<String> outside = new ArrayList<>();
+    for (int run = 0; run < 5; run++) {
+      int port = SandboxedPayloadRows.freePort();
+      Process payload = TestProcesses.start(List.of("/usr/bin/perl", "-MIO::Socket::INET", "-e",
+          "my $s = IO::Socket::INET->new(LocalAddr => q(0.0.0.0), LocalPort => $ARGV[0], Listen => 1, ReuseAddr => 1) or die; sleep 60",
+          String.valueOf(port)));
+      CountDownLatch blocked = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      AtomicBoolean consumerReturned = new AtomicBoolean();
+      AtomicLong destroyed = new AtomicLong();
+      QueryExits queries = QueryExits.around(TestHostTools.NETSTAT, scratch.resolve("run-" + run));
+      SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, () -> {
+        destroyed.compareAndSet(0, System.nanoTime());
+        payload.destroyForcibly();
+      }, message -> {
+        blocked.countDown();
+        try {
+          release.await();
+        } catch (InterruptedException _) {
+          Thread.currentThread()
+              .interrupt();
+        }
+        consumerReturned.set(true);
+      }, new NetstatPortListeners(queries.command(), timeouts.bindGuardQueryTimeout()), timeouts);
+      try {
+        assertThat(blocked.await(10, TimeUnit.SECONDS))
+            .isTrue();
+        long closing = System.nanoTime();
+        guard.close();
+        long returned = System.nanoTime();
+        boolean stillBlocked = !consumerReturned.get();
+        long handOver = queries.lastExitBefore(returned);
+        String row = "run " + run + " closeToDestroyMs=" + millis(destroyed.get() - closing) + " closeToHandOverMs="
+            + millis(handOver - closing) + " handOverToReturnMs=" + millis(returned - handOver) + " closeMs="
+            + millis(returned - closing) + " consumerStillBlocked=" + stillBlocked + " queryExits=" + queries.exits();
+        runs.add(row);
+        if (!stillBlocked || handOver - closing <= 0 || millis(returned - handOver) > allowanceMillis + marginMillis
+            || millis(returned - closing) > closeWaitMillis + marginMillis) {
+          outside.add(row);
+        }
+      } finally {
+        queries.stop();
+        release.countDown();
+        payload.destroyForcibly();
+      }
+    }
+    System.out.println("OBSERVED " + runs);
+
+    assertThat(outside)
+        .isEmpty();
+  }
+
+  private static long millis(long nanos) {
+    return Duration.ofNanos(nanos)
+        .toMillis();
+  }
+
+  @Test
+  void socketTableFilledToItsCeilingLeavesTheQueryAnsweringInsideItsTimeout() throws Exception {
+    int port = SandboxedPayloadRows.freePort();
+    List<Process> holders = new ArrayList<>();
+    try {
+      holders.add(TestProcesses.start(List.of("/usr/bin/perl", "-MIO::Socket::INET", "-e",
+          "$| = 1; my $socket = IO::Socket::INET->new(LocalAddr => qq(0.0.0.0), LocalPort => $ARGV[0], Listen => 1, ReuseAddr => 1)"
+              + " or die qq(bind: $!\\n); print qq(holding\\n); sleep 60", String.valueOf(port))));
+      for (int holder = 0; holder < SOCKET_TABLE_HOLDERS; holder++) {
+        holders.add(TestProcesses.start(List.of("/bin/sh", "-c", "ulimit -n 6000; exec /usr/bin/perl -MSocket -e \"$0\"",
+            "$| = 1; my @kept; my $refused = qq(none); for (1 .. 5900) { socket(my $s, AF_INET, SOCK_STREAM, 0)"
+                + " or do { $refused = qq($!); last }; push @kept, $s; } print qq(holding refused=$refused\\n); sleep 60")));
+      }
+      List<String> held = new ArrayList<>();
+      for (Process holder : holders) {
+        held.add(new BufferedReader(new InputStreamReader(holder.getInputStream(), StandardCharsets.US_ASCII))
+            .readLine());
+      }
+
+      assertThat(held)
+          .allSatisfy(line -> assertThat(line)
+              .startsWith("holding"))
+          .anySatisfy(line -> assertThat(line)
+              .contains("refused=No buffer space available"));
+      assertThat(catchThrowable(SandboxedPayloadRows::freePort))
+          .isInstanceOf(SocketException.class);
+      assertThat(TestHostTools.netstat(DEFAULTS).listeningOn(port))
+          .containsExactly(new PortListener("*"));
+    } finally {
+      holders.forEach(Process::destroyForcibly);
+      for (Process holder : holders) {
+        assertThat(holder.waitFor(SandboxedPayloadRows.GONE_LIMIT.toMillis(), TimeUnit.MILLISECONDS))
+            .isTrue();
+      }
+      awaitTheSocketTableFreed();
+    }
+  }
+
+  private static void awaitTheSocketTableFreed() throws IOException {
+    long deadline = System.nanoTime() + SandboxedPayloadRows.GONE_LIMIT.toNanos();
+    while (true) {
+      try {
+        SandboxedPayloadRows.freePort();
+        return;
+      } catch (SocketException full) {
+        if (System.nanoTime() > deadline) {
+          throw full;
+        }
+        SandboxedPayloadRows.pause(Duration.ofMillis(50));
+      }
+    }
+  }
+
+  private static String listening(String before, String after, String addresses) {
+    return before + "/usr/bin/perl -MIO::Socket::INET -e '" + LISTEN + "' \"$PORT\" " + addresses + " TOKEN" + after;
+  }
+
+  private static GuardedPayload launch(Path scratch, String script, Consumer<String> consumer) throws IOException {
+    return launchOnPort(scratch, SandboxedPayloadRows.freePort(), script, consumer);
+  }
+
+  private static GuardedPayload launchOnPort(Path scratchParameter, int port, String script, Consumer<String> consumer) throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    String token = SandboxedPayloadRows.token();
+    SandboxLaunchRequest request = SandboxedPayloadRows.request(scratch, "root",
+        List.of("/bin/sh", "-c", "PORT=" + port + "; " + script.replace("TOKEN", token)), port);
+    List<String> reported = new CopyOnWriteArrayList<>();
+    List<String> profiles = SandboxedPayloadRows.profiles();
+    List<String> listeners = ListeningPorts.ofThisJvm();
+    SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), message -> {
+      reported.add(message);
+      consumer.accept(message);
+    })
+        .launch(request);
+    return new GuardedPayload(process, scratch.resolve("root.log"), token, reported, profiles, listeners);
+  }
+}

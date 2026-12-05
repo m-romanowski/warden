@@ -25,6 +25,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 @KernelTest
 class OsSandboxedProcessLauncherLinuxPlumbingIsolationTest {
 
+  @TempDir
+  static Path logs;
+
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(60);
   private static final String PAYLOAD_MARKER = "PAYLOAD-RAN";
   private static final String DECOY = "FAKE-DECOY-NOT-REAL-aaaa";
@@ -47,7 +50,7 @@ class OsSandboxedProcessLauncherLinuxPlumbingIsolationTest {
     Path workspaceRoot = tempDirParameter.toRealPath();
     Path decoy = Files.writeString(workspaceRoot.resolve("decoy.txt"), DECOY);
     Path granted = Files.writeString(workspaceRoot.resolve("granted.txt"), GRANTED_MARKER);
-    Path logFile = Files.createTempFile("warden-plumbing-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-plumbing-", ".log");
     String payload = "echo " + PAYLOAD_MARKER + "; cat " + granted + "; cat " + decoy
         + " && echo DECOY-READABLE || echo DECOY-REFUSED"
         + "; cat /etc/passwd && echo UNNAMED-READABLE || echo UNNAMED-REFUSED";
@@ -69,7 +72,7 @@ class OsSandboxedProcessLauncherLinuxPlumbingIsolationTest {
         .build();
 
     try (
-        SandboxedProcess process = new OsSandboxedProcessLauncher()
+        SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
             .launch(request)
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
@@ -97,7 +100,7 @@ class OsSandboxedProcessLauncherLinuxPlumbingIsolationTest {
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path workspaceRoot = tempDirParameter.toRealPath();
-    Path logFile = Files.createTempFile("warden-plumbing-loader-", ".log");
+    Path logFile = Files.createTempFile(logs, "warden-plumbing-loader-", ".log");
     SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "echo " + PAYLOAD_MARKER)
         .sandboxRoot(workspaceRoot)
         .logFile(logFile.toFile())
@@ -108,7 +111,7 @@ class OsSandboxedProcessLauncherLinuxPlumbingIsolationTest {
         .build();
 
     try (
-        SandboxedProcess process = new OsSandboxedProcessLauncher()
+        SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
             .launch(request)
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);

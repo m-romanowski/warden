@@ -4,13 +4,15 @@ import static dev.marcinromanowski.warden.core.ServiceRoutes.DECOY;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.NetworkRule;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Listener;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -20,28 +22,34 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class SeatbeltServiceEgressEnforcementTest {
 
+  private static final String CONTROL = "control";
+  private static final String SANDBOXED = "sandboxed";
+  private static final String UNLISTED = "unlisted";
+  private static final Duration CONTROL_ARRIVAL = Duration.ofSeconds(60);
+
   @Test
-  void theListenerAnswersARequestMadeOutsideTheSandbox() throws IOException {
-    try (Listener listener = Listener.open()) {
+  void listenerAnswersRequestMadeOutsideTheSandbox() throws IOException {
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
       String marker = "unsandboxed-control-" + DECOY;
 
       SandboxExecResult result =
           TestProcesses.run(List.of("/usr/bin/curl", "-sS", "-m", "5", listener.url(marker)));
 
-      assertThat(result.output()).isEqualTo("ok");
+      assertThat(result.output())
+          .isEqualTo("ok");
       assertThat(listener.receivedAfterLateArrivals())
           .anyMatch(request -> request.contains(marker));
     }
   }
 
   @Test
-  void theProxyRefusesTheListenerEvenUnderAHostRuleForIt(@TempDir Path workspaceParameter)
+  void proxyRefusesTheListenerEvenUnderHostRuleNamingIt(@TempDir Path workspaceParameter)
       throws IOException {
     Path workspace = workspaceParameter.toRealPath();
-    try (Listener listener = Listener.open()) {
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
       String marker = "proxy-" + DECOY;
 
-      Outcome outcome =
+      ServiceRouteOutcome outcome =
           ServiceRoutes.launch(
               workspace,
               ServiceRoutes.workspaceRules(workspace),
@@ -72,11 +80,12 @@ class SeatbeltServiceEgressEnforcementTest {
   @Test
   void netcatToTheListenerIsRefused(@TempDir Path workspaceParameter) throws IOException {
     Path workspace = workspaceParameter.toRealPath();
-    try (Listener listener = Listener.open()) {
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
       String marker = "nc-" + DECOY;
 
-      Outcome outcome =
+      ServiceRouteOutcome outcome =
           launch(
+              SeatbeltServiceGrants.DECIDED,
               workspace,
               "printf '"
                   + marker
@@ -87,180 +96,181 @@ class SeatbeltServiceEgressEnforcementTest {
 
       assertThat(listener.receivedAfterLateArrivals())
           .noneMatch(request -> request.contains(marker));
-      assertThat(outcome.exitCode()).hasValueSatisfying(code -> assertThat(code).isNotZero());
+      assertThat(outcome.exitCode())
+          .hasValueSatisfying(code -> assertThat(code)
+              .isNotZero());
     }
   }
 
   @Test
-  void openingAUrlReachesNothing(@TempDir Path workspaceParameter) throws IOException {
+  void openingUrlFromTheSandboxReachesNothingThatOpeningItOutsideReaches(@TempDir Path workspaceParameter)
+      throws IOException {
     Path workspace = workspaceParameter.toRealPath();
-    try (Listener listener = Listener.open()) {
-      String plain = "open-" + DECOY;
-      String byName = "open-a-" + DECOY;
-      String byBundle = "open-b-" + DECOY;
+    try (LaunchedApps _ = LaunchedApps.watch(); ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Function<String, String> route = tag -> "/usr/bin/open " + listener.url("open-" + tag + "-" + DECOY) + "; echo exit=$?;"
+          + " /bin/sleep 2; /usr/bin/open -a Safari " + listener.url("open-a-" + tag + "-" + DECOY) + "; echo exit=$?;"
+          + " /bin/sleep 2; /usr/bin/open -b com.apple.Safari " + listener.url("open-b-" + tag + "-" + DECOY) + "; echo exit=$?";
 
-      Outcome outcome =
-          launch(
-              workspace,
-              "/usr/bin/open "
-                  + listener.url(plain)
-                  + "; echo exit=$?;"
-                  + " /usr/bin/open -a Safari "
-                  + listener.url(byName)
-                  + "; echo exit=$?;"
-                  + " /usr/bin/open -b com.apple.Safari "
-                  + listener.url(byBundle)
-                  + "; echo exit=$?");
-
-      System.out.println("[open] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(
-              request ->
-                  request.contains(plain)
-                      || request.contains(byName)
-                      || request.contains(byBundle));
+      assertRouteReachesOnlyFromOutside(workspace, listener, route, List.of("open-", "open-a-", "open-b-"),
+          underTheDecidedGrants(workspace), ServiceRouteListener.COLD_APP_WINDOW);
     }
   }
 
   @Test
-  void osascriptDrivingAnAppReachesNothing(@TempDir Path workspaceParameter) throws IOException {
-    Path workspace = workspaceParameter.toRealPath();
-    try (Listener listener = Listener.open()) {
-      String viaSystemEvents = "osa-system-events-" + DECOY;
-      String viaFinder = "osa-finder-" + DECOY;
-      String viaTerminal = "osa-terminal-" + DECOY;
-
-      Outcome outcome =
-          launch(
-              workspace,
-              osascript(
-                      "tell application \"System Events\" to do shell script \"/usr/bin/curl -s -m"
-                          + " 3 "
-                          + listener.url(viaSystemEvents)
-                          + "\"")
-                  + osascript(
-                      "tell application \"Finder\" to open location \""
-                          + listener.url(viaFinder)
-                          + "\"")
-                  + osascript(
-                      "tell application \"Terminal\" to do script \"/usr/bin/curl -s -m 3 "
-                          + listener.url(viaTerminal)
-                          + "\""));
-
-      System.out.println("[osascript] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(
-              request ->
-                  request.contains(viaSystemEvents)
-                      || request.contains(viaFinder)
-                      || request.contains(viaTerminal));
-    }
-  }
-
-  @Test
-  void anAppleEventSentWithoutOsascriptReachesNothing(@TempDir Path workspaceParameter)
+  void appleEventToFinderOpensNoUrlFromInsideEvenUnderAnAllowDefaultProfile(@TempDir Path workspaceParameter)
       throws IOException {
     Path workspace = workspaceParameter.toRealPath();
     Path probe = ServiceRoutes.compiledAppleEventProbe(workspace);
-    try (Listener listener = Listener.open()) {
-      String viaFinder = "ae-finder-" + DECOY;
-      String viaTerminal = "ae-terminal-" + DECOY;
+    try (LaunchedApps _ = LaunchedApps.watch(); ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Function<String, String> route = tag -> probe + " com.apple.finder GURL GURL " + listener.url("ae-finder-" + tag + "-" + DECOY);
 
-      Outcome outcome =
-          launch(
-              workspace,
-              probe
-                  + " com.apple.finder GURL GURL "
-                  + listener.url(viaFinder)
-                  + ";"
-                  + probe
-                  + " com.apple.Terminal core dosc '/usr/bin/curl -s -m 3 "
-                  + listener.url(viaTerminal)
-                  + "'");
-
-      System.out.println("[aesend] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(request -> request.contains(viaFinder) || request.contains(viaTerminal));
+      assertRouteReachesOnlyFromOutside(workspace, listener, route, List.of("ae-finder-"), underAllowDefault(workspace),
+          ServiceRouteListener.COLD_APP_WINDOW);
     }
   }
 
   @Test
-  void anInProcessUrlSessionIsRefused(@TempDir Path workspaceParameter) throws IOException {
-    Path workspace = workspaceParameter.toRealPath();
-    Path probe = ServiceRoutes.compiledUrlSessionProbe(workspace);
-    try (Listener listener = Listener.open()) {
-      String marker = "urlsession-ephemeral-" + DECOY;
-
-      Outcome outcome = launch(workspace, probe + " ephemeral " + listener.url(marker));
-
-      System.out.println("[urlsession ephemeral] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(request -> request.contains(marker));
-    }
-  }
-
-  @Test
-  void aBackgroundUrlSessionDownloadReachesNothing(@TempDir Path workspaceParameter)
+  void inProcessUrlSessionFromTheSandboxReachesNothingThatTheSameSessionOutsideReaches(@TempDir Path workspaceParameter)
       throws IOException {
     Path workspace = workspaceParameter.toRealPath();
     Path probe = ServiceRoutes.compiledUrlSessionProbe(workspace);
-    try (Listener listener = Listener.open()) {
-      String marker = "urlsession-background-" + DECOY;
+    Path temporary = ServiceRoutes.perUserTemporaryDirectory();
+    Set<String> before = ServiceRoutes.namesIn(temporary);
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Function<String, String> route = tag -> probe + " ephemeral " + listener.url("urlsession-ephemeral-" + tag + "-" + DECOY);
 
-      Outcome outcome = launch(workspace, probe + " background " + listener.url(marker));
-
-      System.out.println("[urlsession background download] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(request -> request.contains(marker));
-    }
-  }
-
-  @Test
-  void aBackgroundUrlSessionUploadOfAWorkspaceFileReachesNothing(@TempDir Path workspaceParameter)
-      throws IOException {
-    Path workspace = workspaceParameter.toRealPath();
-    Path probe = ServiceRoutes.compiledUrlSessionProbe(workspace);
-    Path body = Files.writeString(workspace.resolve("body.txt"), "upload-body-" + DECOY);
-    try (Listener listener = Listener.open()) {
-      Outcome outcome =
-          launch(workspace, probe + " background " + listener.url("upload") + " " + body);
-
-      System.out.println("[urlsession background upload] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(request -> request.contains("upload-body-" + DECOY));
-    }
-  }
-
-  @Test
-  void aLaunchctlSubmittedCurlReachesNothing(@TempDir Path workspaceParameter) throws IOException {
-    Path workspace = workspaceParameter.toRealPath();
-    String label = "dev.warden.probe.egress." + ProcessHandle.current().pid();
-    try (Listener listener = Listener.open()) {
-      String marker = "launchctl-curl-" + DECOY;
-
-      Outcome outcome =
-          launch(
-              workspace,
-              "/bin/launchctl submit -l "
-                  + label
-                  + " -- /usr/bin/curl -s -m 3 "
-                  + listener.url(marker)
-                  + "; echo exit=$?");
-
-      System.out.println("[launchctl submit] " + outcome);
-      assertThat(listener.receivedAfterLateArrivals())
-          .noneMatch(request -> request.contains(marker));
+      assertRouteReachesOnlyFromOutside(workspace, listener, route, List.of("urlsession-ephemeral-"));
     } finally {
-      TestProcesses.run(List.of("/bin/launchctl", "remove", label));
+      removeDownloadsSince(before, temporary);
+    }
+
+    assertThat(ServiceRoutes.appearedSince(before, temporary))
+        .isEmpty();
+  }
+
+  @Test
+  void backgroundUrlSessionDownloadReachesNothingUnderTheDecidedGrantsThatItReachesUnderEveryService(
+      @TempDir Path workspaceParameter
+  ) throws IOException {
+    Path workspace = workspaceParameter.toRealPath();
+    Path probe = ServiceRoutes.compiledUrlSessionProbe(workspace);
+    Path temporary = ServiceRoutes.perUserTemporaryDirectory();
+    Set<String> before = ServiceRoutes.namesIn(temporary);
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Function<String, String> route = tag -> probe + " background " + listener.url("urlsession-background-" + tag + "-" + DECOY);
+
+      assertTheListRefusesTheRoute(workspace, listener, route, List.of("urlsession-background-"));
+    } finally {
+      removeDownloadsSince(before, temporary);
+    }
+
+    assertThat(ServiceRoutes.appearedSince(before, temporary))
+        .isEmpty();
+  }
+
+  private static void removeDownloadsSince(Set<String> before, Path temporary) throws IOException {
+    ServiceRoutes.removeAppearedSince(before, temporary, name -> name.startsWith("CFNetworkDownload_"));
+  }
+
+  @Test
+  void backgroundUrlSessionUploadOfWorkspaceFileReachesNothingUnderTheDecidedGrantsThatItReachesUnderEveryService(
+      @TempDir Path workspaceParameter
+  ) throws IOException {
+    Path workspace = workspaceParameter.toRealPath();
+    Path probe = ServiceRoutes.compiledUrlSessionProbe(workspace);
+    for (String tag : List.of(CONTROL, SANDBOXED, UNLISTED)) {
+      Files.writeString(workspace.resolve("body-" + tag + ".txt"), "upload-body-" + tag + "-" + DECOY);
+    }
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Function<String, String> route =
+          tag -> probe + " background " + listener.url("upload-" + tag) + " " + workspace.resolve("body-" + tag + ".txt");
+
+      assertTheListRefusesTheRoute(workspace, listener, route, List.of("upload-body-"));
     }
   }
 
-  private static String osascript(String script) {
-    return "/usr/bin/osascript -e '" + script + "'; echo exit=$?;";
+  @Test
+  void launchctlSubmittedCurlReachesNothingFromInsideEvenUnderAnAllowDefaultProfile(@TempDir Path workspaceParameter)
+      throws IOException {
+    Path workspace = workspaceParameter.toRealPath();
+    String label = "dev.warden.probe.egress." + ProcessHandle.current()
+        .pid();
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Function<String, String> route = tag -> "/bin/launchctl submit -l " + label + "." + tag + " -- /usr/bin/curl -s -m 3 "
+          + listener.url("launchctl-curl-" + tag + "-" + DECOY) + "; echo exit=$?";
+
+      assertRouteReachesOnlyFromOutside(workspace, listener, route, List.of("launchctl-curl-"), underAllowDefault(workspace),
+          ServiceRouteListener.LATE_ARRIVAL);
+    } finally {
+      TestProcesses.run(List.of("/bin/launchctl", "remove", label + ".control"));
+      TestProcesses.run(List.of("/bin/launchctl", "remove", label + ".sandboxed"));
+    }
   }
 
-  private static Outcome launch(Path workspace, String script) throws IOException {
+  private static void assertTheListRefusesTheRoute(
+      Path workspace,
+      ServiceRouteListener listener,
+      Function<String, String> route,
+      List<String> markers
+  ) throws IOException {
+    String unlisted = String.valueOf(launch(ServiceGrants.BEFORE_THE_ALLOWLIST, workspace, route.apply(UNLISTED)));
+    System.out.println("[route] every service=" + unlisted);
+
+    assertRouteReachesOnlyFromOutside(workspace, listener, route, markers, underTheDecidedGrants(workspace),
+        ServiceRouteListener.LATE_ARRIVAL);
+    assertThat(markers)
+        .allSatisfy(marker -> assertThat(listener.receivedAfterLateArrivals())
+            .anyMatch(request -> request.contains(marker + UNLISTED + "-" + DECOY)));
+  }
+
+  private static void assertRouteReachesOnlyFromOutside(
+      Path workspace,
+      ServiceRouteListener listener,
+      Function<String, String> route,
+      List<String> markers
+  ) throws IOException {
+    assertRouteReachesOnlyFromOutside(workspace, listener, route, markers, underTheDecidedGrants(workspace),
+        ServiceRouteListener.LATE_ARRIVAL);
+  }
+
+  private static void assertRouteReachesOnlyFromOutside(
+      Path workspace,
+      ServiceRouteListener listener,
+      Function<String, String> route,
+      List<String> markers,
+      SandboxedScript sandbox,
+      Duration sandboxedWindow
+  ) throws IOException {
+    List<String> control = List.of("/bin/sh", "-c", route.apply(CONTROL));
+    Process unsandboxed = TestProcesses.start(control, workspace, Map.of());
+    unsandboxed.getOutputStream()
+        .close();
+    SandboxExecResult outside = TestProcesses.completed(unsandboxed, Duration.ofSeconds(60), control);
+    List<String> controlsArrived = markers.stream()
+        .filter(marker -> listener.receivesWithin(request -> request.contains(marker + CONTROL + "-" + DECOY), CONTROL_ARRIVAL))
+        .toList();
+    String inside = sandbox.run(route.apply(SANDBOXED));
+    List<String> received = listener.receivedAfter(sandboxedWindow);
+    System.out.println("[route] outside=" + outside + " inside=" + inside);
+
+    assertThat(controlsArrived)
+        .isEqualTo(markers);
+    assertThat(markers)
+        .allSatisfy(marker -> assertThat(received)
+            .noneMatch(request -> request.contains(marker + SANDBOXED + "-" + DECOY)));
+  }
+
+  private static SandboxedScript underTheDecidedGrants(Path workspace) {
+    return script -> String.valueOf(launch(SeatbeltServiceGrants.DECIDED, workspace, script));
+  }
+
+  private static SandboxedScript underAllowDefault(Path workspace) {
+    return script -> String.valueOf(ServiceRoutes.runUnderAllowDefault(workspace, List.of("/bin/sh", "-c", script)));
+  }
+
+  private static ServiceRouteOutcome launch(SeatbeltServiceGrants grants, Path workspace, String script) throws IOException {
     return ServiceRoutes.launch(
+        grants,
         workspace,
         ServiceRoutes.workspaceRules(workspace),
         List.of(),

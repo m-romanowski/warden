@@ -8,13 +8,19 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.kernelguard.KernelEnvironment;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -100,6 +106,12 @@ class ProcessStartRefusalTest {
         .isEqualTo(KernelEnvironment.REFUSE_PROCESS_START);
   }
 
+  @Test
+  void refusesEveryProcessStartInEveryTaskButAnEnforcementGate() {
+    assertThat(previous)
+        .isEqualTo(KernelEnvironment.REFUSE_PROCESS_START);
+  }
+
   @ParameterizedTest
   @MethodSource("startSites")
   void refusesBeforeStartingAnythingWhileProcessStartIsRefused(ThrowingCallable start, String siteAndTool, Path tool) {
@@ -118,6 +130,8 @@ class ProcessStartRefusalTest {
       String siteAndTool,
       Path tool
   ) {
+    assertThat(tool)
+        .doesNotExist();
     System.clearProperty(PROCESS_START);
 
     assertThatThrownBy(start)
@@ -131,12 +145,80 @@ class ProcessStartRefusalTest {
   @ParameterizedTest
   @ValueSource(strings = {"", "allow", "REFUSE", "refuse "})
   void triesTheStartWhateverElseThePropertySays(String value) {
+    Path helper = UNREACHABLE.resolve("helper");
+    assertThat(helper)
+        .doesNotExist();
     System.setProperty(PROCESS_START, value);
 
-    assertThatThrownBy(() -> PrivilegedProcesses.start(List.of(UNREACHABLE.resolve("helper")
-        .toString())))
+    assertThatThrownBy(() -> PrivilegedProcesses.start(List.of(helper.toString())))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageStartingWith("Failed to start")
         .hasCauseInstanceOf(IOException.class);
+  }
+
+  @Test
+  void linuxLaunchIsRefusedBeforeItChecksTheInstallOrOpensItsSession(@TempDir Path scratch) {
+    System.setProperty(PROCESS_START, KernelEnvironment.REFUSE_PROCESS_START);
+    List<String> diagnostics = new ArrayList<>();
+    BwrapSandboxedProcessLauncher launcher = TestHostTools.trustedLauncher(diagnostics::add, new KernelBwrapLaunchHost());
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(scratch)
+        .logFile(scratch.resolve("launch.log")
+            .toFile())
+        .build();
+
+    assertThatThrownBy(() -> launcher.launch(request))
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("warden.processStart=refuse forbids BwrapSandboxedProcessLauncher starting bwrap")
+        .hasNoSuppressedExceptions();
+    assertThat(diagnostics)
+        .isEmpty();
+  }
+
+  @Test
+  @EnabledOnOs(OS.MAC)
+  void macOsLaunchIsRefusedBeforeItStartsItsProxy() {
+    System.setProperty(PROCESS_START, KernelEnvironment.REFUSE_PROCESS_START);
+    List<String> diagnostics = new ArrayList<>();
+
+    assertThatThrownBy(() -> new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), diagnostics::add).launch(unreachableRequest()))
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("warden.processStart=refuse forbids OsSandboxedProcessLauncher starting sandbox-exec")
+        .hasNoSuppressedExceptions();
+    assertThat(diagnostics)
+        .isEmpty();
+  }
+
+  @Test
+  void jvmForkedWithTheMarkerInItsEnvironmentReadsAsGateExactlyWhereTheMachinePermitsKernelWorkAndIsNeverRefused(
+      @TempDir Path scratch
+  ) throws IOException {
+    List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+        .toString(), "-cp", System.getProperty("java.class.path"), ForkedMarkerProbe.class.getName());
+
+    String output = TestProcesses.completed(TestProcesses.start(command, scratch, Map.of("JAVA_TOOL_OPTIONS",
+        "-D" + KernelEnvironment.ENFORCEMENT_GATE_PROPERTY + "=" + KernelEnvironment.IN_ENFORCEMENT_GATE)), Duration.ofSeconds(60),
+        command)
+        .output();
+
+    assertThat(output.lines()
+        .filter(line -> line.startsWith("kernelToolStarts="))
+        .toList())
+        .containsExactly("kernelToolStarts=" + KernelEnvironment.permitsKernelWork() + " processStart=null production=unrefused");
+  }
+
+  @Test
+  void jvmForkedWithNoMarkerReadsAsNoGateAndLeavesTheProductionLauncherUnrefused(@TempDir Path scratch) throws IOException {
+    List<String> command = List.of("/usr/bin/env", "-u", "JAVA_TOOL_OPTIONS", "-u", "JDK_JAVA_OPTIONS", "-u", "_JAVA_OPTIONS",
+        Path.of(System.getProperty("java.home"), "bin", "java")
+            .toString(), "-cp", System.getProperty("java.class.path"), ForkedMarkerProbe.class.getName());
+
+    String output = TestProcesses.completed(TestProcesses.start(command, scratch, Map.of()), Duration.ofSeconds(60), command)
+        .output();
+
+    assertThat(output.lines()
+        .filter(line -> line.startsWith("kernelToolStarts="))
+        .toList())
+        .containsExactly("kernelToolStarts=false processStart=null production=unrefused");
   }
 }

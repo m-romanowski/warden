@@ -5,8 +5,10 @@ import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,12 +31,14 @@ final class SeatbeltProfileGenerator {
   private static final String ONLY_SYMBOLIC_LINK = "(vnode-type SYMLINK)";
   private static final String EVERY_VNODE_TYPE = "";
   private static final String ANYTHING_BUT_DIRECTORY = "(require-not (vnode-type DIRECTORY))";
+  private static final String WAY_TO_GRANT_REASON = "a directory on the way to a grant";
+  private static final String TREE_ROOT_REASON = "the root of a granted tree";
 
   private static final String PROFILE_HEADER = "(version 1)\n(deny default)\n";
   private static final String BOOTSTRAP_ALLOWANCES =
       """
       (allow file-read-data (literal "/") (literal "/dev"))
-      (allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc"))
+      (allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc") (literal "/private/var/select/sh"))
       (allow file-read* (subpath "/bin") \
       (subpath "/usr/bin") (subpath "/usr/lib") \
       (subpath "/usr/share") (subpath "/System/Library") (subpath "/private/var/db/dyld") \
@@ -47,85 +51,39 @@ final class SeatbeltProfileGenerator {
       (allow process-fork)
       (allow process-exec (subpath "/bin") (subpath "/usr/bin"))
       (allow sysctl-read)
+      (deny sysctl-read (sysctl-name-prefix "kern.procargs") (with errno EINVAL))
+      (deny sysctl-read (sysctl-name-regex #"^net\\..*pcblist"))
+      (deny process-info*)
+      (allow process-info* (target same-sandbox))
+      (deny syscall-unix (syscall-number 459))
+      (deny sysctl-read (sysctl-name-prefix "kern.skywalk.stats."))
+      (deny sysctl-read (sysctl-name-prefix "net.cfil."))
+      (deny sysctl-read (sysctl-name-prefix "debug.bpf"))
+      (deny sysctl-read (sysctl-name-prefix "net.link.generic.system.get_ports_used"))
+      (allow process-info-listpids)
       """;
-  private static final String UNRESTRICTED_SERVICES =
-      """
-      ; mach-lookup/iokit-open are unrestricted in this phase - a known, accepted gap, not solved
-      ; here. Restricting mach-lookup to an explicit service allowlist is real follow-up work.
-      (allow mach-lookup)
-      (allow iokit-open)
-      """;
-  private static final String REPORTED_SERVICES =
-      """
-      (allow mach-lookup (with report))
-      (allow iokit-open (with report))
-      """;
-
-  private static final String PROTOTYPE_SERVICES =
-      """
-      (allow mach-lookup (global-name "com.apple.logd") (global-name "com.apple.system.notification_center") \
-      (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.cfprefsd.daemon") \
-      (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.SystemConfiguration.configd"))
-      """;
-
-  @SuppressWarnings("mainNestedTypeOwnFile")
-  enum ServiceAccess { UNRESTRICTED, REPORTED, PROTOTYPE }
-
-  static volatile ServiceAccess serviceAccess = ServiceAccess.PROTOTYPE;
-
-  static volatile String withoutService = null;
-
-  static volatile String withExtraServices = null;
-
-  static volatile String signalTarget = "self";
 
   private SeatbeltProfileGenerator() {
   }
 
-  private static String prototypeWithout(String names) {
-    String services = PROTOTYPE_SERVICES;
-    if (names == null) {
-      return services;
-    }
-    for (String name : names.split(",")) {
-      services = services
-          .replace(" (global-name \"" + name + "\")", "")
-          .replace("(global-name \"" + name + "\") ", "");
-    }
-    return services;
-  }
-
-  private static String extraServices(String names) {
-    if (names == null) {
-      return "";
-    }
-    StringBuilder clause = new StringBuilder("(allow mach-lookup");
-    for (String name : names.split(",")) {
-      clause.append(" (global-name \"");
-      clause.append(name);
-      clause.append("\")");
-    }
-    clause.append(")\n");
-    return clause.toString();
-  }
-
-  static String generate(List<FilesystemRule> filesystemRules, int proxyPort, Optional<Integer> listenPort) {
+  static String generate(
+      List<FilesystemRule> filesystemRules,
+      int proxyPort,
+      Optional<Integer> listenPort,
+      SeatbeltServiceGrants serviceGrants,
+      SeatbeltFilePlace ownFiles
+  ) {
+    Preconditions.nonNull(serviceGrants, "serviceGrants");
+    Preconditions.nonNull(ownFiles, "ownFiles");
     SpellingExpansion expansion = ResolvedDenySpellings.withEverySpellingThisMachinePresents(
         List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules"))
     );
     List<FilesystemRule> requiredRules = expansion.all();
     requireEveryDenyMediatesSomething(requiredRules);
     StringBuilder profile = new StringBuilder(PROFILE_HEADER);
-    profile.append('\n');
-    profile.append(BOOTSTRAP_ALLOWANCES);
-    profile.append("(allow signal (target ");
-    profile.append(signalTarget);
-    profile.append("))\n");
-    profile.append(switch (serviceAccess) {
-      case UNRESTRICTED -> UNRESTRICTED_SERVICES;
-      case REPORTED -> REPORTED_SERVICES;
-      case PROTOTYPE -> prototypeWithout(withoutService) + extraServices(withExtraServices);
-    });
+    profile.append('\n')
+        .append(BOOTSTRAP_ALLOWANCES);
+    appendServiceClauses(profile, serviceGrants);
     profile.append('\n');
     appendReadClauses(profile, requiredRules);
     profile.append('\n');
@@ -136,11 +94,38 @@ final class SeatbeltProfileGenerator {
     appendFilesystemClauses(profile, requiredRules, AccessKind.WRITE, WRITE_OPERATION);
     profile.append('\n');
     appendFilesystemClauses(profile, requiredRules, AccessKind.EXECUTE, "process-exec");
+    profile.append('\n')
+        .append(ownFiles.deny());
     int requiredProxyPort = requirePositivePort(proxyPort, "proxyPort");
     Optional<Integer> requiredListenPort = requireOptionalPositivePort(listenPort, "listenPort");
     profile.append('\n')
         .append(networkClauses(requiredProxyPort, requiredListenPort));
     return profile.toString();
+  }
+
+  private static void appendServiceClauses(StringBuilder profile, SeatbeltServiceGrants grants) {
+    profile.append("(allow signal (target ")
+        .append(grants.signalTarget()
+            .sbplName())
+        .append("))\n");
+    profile.append(switch (grants.scope()) {
+      case EVERY_SERVICE -> "(allow mach-lookup)\n(allow iokit-open)\n";
+      case NAMED_SERVICES -> namedLookups(grants.machServices());
+    });
+  }
+
+  private static String namedLookups(List<String> services) {
+    if (services.isEmpty()) {
+      return "";
+    }
+    StringBuilder clause = new StringBuilder("(allow mach-lookup");
+    for (String service : services) {
+      clause.append(" (global-name \"")
+          .append(service)
+          .append("\")");
+    }
+    return clause.append(")\n")
+        .toString();
   }
 
   private static void appendFilesystemClauses(
@@ -162,23 +147,26 @@ final class SeatbeltProfileGenerator {
   }
 
   private static List<FilesystemRule> emissionOrder(List<FilesystemRule> rules) {
-    List<FilesystemRule> ordinaryAllows = new ArrayList<>();
-    List<FilesystemRule> denies = new ArrayList<>();
-    List<FilesystemRule> exceptions = new ArrayList<>();
-    for (FilesystemRule rule : rules) {
-      if (rule.decision() == Decision.ALLOW_EXCEPTION) {
-        exceptions.add(rule);
-      } else if (effectiveDecisionIsAllow(rule.decision())) {
-        ordinaryAllows.add(rule);
-      } else {
-        denies.add(rule);
-      }
-    }
-    List<FilesystemRule> ordered = new ArrayList<>(rules.size());
-    ordered.addAll(ordinaryAllows);
-    ordered.addAll(denies);
-    ordered.addAll(exceptions);
+    List<FilesystemRule> ordered = new ArrayList<>(ordinaryAllows(rules));
+    ordered.addAll(deniesThenExceptions(rules));
     return ordered;
+  }
+
+  private static List<FilesystemRule> ordinaryAllows(List<FilesystemRule> rules) {
+    return rules.stream()
+        .filter(rule -> rule.decision() == Decision.ALLOW)
+        .toList();
+  }
+
+  private static List<FilesystemRule> deniesThenExceptions(List<FilesystemRule> rules) {
+    List<FilesystemRule> later = new ArrayList<>();
+    rules.stream()
+        .filter(rule -> !effectiveDecisionIsAllow(rule.decision()))
+        .forEach(later::add);
+    rules.stream()
+        .filter(rule -> rule.decision() == Decision.ALLOW_EXCEPTION)
+        .forEach(later::add);
+    return later;
   }
 
   private static void appendReadDenyUnlinkClauses(StringBuilder profile, SpellingExpansion expansion) {
@@ -285,15 +273,79 @@ final class SeatbeltProfileGenerator {
   }
 
   private static void appendReadClauses(StringBuilder profile, List<FilesystemRule> rules) {
-    for (FilesystemRule rule : emissionOrder(rules)) {
-      Set<AccessKind> kinds = rule.accessKinds();
-      if (kinds.contains(AccessKind.READ)) {
-        appendClause(profile, rule, READ_OPERATION);
-        appendLeafReadClauses(profile, rule);
-      } else if (kinds.contains(AccessKind.EXTERNAL_DIRECTORY)) {
-        appendAddressClauses(profile, rule);
+    List<FilesystemRule> ordinaryAllows = ordinaryAllows(rules);
+    ordinaryAllows.forEach(rule -> appendReadClause(profile, rule));
+    appendTreeRootReadClauses(profile, ordinaryAllows);
+    appendDirectoriesOnTheWayClauses(profile, ordinaryAllows);
+    deniesThenExceptions(rules)
+        .forEach(rule -> appendReadClause(profile, rule));
+  }
+
+  private static void appendReadClause(StringBuilder profile, FilesystemRule rule) {
+    Set<AccessKind> kinds = rule.accessKinds();
+    if (kinds.contains(AccessKind.READ)) {
+      appendClause(profile, rule, READ_OPERATION);
+      appendLeafReadClauses(profile, rule);
+    } else if (kinds.contains(AccessKind.EXTERNAL_DIRECTORY)) {
+      appendAddressClauses(profile, rule);
+    }
+  }
+
+  private static void appendTreeRootReadClauses(StringBuilder profile, List<FilesystemRule> ordinaryAllows) {
+    Set<RulePath> containers = new LinkedHashSet<>();
+    for (FilesystemRule rule : ordinaryAllows) {
+      if (rule.accessKinds()
+          .contains(AccessKind.READ)) {
+        rule.target()
+            .subtreeContainer()
+            .ifPresent(containers::add);
       }
     }
+    for (RulePath container : containers) {
+      appendDirectoryAllow(profile, READ_OPERATION, SeatbeltGlobTranslator.toRegex(container), TREE_ROOT_REASON);
+    }
+  }
+
+  private static void appendDirectoriesOnTheWayClauses(StringBuilder profile, List<FilesystemRule> ordinaryAllows) {
+    Set<Path> directories = new LinkedHashSet<>();
+    for (FilesystemRule rule : ordinaryAllows) {
+      if (!mediatesAnythingHere(rule)) {
+        continue;
+      }
+      for (Path directory = firstDirectoryOnTheWay(rule); directory != null; directory = directory.getParent()) {
+        directories.add(directory);
+      }
+    }
+    for (Path directory : directories) {
+      appendDirectoryAllow(profile, METADATA_OPERATION, SeatbeltGlobTranslator.toRegex(RulePath.literal(directory)), WAY_TO_GRANT_REASON);
+    }
+  }
+
+  private static Path firstDirectoryOnTheWay(FilesystemRule rule) {
+    Path prefix = rule.target()
+        .pathPrefixSpelledLiterally();
+    boolean readsItsOwnMetadata = rule.target()
+        .namesOneExactPath() && rule.accessKinds()
+        .contains(AccessKind.READ) && spelledAsItsNormalisedPath(rule.target());
+    return readsItsOwnMetadata ? prefix.getParent() : prefix;
+  }
+
+  private static boolean spelledAsItsNormalisedPath(RulePath exactPath) {
+    return ExactPathSpelling.of(exactPath)
+        .equals(exactPath.onlyPathNamed()
+            .toString());
+  }
+
+  private static void appendDirectoryAllow(StringBuilder profile, String sbplOperation, String regex, String reason) {
+    profile.append("(allow ")
+        .append(sbplOperation)
+        .append(" (require-all (regex #\"")
+        .append(regex)
+        .append("\") ")
+        .append(DIRECTORY_ONLY)
+        .append(")) ; ")
+        .append(reason)
+        .append('\n');
   }
 
   private static void appendLeafReadClauses(StringBuilder profile, FilesystemRule rule) {

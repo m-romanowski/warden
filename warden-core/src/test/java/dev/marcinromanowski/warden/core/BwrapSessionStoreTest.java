@@ -11,6 +11,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
 @EnabledOnOs(OS.LINUX)
 @KernelTest
@@ -28,12 +30,13 @@ class BwrapSessionStoreTest {
   private static final int OTHER_WRITE_MODE_BIT = 0b000_000_010;
   private static final Duration CONCURRENT_SWEEP_DURATION = Duration.ofSeconds(3);
   private static final int MINIMUM_SESSIONS_OPENED = 20;
+  private static final Duration FRESH_JVM_LIMIT = Duration.ofSeconds(120);
 
   @Test
   void keepsTheSessionSomewhereNoOtherLocalUserCanWrite() throws IOException {
     String sessionId = newSessionId();
 
-    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
+    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO)) {
       assertThat(modeOf(BwrapSessionStore.SESSIONS_DIRECTORY) & OTHER_WRITE_MODE_BIT)
           .isZero();
       assertThat(session.toolsDirectory())
@@ -50,7 +53,7 @@ class BwrapSessionStoreTest {
     Files.writeString(lock, "");
     Files.setPosixFilePermissions(lock, PosixFilePermissions.fromString("rw-rw-rw-"));
 
-    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
+    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO)) {
       assertThat(session.root())
           .isDirectory();
       assertThat(Files.getPosixFilePermissions(lock))
@@ -65,7 +68,7 @@ class BwrapSessionStoreTest {
   void createsEverySessionDirectoryReachableByItsOwnerAlone() throws IOException {
     String sessionId = newSessionId();
 
-    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
+    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO)) {
       assertThat(List.of(session.root(), session.sessionDirectory(), session.toolsDirectory()))
           .allSatisfy(directory -> assertThat(Files.getPosixFilePermissions(directory))
               .containsExactlyInAnyOrder(
@@ -80,7 +83,7 @@ class BwrapSessionStoreTest {
   @Test
   void removesTheSessionPolicyOnCloseEvenWhenNothingEverHeldTheHandleToIt() throws IOException {
     String sessionId = newSessionId();
-    BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults());
+    BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO);
     TestProcesses.run(helperCommand("load", sessionId), "  /** r,\n");
     assertThat(loadedProfileNames())
         .contains("warden-sandbox-" + sessionId);
@@ -96,7 +99,7 @@ class BwrapSessionStoreTest {
   @Test
   void closesTheSessionWhosePolicyNeverReachedTheKernel() {
     String sessionId = newSessionId();
-    BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults());
+    BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO);
 
     session.close();
 
@@ -112,12 +115,56 @@ class BwrapSessionStoreTest {
     assertThat(loadedProfileNames())
         .contains("warden-sandbox-" + abandoned);
 
-    BwrapSessionStore.sweep(_ -> {});
+    BwrapSessionStore.sweep(_ -> {}, TestHostTools.SUDO);
 
     assertThat(loadedProfileNames())
         .doesNotContain("warden-sandbox-" + abandoned);
     assertThat(BwrapSessionStore.SESSIONS_DIRECTORY.resolve(abandoned))
         .doesNotExist();
+  }
+
+  @Test
+  void firstSessionOfFreshJvmReclaimsTheSessionAnEarlierLaunchAbandoned(@TempDir Path scratch) throws IOException {
+    String abandoned = newSessionId();
+    Path abandonedRoot = BwrapSessionStore.SESSIONS_DIRECTORY.resolve(abandoned);
+    BwrapSessionStore.abandon(BwrapSessionStore.openAt(abandonedRoot, lock -> new BwrapSession(abandonedRoot, lock,
+        SandboxTimeouts.defaults(), _ -> {}, TestHostTools.SUDO)));
+    List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+        .toString(), "-cp", System.getProperty("java.class.path"), SessionOpenProbe.class.getName());
+
+    try {
+      String output = TestProcesses.completed(TestProcesses.start(command, scratch, Map.of()), FRESH_JVM_LIMIT, command)
+          .output();
+
+      assertThat(output.lines())
+          .contains("diagnostic reclaimed abandoned sandbox session " + abandoned);
+      assertThat(LinuxSessionState.sessionEntries())
+          .doesNotContain(abandoned, abandoned + ".lock");
+    } finally {
+      BwrapSessionStore.sweep(_ -> {}, TestHostTools.SUDO);
+    }
+  }
+
+  @Test
+  void consumerFailingOnTheSweepFailsTheFirstOpenOfJvmWithItsOwnFailureAndTheNextRuns(@TempDir Path scratch) throws IOException {
+    String abandoned = newSessionId();
+    Path abandonedRoot = BwrapSessionStore.SESSIONS_DIRECTORY.resolve(abandoned);
+    BwrapSessionStore.abandon(BwrapSessionStore.openAt(abandonedRoot, lock -> new BwrapSession(abandonedRoot, lock,
+        SandboxTimeouts.defaults(), _ -> {}, TestHostTools.SUDO)));
+    List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+        .toString(), "-cp", System.getProperty("java.class.path"), SessionOpenFailingConsumerProbe.class.getName());
+
+    try {
+      String output = TestProcesses.completed(TestProcesses.start(command, scratch, Map.of()), FRESH_JVM_LIMIT, command)
+          .output();
+
+      assertThat(output.lines())
+          .contains("first open failed consumer refused reclaimed abandoned sandbox session " + abandoned, "second open ran");
+      assertThat(LinuxSessionState.sessionEntries())
+          .doesNotContain(abandoned, abandoned + ".lock");
+    } finally {
+      BwrapSessionStore.sweep(_ -> {}, TestHostTools.SUDO);
+    }
   }
 
   @Test
@@ -130,7 +177,7 @@ class BwrapSessionStoreTest {
       assertThat(holder.waitFor(2, TimeUnit.SECONDS))
           .isFalse();
 
-      BwrapSessionStore.sweep(_ -> {});
+      BwrapSessionStore.sweep(_ -> {}, TestHostTools.SUDO);
 
       assertThat(root)
           .exists();
@@ -151,7 +198,7 @@ class BwrapSessionStoreTest {
       int opened = 0;
       while (System.nanoTime() < deadline) {
         String sessionId = newSessionId();
-        try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
+        try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO)) {
           assertThat(session.sessionDirectory())
               .isDirectory();
           opened++;

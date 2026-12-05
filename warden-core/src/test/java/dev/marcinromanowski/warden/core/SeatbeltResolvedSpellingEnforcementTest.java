@@ -667,7 +667,7 @@ class SeatbeltResolvedSpellingEnforcementTest {
   }
 
   private static Path writtenProfile(Path base, List<FilesystemRule> rules) throws IOException {
-    String profile = SeatbeltProfileGenerator.generate(rules, PROXY_PORT, Optional.empty());
+    String profile = SeatbeltProfiles.generate(rules, PROXY_PORT, Optional.empty(), SeatbeltServiceGrants.DECIDED);
     Path profilePath = base.resolve("profile-" + UUID.randomUUID() + ".sb");
     Files.writeString(profilePath, profile);
     return profilePath;

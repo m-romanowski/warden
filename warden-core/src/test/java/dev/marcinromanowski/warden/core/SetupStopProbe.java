@@ -1,0 +1,120 @@
+package dev.marcinromanowski.warden.core;
+
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.RulePath;
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import dev.marcinromanowski.warden.api.SandboxedProcess;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
+
+final class SetupStopProbe {
+
+  static final String GROUP = "group ";
+  static final String LAUNCHING = "launching";
+  static final String OUTCOME = "outcome ";
+  static final String MARKER = "ran";
+  static final String PID = "pid ";
+  static final String NONE = "-";
+  private static final Duration SAMPLING_PAUSE = Duration.ofMillis(5);
+
+  private SetupStopProbe() {
+  }
+
+  static CountedAndWall countedAndWall(List<Long> readings, Duration bound) {
+    if (readings.isEmpty()) {
+      return new CountedAndWall(Duration.ZERO, Duration.ZERO);
+    }
+    Iterator<Long> replayed = readings.iterator();
+    SampledClock clock = new SampledClock(replayed::next, bound);
+    long counted = 0;
+    while (replayed.hasNext()) {
+      counted = clock.sample();
+    }
+    return new CountedAndWall(Duration.ofNanos(counted), Duration.ofNanos(readings.getLast() - readings.getFirst()));
+  }
+
+  static void main(String[] arguments) throws Exception {
+    Path scratch = Path.of(arguments[0]);
+    int mounts = Integer.parseInt(arguments[1]);
+    Duration bound = Duration.ofSeconds(Long.parseLong(arguments[2]));
+    Duration privileged = Duration.ofSeconds(Long.parseLong(arguments[3]));
+    Path root = Files.createDirectories(scratch.resolve("root"));
+    Path mounted = Files.createDirectories(scratch.resolve("mounts"));
+    SandboxLaunchRequestBuilder builder = SandboxLaunchRequest.command("/bin/sh", "-c", "echo ran > " + MARKER + "; exit 3")
+        .sandboxRoot(root)
+        .workingDirectory(root.toFile())
+        .logFile(scratch.resolve("launch.log")
+            .toFile())
+        .filesystemRule(FilesystemRule.allow(RulePath.tree(root), "markers", AccessKind.READ, AccessKind.WRITE))
+        .timeouts(SandboxTimeouts.defaults()
+            .withPayloadStart(bound)
+            .withPrivilegedCommand(privileged));
+    for (int mount = 0; mount < mounts; mount++) {
+      builder.mountReadOnly(Files.createDirectories(mounted.resolve("m" + mount)));
+    }
+    String stat = Files.readString(Path.of("/proc/self/stat"));
+    System.out.println(GROUP + stat.substring(stat.lastIndexOf(')') + 2)
+        .split(" ")[2]);
+    System.out.println(PID + ProcessHandle.current()
+        .pid());
+    System.out.flush();
+    if (!arguments[5].equals(NONE)) {
+      Path go = Path.of(arguments[5]);
+      while (!Files.exists(go)) {
+        Thread.sleep(10);
+      }
+    }
+    if (!arguments[4].equals(NONE)) {
+      builder.mountReadOnly(Path.of(arguments[4]));
+    }
+    SandboxLaunchRequest request = builder.build();
+    AtomicLong largestGap = new AtomicLong();
+    Thread.ofPlatform()
+        .daemon()
+        .start(() -> {
+          long last = System.nanoTime();
+          while (true) {
+            LockSupport.parkNanos(SAMPLING_PAUSE.toNanos());
+            long now = System.nanoTime();
+            largestGap.accumulateAndGet(now - last, Math::max);
+            last = now;
+          }
+        });
+    System.out.println(LAUNCHING);
+    System.out.flush();
+    long began = System.nanoTime();
+    String outcome;
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {});
+    try (SandboxedProcess process = new BwrapSandboxedProcessLauncher(TestHostTools.linux(), _ -> {}, host)
+        .launch(request)) {
+      long returned = System.nanoTime() - began;
+      boolean ended = process.waitFor(Duration.ofSeconds(30));
+      outcome = "accepted ms=" + Duration.ofNanos(returned)
+          .toMillis() + " ended=" + ended + " exit=" + process.exitCode()
+          .map(String::valueOf)
+          .orElse("none");
+    } catch (SandboxEstablishmentException refused) {
+      outcome = "refused ms=" + Duration.ofNanos(System.nanoTime() - began)
+          .toMillis() + " " + refused.getMessage();
+    }
+    CountedAndWall counted = countedAndWall(host.timeReadings(), bound);
+    System.out.println(OUTCOME + outcome + " counted-ms=" + counted.counted()
+        .toMillis() + " wall-ms=" + counted.wall()
+        .toMillis() + " gap-ms="
+        + Duration.ofNanos(largestGap.get())
+        .toMillis() + " marker=" + Files.exists(root.resolve(MARKER)) + " session=" + (host.session() == null ? "none"
+        : host.sessionId()));
+    System.out.flush();
+    Runtime.getRuntime()
+        .halt(0);
+  }
+}

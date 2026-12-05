@@ -9,6 +9,8 @@ allow and one narrower deny, print the result.
 ./gradlew :examples:warden-example-simple:run
 ```
 
+The `run` task starts the JVM with `--enable-native-access=ALL-UNNAMED`, which warden's Linux launcher needs.
+
 ## What the sample does and why
 
 - the workspace goes through `toRealPath()` before any rule is built, because on macOS an `ALLOW`

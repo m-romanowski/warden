@@ -45,13 +45,13 @@ class WardenExampleSimpleTest {
 
     SandboxLaunchRequest request = SandboxLaunchRequest.command(
         "/bin/sh", "-c",
-        "cat '" + allowedFile + "' 2>&1; echo " + SECTION_SEPARATOR + "; cat '" + deniedFile + "' 2>&1"
+        "ls '" + workspace + "' 2>&1; echo " + SECTION_SEPARATOR + "; cat '" + allowedFile + "' 2>&1; echo " + SECTION_SEPARATOR
+            + "; cat '" + deniedFile + "' 2>&1"
     )
         .sandboxRoot(workspace)
         .workingDirectory(workspace.toFile())
         .logFile(logFile.toFile())
         .filesystemRule(FilesystemRule.deny(RulePath.literal(deniedFile), "test: denied file", AccessKind.READ))
-        .filesystemRule(FilesystemRule.allow(RulePath.literal(workspace), "test: workspace root itself, for traversal", AccessKind.READ))
         .filesystemRule(FilesystemRule.allow(
             RulePath.tree(workspace),
             "test: everything inside the workspace",
@@ -61,17 +61,21 @@ class WardenExampleSimpleTest {
         .build();
 
     try (
-        SandboxedProcess process = new OsSandboxedProcessLauncher()
+        SandboxedProcess process = new OsSandboxedProcessLauncher(Main.hostTools())
             .launch(request)
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
       String output = Files.readString(logFile);
       assertThat(new LaunchCompletion(finished, output))
           .hasFieldOrPropertyWithValue("finished", true);
-      String[] sections = output.split(SECTION_SEPARATOR, 2);
-      assertThat(output)
-          .containsSubsequence("hello from an allowed file", SECTION_SEPARATOR);
+      String[] sections = output.split(SECTION_SEPARATOR, 3);
+      assertThat(sections)
+          .hasSize(3);
+      assertThat(sections[0])
+          .contains("allowed.txt");
       assertThat(sections[1])
+          .contains("hello from an allowed file");
+      assertThat(sections[2])
           .doesNotContain("TOP-SECRET");
     }
   }

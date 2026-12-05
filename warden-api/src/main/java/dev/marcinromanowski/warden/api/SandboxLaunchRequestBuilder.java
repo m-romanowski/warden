@@ -5,9 +5,11 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** Builds a {@link SandboxLaunchRequest}. Start with {@link SandboxLaunchRequest#command(String...)}. */
 public final class SandboxLaunchRequestBuilder {
@@ -15,6 +17,7 @@ public final class SandboxLaunchRequestBuilder {
   private final List<String> command;
   private File workDir;
   private final Map<String, String> environmentVariables = new LinkedHashMap<>();
+  private final Set<String> inheritedEnvironmentVariables = new LinkedHashSet<>();
   private File logOutputFile;
   private final List<FilesystemRule> filesystemRules = new ArrayList<>();
   private final List<NetworkRule> networkRules = new ArrayList<>();
@@ -46,6 +49,18 @@ public final class SandboxLaunchRequestBuilder {
         Preconditions.nonBlank(key, "key"),
         Preconditions.nonBlank(value, "value")
     );
+    return this;
+  }
+
+  /**
+   * Names variables of the launching JVM's environment the child process gets besides
+   * {@link SandboxLaunchRequest#DEFAULT_INHERITED_ENVIRONMENT_VARIABLES}. A name is exact and there
+   * is no pattern. A variable the JVM lacks stays absent, and {@link #environment(Map)} wins over
+   * an inherited value. {@code environment(System.getenv())} would hand the child process every
+   * variable of the JVM.
+   */
+  public SandboxLaunchRequestBuilder inheritEnvironment(String... names) {
+    this.inheritedEnvironmentVariables.addAll(List.of(Preconditions.nonNull(names, "names")));
     return this;
   }
 
@@ -152,7 +167,9 @@ public final class SandboxLaunchRequestBuilder {
    * @throws IllegalStateException if {@link #logFile(File)} or {@link #sandboxRoot(Path)} was
    *     never called
    * @throws IllegalArgumentException if a declared mount duplicates another one, or is the
-   *     sandbox root or an ancestor of it
+   *     sandbox root or an ancestor of it, if the name of an environment variable holds an
+   *     {@code '='}, or if a name to inherit is not one letters, digits and underscores spell, is
+   *     {@code PWD} or a proxy variable, or on macOS starts with {@code DYLD_}
    */
   public SandboxLaunchRequest build() {
     if (logOutputFile == null) {
@@ -165,6 +182,7 @@ public final class SandboxLaunchRequestBuilder {
         command,
         workDir,
         environmentVariables,
+        inheritedEnvironmentVariables,
         logOutputFile,
         filesystemRules,
         networkRules,

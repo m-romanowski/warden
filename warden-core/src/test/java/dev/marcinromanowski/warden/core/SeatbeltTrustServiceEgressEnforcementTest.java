@@ -3,22 +3,15 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.FilesystemRule;
-import dev.marcinromanowski.warden.core.SeatbeltProfileGenerator.ServiceAccess;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Listener;
-import dev.marcinromanowski.warden.core.ServiceRoutes.Outcome;
-import dev.marcinromanowski.warden.core.TlsProbeServer.Credentials;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -29,9 +22,6 @@ import org.junit.jupiter.api.io.TempDir;
 class SeatbeltTrustServiceEgressEnforcementTest {
 
   private static final String TRUSTD = "com.apple.trustd.agent";
-  private static final String PYTHON = "/opt/homebrew/bin/python3";
-  private static final String GO_ROOT = "/Users/admin/services-tests/go";
-  private static final String GO = GO_ROOT + "/bin/go";
   private static final String TRUST_PROBE =
       """
       #import <Foundation/Foundation.h>
@@ -110,209 +100,205 @@ class SeatbeltTrustServiceEgressEnforcementTest {
       unset HTTP_PROXY HTTPS_PROXY; export PROBE_PORT=$P
       """;
 
-  private ServiceAccess previousAccess;
-  private String previousExtraServices;
-
-  @BeforeEach
-  void rememberProfileSettings() {
-    previousAccess = SeatbeltProfileGenerator.serviceAccess;
-    previousExtraServices = SeatbeltProfileGenerator.withExtraServices;
-  }
-
-  @AfterEach
-  void restoreProfileSettings() {
-    SeatbeltProfileGenerator.serviceAccess = previousAccess;
-    SeatbeltProfileGenerator.withExtraServices = previousExtraServices;
+  @Test
+  void decidedGrantsLeaveTrustdOut() {
+    assertThat(SeatbeltServiceGrants.DECIDED.machServices())
+        .doesNotContain(TRUSTD);
   }
 
   @Test
-  void grantingTrustdLetsCertificateVerificationBypassTheProxy(@TempDir Path scratchParameter)
-      throws IOException {
+  void trustdFetchesCertificateMetadataForThePayloadOutsideTheProxy(@TempDir Path scratchParameter) throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    Path probe =
-        ServiceRoutes.compile(
-            scratch, "security-trust-probe", TRUST_PROBE, "-framework", "Security");
+    Path probe = ServiceRoutes.compile(scratch, "security-trust-probe", TRUST_PROBE, "-framework", "Security");
 
-    List<String> controlTraffic;
-    try (Listener listener = Listener.open()) {
-      Credentials credentials =
-          TlsProbeServer.issue(
-              Files.createDirectory(scratch.resolve("control-credentials")),
-              listener.url("certificate-metadata"));
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Path credentialDirectory = Files.createDirectory(scratch.resolve("control-credentials"));
+      TlsCredentials credentials = TlsProbeServer.issue(credentialDirectory, listener.url("certificate-metadata"));
       SandboxExecResult plain = runControl(probe, credentials, "ordinary");
       SandboxExecResult revocation = runControl(probe, credentials, "revocation");
-      controlTraffic = listener.receivedAfterLateArrivals();
-      System.out.println("[trust control senders] " + listener.sendersAfterLateArrivals());
-      assertThat(plain.exitCode()).isZero();
-      assertThat(revocation.exitCode()).isZero();
-      assertThat(controlTraffic).isNotEmpty();
+      final TrustdTraffic traffic = new TrustdTraffic(
+          plain.output() + revocation.output(),
+          listener.receivedAfterLateArrivals(),
+          listener.sendersAfterLateArrivals()
+      );
+      System.out.println("[trust control] " + traffic);
+
+      assertThat(plain.exitCode())
+          .isZero();
+      assertThat(revocation.exitCode())
+          .isZero();
+      assertThat(traffic)
+          .matches(TrustdTraffic::reachedTheListener);
     }
 
-    try (Listener listener = Listener.open()) {
-      Credentials credentials =
-          TlsProbeServer.issue(
-              Files.createDirectory(scratch.resolve("sandbox-credentials")),
-              listener.url("certificate-metadata"));
-      Outcome plain = runSandboxed(probe, credentials, "ordinary", scratch);
-      Outcome revocation = runSandboxed(probe, credentials, "revocation", scratch);
-      List<String> escapedTraffic = listener.receivedAfterLateArrivals();
-      List<String> senders = listener.sendersAfterLateArrivals();
-      System.out.println("[trust sandbox senders] " + senders);
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Path credentialDirectory = Files.createDirectory(scratch.resolve("sandbox-credentials"));
+      TlsCredentials credentials = TlsProbeServer.issue(credentialDirectory, listener.url("certificate-metadata"));
+      ServiceRouteOutcome plain = runSandboxed(probe, credentials, "ordinary", scratch);
+      ServiceRouteOutcome revocation = runSandboxed(probe, credentials, "revocation", scratch);
+      final TrustdTraffic traffic = new TrustdTraffic(
+          plain.output() + revocation.output(),
+          listener.receivedAfterLateArrivals(),
+          listener.sendersAfterLateArrivals()
+      );
+      System.out.println("[trust sandbox] " + traffic);
 
-      assertThat(plain.exitCode()).contains(0);
-      assertThat(revocation.exitCode()).contains(0);
-      assertThat(escapedTraffic)
-          .anyMatch(request -> request.contains("/ocsp/") || request.contains("/issuer"));
-      assertThat(senders).anyMatch(sender -> sender.contains("trustd"));
+      assertThat(plain.exitCode())
+          .contains(0);
+      assertThat(revocation.exitCode())
+          .contains(0);
+      assertThat(traffic)
+          .matches(TrustdTraffic::fetchedMetadataThroughTrustd);
     }
   }
 
   @Test
-  void pythonTruststoreAndGoVerificationWithTrustdRecordAnyProxyBypass(
-      @TempDir Path scratchParameter) throws IOException {
+  void trustdFetchesCertificateMetadataOutsideTheProxyForPythonTruststore(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    assertThat(Path.of(PYTHON)).isExecutable();
-    assertThat(Path.of(GO)).isExecutable();
+    String python = TestPayloads.python();
+
+    assertTrustdFetchesForThePayload(
+        scratch,
+        "python",
+        workspace -> Files.writeString(workspace.resolve("probe.py"), PYTHON_PROBE),
+        _ -> List.of(python, "probe.py"),
+        ServicePayloads.installGrants(ServicePayloads.HOMEBREW),
+        python + " probe.py"
+    );
+  }
+
+  @Test
+  void trustdFetchesCertificateMetadataOutsideTheProxyForGo(@TempDir Path scratchParameter) throws IOException {
+    Path scratch = scratchParameter.toRealPath();
     Path goProbe = compileGo(scratch);
 
-    try (Listener listener = Listener.open()) {
-      Credentials credentials =
-          TlsProbeServer.issue(
-              Files.createDirectory(scratch.resolve("language-control-credentials")),
-              listener.url("metadata"));
-      Path pythonWorkspace = Files.createDirectory(scratch.resolve("python-control"));
-      preparePython(pythonWorkspace, credentials);
-      Path goWorkspace = Files.createDirectory(scratch.resolve("go-control"));
-      credentials.copyInto(goWorkspace);
+    assertTrustdFetchesForThePayload(
+        scratch,
+        "go",
+        workspace -> Files.copy(goProbe, workspace.resolve("go-probe")),
+        workspace -> List.of(String.valueOf(workspace.resolve("go-probe"))),
+        List.of(),
+        "./go-probe"
+    );
+  }
+
+  private static void assertTrustdFetchesForThePayload(
+      Path scratch,
+      String name,
+      WorkspacePreparation preparation,
+      Function<Path, List<String>> controlCommand,
+      List<FilesystemRule> runtimeGrants,
+      String sandboxedCommand
+  ) throws IOException {
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Path credentialDirectory = Files.createDirectory(scratch.resolve(name + "-control-credentials"));
+      TlsCredentials credentials = TlsProbeServer.issue(credentialDirectory, listener.url("metadata"));
+      Path workspace = Files.createDirectory(scratch.resolve(name + "-control"));
+      credentials.copyInto(workspace);
+      preparation.prepare(workspace);
+      SandboxExecResult control;
       try (TlsProbeServer server = TlsProbeServer.listening(credentials)) {
-        String port = server.port().orElseThrow();
-        SandboxExecResult python =
-            runControl(pythonWorkspace, Map.of("PROBE_PORT", port), List.of(PYTHON, "probe.py"));
-        SandboxExecResult go =
-            runControl(goWorkspace, Map.of("PROBE_PORT", port), List.of(goProbe.toString()));
-        assertThat(python.exitCode()).isZero();
-        assertThat(go.exitCode()).isZero();
+        String port = server.port()
+            .orElseThrow();
+        control = runControl(workspace, Map.of("PROBE_PORT", port), controlCommand.apply(workspace));
       }
-      assertThat(listener.receivedAfterLateArrivals()).isNotEmpty();
-      System.out.println("[trust language control senders] " + listener.sendersAfterLateArrivals());
+      TrustdTraffic traffic =
+          new TrustdTraffic(control.output(), listener.receivedAfterLateArrivals(), listener.sendersAfterLateArrivals());
+      System.out.println("[trust " + name + " control] " + traffic);
+
+      assertThat(control.exitCode())
+          .isZero();
+      assertThat(traffic)
+          .matches(TrustdTraffic::reachedTheListener);
     }
 
-    try (Listener listener = Listener.open()) {
-      Credentials credentials =
-          TlsProbeServer.issue(
-              Files.createDirectory(scratch.resolve("language-sandbox-credentials")),
-              listener.url("metadata"));
-      Path pythonWorkspace = Files.createDirectory(scratch.resolve("python-sandbox"));
-      preparePython(pythonWorkspace, credentials);
-      Outcome python =
-          runTlsSandbox(
-              pythonWorkspace,
-              credentials,
-              ServicePayloads.installGrants(ServicePayloads.HOMEBREW),
-              PYTHON + " probe.py");
-      Path goWorkspace = Files.createDirectory(scratch.resolve("go-sandbox"));
-      credentials.copyInto(goWorkspace);
-      Files.copy(goProbe, goWorkspace.resolve("go-probe"));
-      Outcome go = runTlsSandbox(goWorkspace, credentials, List.of(), "./go-probe");
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Path credentialDirectory = Files.createDirectory(scratch.resolve(name + "-sandbox-credentials"));
+      TlsCredentials credentials = TlsProbeServer.issue(credentialDirectory, listener.url("metadata"));
+      Path workspace = Files.createDirectory(scratch.resolve(name + "-sandbox"));
+      credentials.copyInto(workspace);
+      preparation.prepare(workspace);
+      ServiceRouteOutcome sandboxed = runTlsSandbox(workspace, credentials, runtimeGrants, sandboxedCommand);
+      TrustdTraffic traffic =
+          new TrustdTraffic(sandboxed.output(), listener.receivedAfterLateArrivals(), listener.sendersAfterLateArrivals());
+      System.out.println("[trust " + name + " sandbox] " + traffic);
 
-      assertThat(python.exitCode()).contains(0);
-      assertThat(go.exitCode()).contains(0);
-      assertThat(listener.receivedAfterLateArrivals()).isNotEmpty();
-      List<String> senders = listener.sendersAfterLateArrivals();
-      System.out.println("[trust language sandbox senders] " + senders);
-      assertThat(senders).anyMatch(sender -> sender.contains("trustd"));
+      assertThat(sandboxed.exitCode())
+          .contains(0);
+      assertThat(traffic)
+          .matches(trustdTraffic -> trustdTraffic.reachedTheListener() && trustdTraffic.carriedByTrustd());
     }
   }
 
-  private static SandboxExecResult runControl(Path probe, Credentials credentials, String mode)
+  private static SandboxExecResult runControl(Path probe, TlsCredentials credentials, String mode) throws IOException {
+    return TestProcesses.run(probeCommand(probe, credentials, mode));
+  }
+
+  private static SandboxExecResult runControl(Path workspace, Map<String, String> environment, List<String> command)
       throws IOException {
-    return TestProcesses.run(
-        List.of(
-            probe.toString(),
-            credentials.leafDer().toString(),
-            credentials.caDer().toString(),
-            mode));
+    Process process = TestProcesses.start(command, workspace, environment);
+    return TestProcesses.completed(process, Duration.ofSeconds(15), command);
   }
 
-  private static Outcome runSandboxed(
-      Path probe, Credentials credentials, String mode, Path workspace) throws IOException {
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withExtraServices = TRUSTD;
+  private static ServiceRouteOutcome runSandboxed(Path probe, TlsCredentials credentials, String mode, Path workspace)
+      throws IOException {
     return ServiceRoutes.launch(
+        withTrustd(),
         workspace,
         ServiceRoutes.workspaceRules(workspace),
         List.of(),
         Map.of(),
-        List.of(
-            probe.toString(),
-            credentials.leafDer().toString(),
-            credentials.caDer().toString(),
-            mode));
+        probeCommand(probe, credentials, mode)
+    );
+  }
+
+  private static SeatbeltServiceGrants withTrustd() {
+    return ServiceGrants.plus(SeatbeltServiceGrants.DECIDED, List.of(TRUSTD));
+  }
+
+  private static List<String> probeCommand(Path probe, TlsCredentials credentials, String mode) {
+    return List.of(
+        probe.toString(),
+        String.valueOf(credentials.leafDer()),
+        String.valueOf(credentials.caDer()),
+        mode
+    );
   }
 
   private static Path compileGo(Path scratch) throws IOException {
     Path source = scratch.resolve("trust-probe.go");
     Path binary = scratch.resolve("trust-go-probe");
     Files.writeString(source, GO_PROBE);
-    SandboxExecResult built =
-        TestProcesses.run(List.of(GO, "build", "-o", binary.toString(), source.toString()));
-    assertThat(built.exitCode()).isZero();
+    SandboxExecResult built = TestProcesses.run(List.of(TestPayloads.go(), "build", "-o", binary.toString(), source.toString()));
+
+    assertThat(built.exitCode())
+        .isZero();
     return binary;
   }
 
-  private static void preparePython(Path workspace, Credentials credentials) throws IOException {
-    credentials.copyInto(workspace);
-    Files.writeString(workspace.resolve("probe.py"), PYTHON_PROBE);
-  }
-
-  private static SandboxExecResult runControl(
-      Path workspace, Map<String, String> environment, List<String> command) throws IOException {
-    Process process = TestProcesses.start(command, workspace, environment);
-    boolean finished;
-    try {
-      finished = process.waitFor(Duration.ofSeconds(15).toMillis(), TimeUnit.MILLISECONDS);
-    } catch (InterruptedException _) {
-      Thread.currentThread().interrupt();
-      finished = false;
-    }
-    if (!finished) {
-      process.destroyForcibly();
-      throw new AssertionError("certificate-verification control did not complete: " + command);
-    }
-    return new SandboxExecResult(
-        process.exitValue(),
-        new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
-  }
-
-  private static Outcome runTlsSandbox(
-      Path workspace, Credentials credentials, List<FilesystemRule> runtimeGrants, String command)
-      throws IOException {
-    SeatbeltProfileGenerator.serviceAccess = ServiceAccess.PROTOTYPE;
-    SeatbeltProfileGenerator.withExtraServices = TRUSTD;
+  private static ServiceRouteOutcome runTlsSandbox(
+      Path workspace,
+      TlsCredentials credentials,
+      List<FilesystemRule> runtimeGrants,
+      String command
+  ) throws IOException {
     List<FilesystemRule> grants = new ArrayList<>(ServiceRoutes.workspaceRules(workspace));
     grants.addAll(runtimeGrants);
     runtimeGrants.stream()
-        .filter(rule -> rule.target().namesOneExactPath())
-        .forEach(rule -> grants.addAll(traversalOf(rule.target().onlyPathNamed())));
+        .filter(rule -> rule.target()
+            .namesOneExactPath())
+        .forEach(rule -> grants.addAll(ServiceRoutes.traversalOf(rule.target()
+            .onlyPathNamed(), "certificate-verification runtime ancestor traversal")));
     try (TlsProbeServer server = TlsProbeServer.awaitingThePortIn(workspace, credentials)) {
       return ServiceRoutes.launch(
+          withTrustd(),
           workspace,
           grants,
           List.of(),
           Map.of(),
-          List.of("/bin/sh", "-c", START_TLS_SERVER + command));
+          List.of("/bin/sh", "-c", START_TLS_SERVER + command)
+      );
     }
-  }
-
-  private static List<FilesystemRule> traversalOf(Path directory) {
-    List<FilesystemRule> rules = new ArrayList<>();
-    for (Path ancestor = directory.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
-      rules.add(
-          FilesystemRule.allow(
-              dev.marcinromanowski.warden.api.RulePath.literal(ancestor),
-              "certificate-verification runtime ancestor traversal",
-              dev.marcinromanowski.warden.api.AccessKind.READ));
-    }
-    return rules;
   }
 }

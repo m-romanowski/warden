@@ -228,7 +228,7 @@ class AppArmorExceptionContainmentEnforcementTest {
     ));
 
     String body = AppArmorProfileGenerator.sessionProfileBody(
-        "warden-ptrace-probe", List.copyOf(carvedBoth), Optional.empty(), Optional.empty(),
+        "warden-ptrace-probe", List.copyOf(carvedBoth), Optional.empty(),
         Optional.empty(), BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
     String both = run(root, command, List.copyOf(carvedBoth));
@@ -327,10 +327,24 @@ class AppArmorExceptionContainmentEnforcementTest {
       builder = builder.filesystemRule(rule);
     }
     SandboxLaunchRequest request = builder.build();
-    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher();
+    List<String> sessionsBefore = LinuxSessionState.sessionEntries();
+    List<String> profilesBefore = LinuxSessionState.wardenProfiles();
+    try {
+      launchToCompletion(request);
+      return Files.readString(logFile);
+    } finally {
+      Files.deleteIfExists(logFile);
+      assertThat(LinuxSessionState.sessionEntries())
+          .isSubsetOf(sessionsBefore);
+      assertThat(LinuxSessionState.wardenProfiles())
+          .isSubsetOf(profilesBefore);
+    }
+  }
+
+  private static void launchToCompletion(SandboxLaunchRequest request) {
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost());
     try (SandboxedProcess process = launcher.launch(request)) {
       process.waitFor(LAUNCH_TIMEOUT);
     }
-    return Files.readString(logFile);
   }
 }
