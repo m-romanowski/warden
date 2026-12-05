@@ -20,7 +20,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -31,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -128,9 +128,25 @@ final class ServiceRoutes {
       List<String> command
   ) throws IOException {
     Path log = Files.createTempFile(workspace, "service-route-", ".log");
-    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), diagnostics,
-        SeatbeltServiceGrants.DECIDED);
-    return launchLoggingTo(log, launcher, workspace, rules, networkRules, noEnvironment(), command);
+    List<String> lines = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), line -> {
+      lines.add(line);
+      diagnostics.accept(line);
+    }, SeatbeltServiceGrants.DECIDED);
+    return launchLoggingTo(log, launcher, lines, workspace, rules, networkRules, noEnvironment(), command);
+  }
+
+  static ServiceRouteOutcome launchThrough(
+      OsSandboxedProcessLauncher launcher,
+      List<String> lines,
+      Path workspace,
+      List<FilesystemRule> rules,
+      List<NetworkRule> networkRules,
+      Map<String, String> environment,
+      List<String> command
+  ) throws IOException {
+    Path log = Files.createTempFile(workspace, "service-route-", ".log");
+    return launchLoggingTo(log, launcher, lines, workspace, rules, networkRules, environment, command);
   }
 
   static ServiceRouteOutcome launchLoggingTo(
@@ -142,12 +158,15 @@ final class ServiceRoutes {
       Map<String, String> environment,
       List<String> command
   ) throws IOException {
-    return launchLoggingTo(log, launcher(grants), workspace, rules, networkRules, environment, command);
+    List<String> lines = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), lines::add, grants);
+    return launchLoggingTo(log, launcher, lines, workspace, rules, networkRules, environment, command);
   }
 
   private static ServiceRouteOutcome launchLoggingTo(
       Path log,
       OsSandboxedProcessLauncher launcher,
+      List<String> lines,
       Path workspace,
       List<FilesystemRule> rules,
       List<NetworkRule> networkRules,
@@ -171,7 +190,7 @@ final class ServiceRoutes {
           .output()
           .trim();
       String output = Files.readString(log, StandardCharsets.ISO_8859_1);
-      return new ServiceRouteOutcome(process.pid(), Long.parseLong(lastShellPid), exitCode, output);
+      return new ServiceRouteOutcome(process.pid(), Long.parseLong(lastShellPid), exitCode, output, List.copyOf(lines));
     } finally {
       Files.deleteIfExists(log);
     }
@@ -320,11 +339,9 @@ final class ServiceRoutes {
   }
 
   static void awaitExecutable(long pid, String executable) {
-    Instant deadline = Instant.now()
-        .plus(EXEC_WAIT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(EXEC_WAIT);
     Optional<String> command = commandOf(pid);
-    while (!command.equals(Optional.of(executable)) && Instant.now()
-        .isBefore(deadline)) {
+    while (!command.equals(Optional.of(executable)) && deadline.ahead()) {
       sleep(Duration.ofMillis(10));
       command = commandOf(pid);
     }

@@ -4,8 +4,10 @@ import dev.marcinromanowski.warden.api.HostTools;
 import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.MacOsHostTools;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -85,5 +87,11 @@ final class TestHostTools {
 
   static OsSandboxedProcessLauncher trustedMacOsLauncher(Consumer<String> diagnostics, SeatbeltLaunchHost host) {
     return OsSandboxedProcessLauncher.launchingThrough(macOs(), diagnostics, host, TRUSTED_FACTS);
+  }
+
+  static OsSandboxedProcessLauncher macOsLauncherHoldingOnlyLoopback(MacOsHostTools tools, SeatbeltLaunchHost host, HostToolFacts facts) {
+    return OsSandboxedProcessLauncher.launchingThrough(tools, _ -> {}, SeatbeltServiceGrants.DECIDED, host, facts,
+        new ProxyLaunchSettings(InetAddress.getLoopbackAddress(), ProxyBudgetLedger.ofThisLoader(), List::of, WildcardHolds.none(),
+            new SandboxSocketAddressResolver()));
   }
 }

@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class MissSentThenReachOrigin implements HeldAnswerOrigin {
 
@@ -41,11 +40,8 @@ final class MissSentThenReachOrigin implements HeldAnswerOrigin {
   }
 
   @Override
-  public SocketAddressResolver resolver() {
-    int port = listener.getLocalPort();
-    return (host, requested, context, promise) -> promise.succeeded(
-        List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))
-    );
+  public ReportingResolver resolver() {
+    return ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), listener.getLocalPort())));
   }
 
   @Override
@@ -68,15 +64,13 @@ final class MissSentThenReachOrigin implements HeldAnswerOrigin {
       output.write(answer);
       output.flush();
       if (drain) {
-        while (input.read() >= 0) {
-          Thread.onSpinWait();
-        }
+        input.transferTo(OutputStream.nullOutputStream());
         return;
       }
       resetting.await(GATE_SECONDS, TimeUnit.SECONDS);
       socket.setSoLinger(true, 0);
     } catch (IOException | InterruptedException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 

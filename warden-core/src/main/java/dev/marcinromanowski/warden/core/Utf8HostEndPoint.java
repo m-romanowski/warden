@@ -31,7 +31,7 @@ final class Utf8HostEndPoint implements EndPoint, EndPoint.Wrapper {
     this.executor = Preconditions.nonNull(executor, "executor");
     this.scheduler = Preconditions.nonNull(scheduler, "scheduler");
     this.stream = Preconditions.nonNull(stream, "stream");
-    this.writes = new ClientWrites(stream);
+    this.writes = new ClientWrites(stream, this::drainOnceTheAnswerShutTheOutput);
   }
 
   ClientWrites writes() {
@@ -100,7 +100,7 @@ final class Utf8HostEndPoint implements EndPoint, EndPoint.Wrapper {
     };
   }
 
-  private synchronized InputDrain draining() {
+  synchronized InputDrain draining() {
     return drain;
   }
 
@@ -152,11 +152,32 @@ final class Utf8HostEndPoint implements EndPoint, EndPoint.Wrapper {
     endPoint.shutdownOutput();
   }
 
-  private InputDrain drainOnce(Throwable cause) {
-    boolean answering = endPoint.getConnection() instanceof AbstractMetaDataConnection;
-    if (writing > 0 || !answering) {
-      return null;
+  void drainOnceTheAnswerShutTheOutput() {
+    InputDrain draining;
+    synchronized (this) {
+      if (!endPoint.isOutputShutdown() || !endPoint.isOpen() || drain != null) {
+        return;
+      }
+      if (!drainsWhileAnswering()) {
+        return;
+      }
+      endHere();
+      draining = drainWhileAnswering(null);
     }
+    draining.start();
+  }
+
+  private boolean drainsWhileAnswering() {
+    return writing == 0 && endPoint.getConnection() instanceof AbstractMetaDataConnection;
+  }
+
+  private void endHere() {
+    if (!ended) {
+      writes.endedHere();
+    }
+  }
+
+  private InputDrain drainWhileAnswering(Throwable cause) {
     drain = new InputDrain(endPoint, scheduler, cause);
     return drain;
   }
@@ -170,13 +191,11 @@ final class Utf8HostEndPoint implements EndPoint, EndPoint.Wrapper {
   public void close(Throwable cause) {
     InputDrain draining;
     synchronized (this) {
-      if (!ended) {
-        writes.endedHere();
-      }
       if (drain != null) {
         return;
       }
-      draining = drainOnce(cause);
+      endHere();
+      draining = drainsWhileAnswering() ? drainWhileAnswering(cause) : null;
     }
     if (draining == null) {
       endPoint.close(cause);

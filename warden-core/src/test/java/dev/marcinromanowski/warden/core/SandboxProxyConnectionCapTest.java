@@ -93,7 +93,7 @@ class SandboxProxyConnectionCapTest {
   void answersTheConnectionPastTheBoundWithaWholeRefusalThatClosesIt(ProxyConnector connector, @TempDir Path directory)
       throws Exception {
     try (CapOrigin origin = CapOrigin.answering();
-        SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(), assembly(origin.resolver(), 1));
+        SandboxProxyServer proxy = start(connector, directory, NoOp::ignore, assembly(origin.resolver(), 1));
         Held held = new Held()) {
       held.add(tunnel(connector, proxy, directory));
       ProxyConversation past = held.add(connector.open(proxy, directory));
@@ -108,7 +108,7 @@ class SandboxProxyConnectionCapTest {
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   void stopsReadingaRefusedConnectionAfterItsByteBound(ProxyConnector connector, @TempDir Path directory) throws Exception {
     try (CapOrigin origin = CapOrigin.answering();
-        SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(), assembly(origin.resolver(), 1));
+        SandboxProxyServer proxy = start(connector, directory, NoOp::ignore, assembly(origin.resolver(), 1));
         Held held = new Held()) {
       held.add(tunnel(connector, proxy, directory));
       ProxyConversation past = held.add(connector.open(proxy, directory));
@@ -138,7 +138,7 @@ class SandboxProxyConnectionCapTest {
   void boundsTheSessionOnItsOneListenerAndServesNoAddressItOnlyHolds(@TempDir Path directory) throws Exception {
     Server server = new Server();
     InetAddress primary = InetAddress.getLoopbackAddress();
-    try (SandboxProxyServer proxy = start(ProxyConnector.TCP, directory, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = start(ProxyConnector.TCP, directory, NoOp::ignore,
         ProxyAssembly.of(NowhereResolver.resolver(), server)
             .withProxyConnections(1));
         Held held = new Held()) {
@@ -175,7 +175,7 @@ class SandboxProxyConnectionCapTest {
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   void keepsaQuietServedTunnelAliveAtTheBound(ProxyConnector connector, @TempDir Path directory) throws Exception {
     try (CapOrigin origin = CapOrigin.answering();
-        SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(), assembly(origin.resolver(), 2)
+        SandboxProxyServer proxy = start(connector, directory, NoOp::ignore, assembly(origin.resolver(), 2)
             .withIdleTimeoutMillis(5_000));
         Held held = new Held()) {
       final ProxyConversation quiet = held.add(tunnel(connector, proxy, directory));
@@ -200,7 +200,7 @@ class SandboxProxyConnectionCapTest {
   void freesTheSlotOfaClosedTunnelOnceAndKeepsItWhileTheTunnelLives(ProxyConnector connector, @TempDir Path directory)
       throws Exception {
     try (CapOrigin origin = CapOrigin.answering();
-        SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(), assembly(origin.resolver(), 1));
+        SandboxProxyServer proxy = start(connector, directory, NoOp::ignore, assembly(origin.resolver(), 1));
         Held held = new Held()) {
       ProxyConversation closed = tunnel(connector, proxy, directory);
       closed.close();
@@ -221,7 +221,7 @@ class SandboxProxyConnectionCapTest {
   @Timeout(value = 120, unit = TimeUnit.SECONDS)
   void servesTheNextConnectionOnceTheHeldOneClosedAfterManyRefusals(ProxyConnector connector, @TempDir Path directory)
       throws Exception {
-    try (SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = start(connector, directory, NoOp::ignore,
         assembly(NowhereResolver.resolver(), 1))) {
       ProxyConversation first = connector.open(proxy, directory);
       awaitThat(() -> proxy.budget()
@@ -248,7 +248,7 @@ class SandboxProxyConnectionCapTest {
   @EnumSource(ProxyConnector.class)
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   void freesTheSlotsOfConnectionsTheProxyEndedAfteraBadHead(ProxyConnector connector, @TempDir Path directory) throws Exception {
-    try (SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = start(connector, directory, NoOp::ignore,
         assembly(NowhereResolver.resolver(), 2));
         Held held = new Held()) {
       for (int each = 0; each < 2; each++) {
@@ -276,7 +276,7 @@ class SandboxProxyConnectionCapTest {
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   void keepsItsSetsEqualToTheOpenChannels(ProxyConnector connector, @TempDir Path directory) throws Exception {
     Server server = new Server();
-    try (SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = start(connector, directory, NoOp::ignore,
         ProxyAssembly.of(NowhereResolver.resolver(), server)
             .withProxyConnections(2))) {
       try (Held held = new Held()) {
@@ -310,7 +310,7 @@ class SandboxProxyConnectionCapTest {
     int bound = 65;
     Server server = new Server();
     try (CapOrigin origin = CapOrigin.silent();
-        SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(), assembly(origin.resolver(), server, bound));
+        SandboxProxyServer proxy = start(connector, directory, NoOp::ignore, assembly(origin.resolver(), server, bound));
         Held held = new Held()) {
       AcceptedConnections accepted = AcceptedConnections.countedOn(server);
       for (int each = 0; each < bound; each++) {
@@ -390,7 +390,7 @@ class SandboxProxyConnectionCapTest {
   void spendsAtMostTheMarginOnRefusals(ProxyConnector connector, @TempDir Path directory) throws Exception {
     Server server = new Server();
     UnixOperatingSystemMXBean process = (UnixOperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
-    try (SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = start(connector, directory, NoOp::ignore,
         ProxyAssembly.of(NowhereResolver.resolver(), server)
             .withProxyConnections(1));
         Held held = new Held()) {
@@ -422,7 +422,7 @@ class SandboxProxyConnectionCapTest {
   @EnumSource(ProxyConnector.class)
   @Timeout(value = 120, unit = TimeUnit.SECONDS)
   void deliversTheRefusalToaClientThatSentItsHead(ProxyConnector connector, @TempDir Path directory) throws Exception {
-    try (SandboxProxyServer proxy = start(connector, directory, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = start(connector, directory, NoOp::ignore,
         assembly(NowhereResolver.resolver(), 1));
         Held held = new Held()) {
       held.add(connector.open(proxy, directory));
@@ -450,8 +450,8 @@ class SandboxProxyConnectionCapTest {
   void boundsEachSessionOnItsOwn(ProxyConnector connector, @TempDir Path directory) throws Exception {
     Path first = Files.createDirectory(directory.resolve("a"));
     Path second = Files.createDirectory(directory.resolve("b"));
-    try (SandboxProxyServer full = start(connector, first, line -> Thread.onSpinWait(), assembly(NowhereResolver.resolver(), 1));
-        SandboxProxyServer other = start(connector, second, line -> Thread.onSpinWait(),
+    try (SandboxProxyServer full = start(connector, first, NoOp::ignore, assembly(NowhereResolver.resolver(), 1));
+        SandboxProxyServer other = start(connector, second, NoOp::ignore,
             assembly(NowhereResolver.resolver(), 1));
         Held held = new Held()) {
       held.add(connector.open(full, first));
@@ -589,7 +589,7 @@ class SandboxProxyConnectionCapTest {
       asked.incrementAndGet();
       return new CompletableFuture<>();
     };
-    try (SandboxProxyServer proxy = connector.start(directory, RULES, Optional.of(blocking), line -> Thread.onSpinWait(),
+    try (SandboxProxyServer proxy = connector.start(directory, RULES, Optional.of(blocking), NoOp::ignore,
         assembly(NowhereResolver.resolver(), 2));
         Held held = new Held()) {
       for (int each = 0; each < 2; each++) {
@@ -684,7 +684,7 @@ class SandboxProxyConnectionCapTest {
   }
 
   private static ProxyAssembly assembly(SocketAddressResolver resolver, Server server, int bound) {
-    return ProxyAssembly.of(resolver, server)
+    return ProxyAssembly.of(ReportedResolver.of(resolver), server)
         .withProxyConnections(bound);
   }
 
@@ -729,7 +729,7 @@ class SandboxProxyConnectionCapTest {
     try {
       client.write(ByteBuffer.wrap(new byte[] {'G'}));
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 

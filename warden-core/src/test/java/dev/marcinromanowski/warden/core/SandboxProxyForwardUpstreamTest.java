@@ -44,7 +44,7 @@ class SandboxProxyForwardUpstreamTest {
   void holdsNoMoreUpstreamsThanExchangesInFlight(ProxyConnector connector, @TempDir Path directory) throws Exception {
     UnixOperatingSystemMXBean process = (UnixOperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     try (CapOrigin origin = CapOrigin.answering();
-        SandboxProxyServer proxy = connector.start(directory, EVERY_HOST, Optional.empty(), line -> Thread.onSpinWait(),
+        SandboxProxyServer proxy = connector.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
             origin.resolver())) {
       long most = 0;
       try (ProxyConversation client = connector.open(proxy, directory)) {
@@ -72,7 +72,7 @@ class SandboxProxyForwardUpstreamTest {
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   void dropsaDestinationIdleForSixtySeconds(ProxyConnector connector, @TempDir Path directory) {
     Server server = new Server();
-    try (SandboxProxyServer _ = connector.start(directory, EVERY_HOST, Optional.empty(), line -> Thread.onSpinWait(),
+    try (SandboxProxyServer _ = connector.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
         NowhereResolver.resolver(), server)) {
       HttpClient forwarding = server.getDescendant(SandboxForwardProxyHandler.class)
           .getHttpClient();
@@ -97,8 +97,8 @@ class SandboxProxyForwardUpstreamTest {
             awaitQuietly(resolve);
             promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), origin.port())));
           });
-      try (SandboxProxyServer proxy = connector.start(directory, EVERY_HOST, Optional.empty(), line -> Thread.onSpinWait(),
-          ProxyAssembly.of(delayed, server));
+      try (SandboxProxyServer proxy = connector.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
+          ProxyAssembly.of(ReportedResolver.of(delayed), server));
           ProxyConversation client = connector.open(proxy, directory)) {
         client.send("GET http://slow.example/ HTTP/1.1\r\nHost: slow.example\r\n\r\n");
         resolving.await();
@@ -125,7 +125,7 @@ class SandboxProxyForwardUpstreamTest {
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   void stillAnswersFromaSlowOrigin(ProxyConnector connector, @TempDir Path directory) throws Exception {
     try (CapOrigin origin = CapOrigin.answeringAfter(SLOW_ORIGIN_MILLIS);
-        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, EVERY_HOST, line -> Thread.onSpinWait(),
+        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, EVERY_HOST, NoOp::ignore,
             origin.resolver())) {
       try (ProxyConversation patient = patient(connector, proxy, directory)) {
         patient.send("GET http://slow.example/ HTTP/1.1\r\nHost: slow.example\r\nConnection: close\r\n\r\n");

@@ -12,7 +12,6 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class RunningOrigin implements AutoCloseable {
 
@@ -39,8 +38,8 @@ final class RunningOrigin implements AutoCloseable {
     return accepted.get();
   }
 
-  SocketAddressResolver resolver() {
-    return switch (behaviour) {
+  ReportingResolver resolver() {
+    return ReportedResolver.of(switch (behaviour) {
       case NO_SUCH_NAME -> new SandboxSocketAddressResolver(host -> {
         throw new UnknownHostException(host);
       });
@@ -51,7 +50,7 @@ final class RunningOrigin implements AutoCloseable {
       default -> (host, requested, context, promise) -> promise.succeeded(
           List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))
       );
-    };
+    });
   }
 
   void serve() {

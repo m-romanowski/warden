@@ -19,6 +19,8 @@ tasks.withType<JavaCompile>().configureEach {
   options.release.set(25)
 }
 
+apply(from = isolated.rootProject.projectDirectory.file("gradle/assertion-descriptions.gradle.kts"))
+
 tasks.named<Test>("test") {
   useJUnitPlatform()
 }

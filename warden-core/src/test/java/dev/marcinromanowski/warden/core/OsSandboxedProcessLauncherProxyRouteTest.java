@@ -458,7 +458,11 @@ class OsSandboxedProcessLauncherProxyRouteTest {
         tempDirParameter,
         "curl -s -o /dev/null -m 10 -w 'FORWARD:%{http_code}\\n' http://10.1.2.3/v1;"
             + " curl -s -o /dev/null -m 10 -w 'TUNNEL:%{http_connect}\\n' https://10.1.2.3/v1;"
-            + " curl -g -s -o /dev/null -m 10 -w 'NAT64:%{http_code}\\n' 'http://[64:ff9b:1::a01:203]/v1'",
+            + " curl -g -s -o /dev/null -m 10 -w 'NAT64:%{http_code}\\n' 'http://[64:ff9b:1::a01:203]/v1';"
+            + " curl --noproxy '' -s -o /dev/null -m 10 -w 'LOCALHOST:%{http_code}\\n' http://localhost/v1;"
+            + " curl --noproxy '' -p -s -o /dev/null -m 10 -w 'LOCALHOST_TUNNEL:%{http_connect}\\n' http://localhost/v1;"
+            + " curl --noproxy '' -g -s -o /dev/null -m 10 -w 'IPV6LOOPBACK:%{http_code}\\n' 'http://[::1]/v1';"
+            + " curl --noproxy '' -p -g -s -o /dev/null -m 10 -w 'IPV6LOOPBACK_TUNNEL:%{http_connect}\\n' 'http://[::1]/v1'",
         Map.of(),
         List.of(NetworkRule.allowHost("*", "every host")),
         List.of(),
@@ -466,15 +470,20 @@ class OsSandboxedProcessLauncherProxyRouteTest {
     );
 
     assertThat(output.lines()
-        .filter(line -> line.matches("^[A-Z0-9]+:.*")))
-        .containsExactly("FORWARD:502", "TUNNEL:502", "NAT64:502");
+        .filter(line -> line.matches("^[A-Z0-9_]+:.*")))
+        .containsExactly("FORWARD:502", "TUNNEL:502", "NAT64:502", "LOCALHOST:502", "LOCALHOST_TUNNEL:502", "IPV6LOOPBACK:502",
+            "IPV6LOOPBACK_TUNNEL:502");
     assertThat(diagnostics)
         .contains(
             "HTTP GET http://10.1.2.3/v1 refused=private-or-local-address 10.1.2.3",
             "CONNECT 10.1.2.3:443 refused=private-or-local-address 10.1.2.3"
         )
         .anyMatch(line -> line.startsWith("HTTP GET http://[64:ff9b:1::a01:203]/v1 refused=private-or-local-address ")
-            && line.endsWith(" 64:ff9b:1:0:0:0:a01:203"));
+            && line.endsWith(" 64:ff9b:1:0:0:0:a01:203"))
+        .anyMatch(line -> line.startsWith("HTTP GET http://localhost/v1 refused=private-or-local-address "))
+        .anyMatch(line -> line.startsWith("CONNECT localhost:80 refused=private-or-local-address "))
+        .contains("HTTP GET http://[::1]/v1 refused=private-or-local-address 0:0:0:0:0:0:0:1")
+        .contains("CONNECT [::1]:80 refused=private-or-local-address 0:0:0:0:0:0:0:1");
   }
 
   @Test

@@ -60,7 +60,9 @@ final class DescriptorExhaustionHostProbe {
     CloseDiagnostics quiet = CloseDiagnostics.over(message -> {});
     BwrapSession absent = new BwrapSession(scratch.resolve("absent"), null, SandboxTimeouts.defaults(), () -> {},
         sessionId -> SandboxEndScanOutcome.empty(), quiet);
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, end, TestReservations.unbudgeted(null), Optional.empty(),
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "probe", message -> {});
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, end, TestReservations.unbudgeted(proxy), Optional.empty(),
         absent, Optional.empty(),
         ProcFsView.onThisHost());
     Object[] results = new Object[4];

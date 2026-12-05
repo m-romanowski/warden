@@ -178,7 +178,7 @@ class Utf8HostEndPointTest {
     server.setErrorHandler(new SandboxErrorHandler(new ExchangeLines(diagnostics::add, OptionalLong::empty)));
     server.setHandler(SandboxProxyServer.handlers(
         server, List.of(NetworkRule.allowHost("*", "every host")), Optional.empty(), "unread", diagnostics::add,
-        (host, port, context, promise) -> promise.failed(new UnknownHostException("no lookup"))
+        ReportedResolver.of((host, port, context, promise) -> promise.failed(new UnknownHostException("no lookup")))
     ));
     server.start();
     String read;

@@ -17,7 +17,6 @@ import org.eclipse.jetty.proxy.ProxyHandler;
 import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.util.Callback;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
 
@@ -31,14 +30,14 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
   private final NetworkDecisions decisions;
   private final Executor executor;
   private final ExchangeLines lines;
-  private final SocketAddressResolver upstreamResolver;
+  private final AddressRuleResolver upstreamResolver;
   private final ProxyOwnAddress ownAddress;
 
   SandboxForwardProxyHandler(
       NetworkDecisions decisions,
       Executor executor,
       ExchangeLines lines,
-      SocketAddressResolver upstreamResolver,
+      AddressRuleResolver upstreamResolver,
       ProxyOwnAddress ownAddress
   ) {
     this.decisions = Preconditions.nonNull(decisions, "decisions");

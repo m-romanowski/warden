@@ -15,15 +15,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.jetty.server.Server;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class EndedConnectionsLaunch {
 
   private static final List<NetworkRule> DENY_ALL = List.of(NetworkRule.denyAll("nothing leaves"));
   private static final byte[] DENIED = "GET http://denied.example/x HTTP/1.1\r\nHost: denied.example\r\nConnection: close\r\n\r\n"
       .getBytes(StandardCharsets.US_ASCII);
-  private static final SocketAddressResolver NO_LOOKUP = (host, port, context, promise) ->
-      promise.failed(new UnknownHostException("no lookup"));
+  private static final ReportingResolver NO_LOOKUP = ReportedResolver.of((host, port, context, promise) ->
+      promise.failed(new UnknownHostException("no lookup")));
   private static final int CONNECTIONS = 2_000;
   private static final int ENDED_FIN_CONNECTIONS = 1_500;
   private static final int SILENT_CLIENTS = 200;
@@ -149,7 +148,7 @@ final class EndedConnectionsLaunch {
       try {
         return connector.openResettingOnClose(proxy, directory);
       } catch (ConnectException acceptQueueFull) {
-        Thread.onSpinWait();
+        NoOp.ignore(acceptQueueFull);
       }
     }
   }
@@ -160,7 +159,7 @@ final class EndedConnectionsLaunch {
       try {
         return connector.open(proxy, directory);
       } catch (ConnectException acceptQueueFull) {
-        Thread.onSpinWait();
+        NoOp.ignore(acceptQueueFull);
       }
     }
   }

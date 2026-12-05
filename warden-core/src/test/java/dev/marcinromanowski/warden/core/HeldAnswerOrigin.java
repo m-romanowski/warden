@@ -1,10 +1,8 @@
 package dev.marcinromanowski.warden.core;
 
-import org.eclipse.jetty.util.SocketAddressResolver;
-
 interface HeldAnswerOrigin extends AutoCloseable {
 
-  SocketAddressResolver resolver();
+  ReportingResolver resolver();
 
   void answer();
 

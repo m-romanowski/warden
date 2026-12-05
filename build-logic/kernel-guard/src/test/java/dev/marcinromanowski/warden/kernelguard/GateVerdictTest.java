@@ -425,6 +425,47 @@ class GateVerdictTest {
   }
 
   @Test
+  void readsaClassOnlyTheOwnAddressGateRunsAsSetupGatedOnMacOsWhenNoGateReportedIt() throws IOException {
+    kernelClass("core", "test", "K", "");
+    kernelClass("core", "test", "O", "@Tag(\"own-address-setup\")\n");
+    result("core", "kernelEnforcementGate", "a.K", 1, 0, "");
+
+    GateVerdict.Verdict verdict = verdictOn("MAC", 0);
+
+    assertThat(verdict.code()).isZero();
+    assertThat(verdict.lines())
+        .contains("  SETUP GATED a.O, which only ownAddressEnforcementGate runs, with its setup")
+        .noneMatch(line -> line.startsWith("  ABSENT"));
+  }
+
+  @Test
+  void readsaClassOnlyTheOwnAddressGateRunsAsAbsentOnLinuxWhenNoGateReportedIt() throws IOException {
+    kernelClass("core", "test", "K", "");
+    kernelClass("core", "test", "O", "@Tag(\"own-address-setup\")\n@EnabledOnOs(OS.LINUX)\n");
+    result("core", "kernelEnforcementGate", "a.K", 1, 0, "");
+
+    GateVerdict.Verdict verdict = verdict(0);
+
+    assertThat(verdict.code()).isEqualTo(3);
+    assertThat(verdict.lines())
+        .contains("  ABSENT a.O, which ownAddressEnforcementGate runs on LINUX with its setup, and no run of it reported it")
+        .noneMatch(line -> line.startsWith("  SETUP GATED"));
+  }
+
+  @Test
+  void judgesaClassOnlyTheOwnAddressGateRunsLikeAnyOtherOnceThatGateReportedIt() throws IOException {
+    kernelClass("core", "test", "K", "");
+    kernelClass("core", "test", "O", "@Tag(\"own-address-setup\")\n");
+    result("core", "kernelEnforcementGate", "a.K", 1, 0, "");
+    result("core", "ownAddressEnforcementGate", "a.O", 2, 2, "");
+
+    GateVerdict.Verdict verdict = verdict(0);
+
+    assertThat(verdict.code()).isEqualTo(3);
+    assertThat(verdict.lines()).contains("  NOTHING RAN of a.O, which should run on LINUX");
+  }
+
+  @Test
   void readsTheGatesOfEverySuiteAndNoOtherTask() throws IOException {
     kernelClass("core", "integrationTest", "K", "");
     kernelClass("core", "test", "S", "@Tag(\"session-sweep\")\n");

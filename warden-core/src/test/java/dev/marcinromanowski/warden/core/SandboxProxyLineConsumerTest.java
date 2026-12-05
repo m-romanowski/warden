@@ -7,8 +7,6 @@ import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.NetworkRule;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -33,7 +31,8 @@ class SandboxProxyLineConsumerTest {
   private Thread.UncaughtExceptionHandler handlerBefore;
 
   @BeforeEach
-  void catchWhatThreadsHandOver() {
+  void catchWhatThreadsHandOver() throws IOException {
+    NowhereResolver.requireNothingListens();
     handlerBefore = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.add(failure));
   }
@@ -79,6 +78,45 @@ class SandboxProxyLineConsumerTest {
   }
 
   @ParameterizedTest(name = "{0} {1} {2}")
+  @MethodSource("loopbackRequestsAndConsumerFailures")
+  void refusesLoopbackTargetAsPrivateForQuietAndForaThrowingLineConsumer(
+      ProxyConnector connector,
+      String request,
+      String refusedLine,
+      Throwable failure,
+      @TempDir Path socketDirectory
+  ) throws Exception {
+    List<String> quietLines = new CopyOnWriteArrayList<>();
+    List<String> failingLines = new CopyOnWriteArrayList<>();
+    String quiet = firstLine(connector, socketDirectory, request, quietLines::add, new SandboxSocketAddressResolver());
+    String failing = firstLine(connector, socketDirectory, request, line -> {
+      failingLines.add(line);
+      if (!line.startsWith("proxy ")) {
+        thrown(failure);
+      }
+    }, new SandboxSocketAddressResolver());
+
+    assertThat(List.of(quiet, failing))
+        .containsOnly("HTTP/1.1 502 Bad Gateway");
+    assertThat(quietLines)
+        .contains(refusedLine);
+    assertThat(failingLines)
+        .contains(refusedLine);
+  }
+
+  static Stream<Arguments> loopbackRequestsAndConsumerFailures() {
+    return Stream.of(ProxyConnector.values())
+        .flatMap(connector -> Stream.of(
+                Arguments.of(connector, "GET http://127.0.0.2:9/ HTTP/1.1\r\nHost: 127.0.0.2:9\r\n\r\n",
+                    "HTTP GET http://127.0.0.2:9/ refused=private-or-local-address 127.0.0.2"),
+                Arguments.of(connector, "CONNECT 127.0.0.2:9 HTTP/1.1\r\nHost: 127.0.0.2:9\r\n\r\n",
+                    "CONNECT 127.0.0.2:9 refused=private-or-local-address 127.0.0.2")
+            )
+            .flatMap(request -> consumerFailures()
+                .map(failure -> Arguments.of(request.get()[0], request.get()[1], request.get()[2], failure))));
+  }
+
+  @ParameterizedTest(name = "{0} {1} {2}")
   @MethodSource("deniedRequestsAndConsumerFailures")
   void handsTheLineConsumersFailureForaDeniedRequestToTheThreadsHandlerOnce(
       ProxyConnector connector,
@@ -121,7 +159,7 @@ class SandboxProxyLineConsumerTest {
           listeners.add(line);
           thrown(failure);
         }
-      }, EVERY_HOST_REFUSED)));
+      }, NowhereResolver.resolver())));
     }
 
     assertThat(thrown)
@@ -179,7 +217,7 @@ class SandboxProxyLineConsumerTest {
         listeners.add(line);
       }
       throw failure;
-    }, EVERY_HOST_REFUSED));
+    }, NowhereResolver.resolver()));
 
     assertThat(thrown)
         .isSameAs(failure)
@@ -188,14 +226,6 @@ class SandboxProxyLineConsumerTest {
         .singleElement()
         .matches(line -> !listening(connector, socketDirectory, line));
   }
-
-  private static final SocketAddressResolver EVERY_HOST_REFUSED = (host, port, context, promise) -> {
-    try (ServerSocket closed = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), closed.getLocalPort())));
-    } catch (IOException unbound) {
-      promise.failed(unbound);
-    }
-  };
 
   private static Stream<Throwable> consumerFailures() {
     return Stream.of(
@@ -223,11 +253,16 @@ class SandboxProxyLineConsumerTest {
 
   private static String firstLine(ProxyConnector connector, Path socketDirectory, String request, Consumer<String> diagnostics)
       throws Exception {
+    return firstLine(connector, socketDirectory, request, diagnostics, NowhereResolver.resolver());
+  }
+
+  private static String firstLine(ProxyConnector connector, Path socketDirectory, String request, Consumer<String> diagnostics,
+      SocketAddressResolver upstreamResolver) throws Exception {
     List<NetworkRule> rules = List.of(
         new NetworkRule("denied.example", Optional.empty(), Decision.DENY, "denied"), NetworkRule.allowHost("*", "every other host")
     );
     try (
-        SandboxProxyServer proxy = connector.start(socketDirectory, rules, Optional.empty(), diagnostics, EVERY_HOST_REFUSED);
+        SandboxProxyServer proxy = connector.start(socketDirectory, rules, Optional.empty(), diagnostics, upstreamResolver);
         ProxyConversation conversation = connector.open(proxy, socketDirectory)
     ) {
       conversation.send(request);

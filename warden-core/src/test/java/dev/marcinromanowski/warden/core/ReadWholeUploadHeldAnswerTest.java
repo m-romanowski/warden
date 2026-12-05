@@ -18,7 +18,6 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.server.Server;
-import org.eclipse.jetty.util.SocketAddressResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -262,7 +261,7 @@ class ReadWholeUploadHeldAnswerTest {
     AnsweringThenResettingOrigin delegate = AnsweringThenResettingOrigin.start(answer);
     return new HeldAnswerOrigin() {
       @Override
-      public SocketAddressResolver resolver() {
+      public ReportingResolver resolver() {
         return delegate.resolver();
       }
 

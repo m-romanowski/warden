@@ -1,5 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -14,10 +16,10 @@ final class AaStatusProfiles {
   }
 
   static Map<String, String> parse(String json) {
+    assertThat(json)
+        .containsPattern(PROFILES_OBJECT);
     Matcher object = PROFILES_OBJECT.matcher(json);
-    if (!object.find()) {
-      throw new AssertionError("aa-status reported no profiles object: " + json);
-    }
+    object.find();
     Map<String, String> profiles = new LinkedHashMap<>();
     Matcher entry = ENTRY.matcher(object.group(1));
     while (entry.find()) {

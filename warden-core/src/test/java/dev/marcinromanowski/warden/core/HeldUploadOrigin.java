@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.server.Server;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class HeldUploadOrigin implements AutoCloseable {
 
@@ -50,11 +49,8 @@ final class HeldUploadOrigin implements AutoCloseable {
         });
   }
 
-  SocketAddressResolver resolver() {
-    int port = listener.getLocalPort();
-    return (host, requested, context, promise) -> promise.succeeded(
-        List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))
-    );
+  ReportingResolver resolver() {
+    return ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), listener.getLocalPort())));
   }
 
   boolean awaitTheUploadHeld() throws InterruptedException {
@@ -123,7 +119,7 @@ final class HeldUploadOrigin implements AutoCloseable {
       resetting.await(GATE_SECONDS, TimeUnit.SECONDS);
       socket.setSoLinger(true, 0);
     } catch (IOException | InterruptedException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     } finally {
       reset.countDown();
     }

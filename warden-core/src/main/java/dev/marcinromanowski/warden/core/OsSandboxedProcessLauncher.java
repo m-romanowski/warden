@@ -118,9 +118,13 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return new OsSandboxedProcessLauncher(tools, diagnostics, SeatbeltServiceGrants.DECIDED, host, facts);
   }
 
-  static OsSandboxedProcessLauncher launchingThrough(HostTools tools, Consumer<String> diagnostics, SeatbeltLaunchHost host,
-      HostToolFacts facts, ProxyLaunchSettings proxySettings) {
-    return new OsSandboxedProcessLauncher(tools, diagnostics, SeatbeltServiceGrants.DECIDED, host, facts, proxySettings);
+  static OsSandboxedProcessLauncher launchingThrough(HostTools tools, Consumer<String> diagnostics, SeatbeltServiceGrants serviceGrants,
+      SeatbeltLaunchHost host, HostToolFacts facts, ProxyLaunchSettings proxySettings) {
+    return new OsSandboxedProcessLauncher(tools, diagnostics, serviceGrants, host, facts, proxySettings);
+  }
+
+  ProxyLaunchSettings proxySettings() {
+    return proxySettings;
   }
 
   @Override
@@ -158,7 +162,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     int heldAddresses = ProxyPortHold.otherLoopbackAddresses(proxySettings.loopback())
         .size() + proxySettings.offLoopback()
         .get()
-        .size() + WildcardHolds.forThisPlatform()
+        .size() + proxySettings.wildcards()
         .count();
     SandboxLimits limits = request.limits();
     ProxyReservation reservation = proxySettings.ledger()
@@ -200,16 +204,21 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       Path writtenProfile = profilePath;
       Process startedProcess = process;
       SandboxProxyServer startedProxy = proxy;
+      boolean[] killSent = {false};
       LaunchCleanup.releaseOnto(
           launchFailure,
-          () -> Optional.ofNullable(startedProcess)
-              .ifPresent(ProcessTree::destroyTreeForcibly),
+          () -> {
+            Optional.ofNullable(startedProcess)
+                .ifPresent(ProcessTree::destroyTreeForcibly);
+            killSent[0] = true;
+          },
           () -> Optional.ofNullable(writtenProfile)
-              .ifPresent(this::deleteProfileQuietly),
-          () -> Optional.ofNullable(startedProxy)
-              .ifPresent(SandboxProxyServer::close),
-          reservation::close
+              .ifPresent(this::deleteProfileQuietly)
       );
+      if (killSent[0]) {
+        LaunchCleanup.releaseOnto(launchFailure, () -> Optional.ofNullable(startedProxy)
+            .ifPresentOrElse(started -> OsSandboxedProcess.releaseHolds(started, reservation), reservation::close));
+      }
       throw launchFailure;
     }
   }
@@ -236,7 +245,8 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
         request.sandboxRoot()
             .toString(),
         diagnostics,
-        SandboxProxyServer.assembly(request.limits(), proxySettings.offLoopback())
+        SandboxProxyServer.assembly(request.limits(), proxySettings.offLoopback(), proxySettings.wildcards(),
+            proxySettings.macOsUpstreamResolver())
     );
   }
 

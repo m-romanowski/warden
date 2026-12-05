@@ -64,6 +64,11 @@ class SeatbeltDecidedGrantsPayloadOutputTest {
 
       assertThat(today.output())
           .contains(payload.expected());
+      assertThat(payload.refusedRequests()
+          .apply(listener))
+          .isNotEmpty()
+          .allMatch(today::proxyRefusedThePrivateTarget)
+          .allMatch(decided::proxyRefusedThePrivateTarget);
       assertThat(decided.exitCode())
           .isEqualTo(today.exitCode());
       assertThat(decided.output())

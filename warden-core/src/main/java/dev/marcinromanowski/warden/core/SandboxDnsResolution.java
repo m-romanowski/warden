@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -31,7 +32,7 @@ final class SandboxDnsResolution {
   private SandboxDnsResolution() {
   }
 
-  static List<InetAddress> resolveAndValidate(CanonicalHost host, HostLookup lookup) {
+  static List<InetAddress> classChecked(CanonicalHost host, HostLookup lookup) {
     String requiredHost = Preconditions.nonNull(host, "host")
         .text();
     InetAddress[] resolved;
@@ -46,6 +47,21 @@ final class SandboxDnsResolution {
       }
     }
     return List.of(resolved);
+  }
+
+  static List<InetAddress> embeddedForms(InetAddress address) {
+    byte[] bytes = address.getAddress();
+    return bytes.length == IPV6_ADDRESS_LENGTH ? embeddedIpv4(bytes) : List.of();
+  }
+
+  static List<InetAddress> forms(InetAddress address) {
+    List<InetAddress> forms = new ArrayList<>();
+    forms.add(address);
+    byte[] bytes = address.getAddress();
+    if (bytes.length == IPV6_ADDRESS_LENGTH) {
+      forms.addAll(embeddedIpv4(bytes));
+    }
+    return List.copyOf(forms);
   }
 
   static boolean isPrivateOrLocal(InetAddress address) {

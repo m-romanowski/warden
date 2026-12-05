@@ -91,7 +91,7 @@ class SelectingUnixSocketTest {
         Thread.sleep(SLOW_DRAIN_PAUSE_MILLIS);
       }
     } catch (IOException | InterruptedException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 

@@ -40,7 +40,7 @@ class ClientExchangeTest {
   private final List<String> lines = new CopyOnWriteArrayList<>();
   private final AtomicReference<OptionalLong> closing = new AtomicReference<>(OptionalLong.empty());
   private final ExchangeLines exchangeLines = new ExchangeLines(lines::add, closing::get);
-  private final ClientWrites writes = new ClientWrites(new Utf8HostRequestStream(8192, HttpCompliance.RFC9110));
+  private final ClientWrites writes = new ClientWrites(new Utf8HostRequestStream(8192, HttpCompliance.RFC9110), () -> {});
   private final ClientExchange exchange = exchangeAt(1);
 
   @Test
@@ -347,7 +347,7 @@ class ClientExchangeTest {
   void keepsaHeadWhoseRequestJettyReadsToItsEnd() {
     SentStream wrapped = new SentStream();
 
-    new ClientStream(wrapped, exchange, () -> true)
+    new ClientStream(wrapped, exchange, () -> true, () -> {})
         .send(GET, response(200, 0), true, null, Callback.NOOP);
 
     assertThat(wrapped.heads())
@@ -361,7 +361,7 @@ class ClientExchangeTest {
   void saysCloseOnaHeadWhoseRequestJettyCannotReadToItsEnd() {
     SentStream wrapped = new SentStream(CUT);
 
-    new ClientStream(wrapped, exchange, () -> true)
+    new ClientStream(wrapped, exchange, () -> true, () -> {})
         .send(GET, response(403, 0), true, null, Callback.NOOP);
 
     assertThat(wrapped.heads())
@@ -377,7 +377,7 @@ class ClientExchangeTest {
     UntypedRequestContent.forward(CLIENT.newRequest("http://a.example/")
         .body(new RecordingRequestBody()), exchange);
 
-    new ClientStream(wrapped, exchange, () -> true)
+    new ClientStream(wrapped, exchange, () -> true, () -> {})
         .send(GET, response(200, 0), true, null, Callback.NOOP);
 
     assertThat(wrapped.heads())
@@ -397,7 +397,7 @@ class ClientExchangeTest {
     UntypedRequestContent.forward(upload, exchange);
     upload.notifySuccess();
 
-    new ClientStream(wrapped, exchange, () -> true)
+    new ClientStream(wrapped, exchange, () -> true, () -> {})
         .send(GET, response(200, 0), true, null, Callback.NOOP);
 
     assertThat(wrapped.heads())
@@ -433,7 +433,7 @@ class ClientExchangeTest {
   void saysCloseWithoutReadingTheRequestOnaConnectionJettyNoLongerKeeps() {
     SentStream wrapped = new SentStream();
 
-    new ClientStream(wrapped, exchange, () -> false)
+    new ClientStream(wrapped, exchange, () -> false, () -> {})
         .send(GET, response(400, 0), true, null, Callback.NOOP);
 
     assertThat(wrapped.heads())
@@ -450,11 +450,11 @@ class ClientExchangeTest {
     SentStream wrapped = new SentStream(CUT);
     MetaData.Request connect = new MetaData.Request("CONNECT", HttpURI.from("a.example:443"), HttpVersion.HTTP_1_1, HttpFields.EMPTY);
 
-    new ClientStream(wrapped, exchange, () -> true)
+    new ClientStream(wrapped, exchange, () -> true, () -> {})
         .send(GET, response(100, -1), false, null, Callback.NOOP);
-    new ClientStream(wrapped, exchangeAt(2), () -> true)
+    new ClientStream(wrapped, exchangeAt(2), () -> true, () -> {})
         .send(connect, response(200, 0), false, null, Callback.NOOP);
-    new ClientStream(wrapped, exchangeAt(3), () -> true)
+    new ClientStream(wrapped, exchangeAt(3), () -> true, () -> {})
         .send(GET, response(101, 0), false, null, Callback.NOOP);
 
     assertThat(wrapped.heads())
@@ -466,7 +466,7 @@ class ClientExchangeTest {
 
   @Test
   void takesNoInterimResponseForTheHead() {
-    ClientStream stream = new ClientStream(new SentStream(), exchange, () -> true);
+    ClientStream stream = new ClientStream(new SentStream(), exchange, () -> true, () -> {});
     exchange.refused(SUBJECT, "403 no");
     stream.send(GET, response(100, -1), false, null, Callback.NOOP);
     stream.failed(new IllegalStateException("ended"));
@@ -478,9 +478,9 @@ class ClientExchangeTest {
   @Test
   void endsTheExchangeWhenItsStreamSucceedsOrFails() {
     ClientExchange failing = exchangeAt(2);
-    new ClientStream(new SentStream(), exchange, () -> true)
+    new ClientStream(new SentStream(), exchange, () -> true, () -> {})
         .succeeded();
-    new ClientStream(new SentStream(), failing, () -> true)
+    new ClientStream(new SentStream(), failing, () -> true, () -> {})
         .failed(new IllegalStateException("ended"));
 
     assertThat(lines)

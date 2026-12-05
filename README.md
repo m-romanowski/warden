@@ -56,8 +56,8 @@ How it differs from the alternatives:
 - on Linux and macOS, native access for warden: start the JVM with `--enable-native-access=ALL-UNNAMED`, or
   `--enable-native-access=dev.marcinromanowski.warden.core` with warden on the module path. warden ends a Linux
   sandbox through a pidfd of its init, and `OsSandboxedProcessLauncher` refuses at construction without it. On macOS
-  the proxy holds its port on the wildcard addresses through the foreign function API and refuses to start without it,
-  under `--illegal-native-access=allow` too
+  the proxy holds its port on the wildcard addresses through the foreign function API and refuses to start without it.
+  Both refuse under `--illegal-native-access=allow` too
 
 ## Using it
 

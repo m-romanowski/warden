@@ -266,7 +266,7 @@ Four layers ask that decision, two act everywhere, and each catches a hole in th
 | session listener, before any test class loads                          | yes, and the gate | sets `warden.processStart=refuse` in every task but a gate, a guest's or runner's `test` included |
 | `PrivilegedProcesses`, both launchers' entry and their `startProcess`  | through the property | every start while `warden.processStart` is `refuse`, and a launch before it creates anything |
 | `TestProcesses`, for every process a test starts                       | yes, and the gate | an argument naming `sandbox-exec`, `bwrap`, `aa-exec`, `sudo` or `apparmor_parser` as a word, in any case, in every task but a gate, a guest's or runner's `test` included |
-| `processStartPolicy<SourceSet>`, every source set but `main`           | no                | `new ProcessBuilder`, `ProcessBuilder::new`, an `exec` call and `startPipeline` outside the declared helper, everywhere |
+| `processStartPolicy<SourceSet>`, every source set but `main`           | no                | `new ProcessBuilder`, `ProcessBuilder::new`, an `exec` call and `ProcessBuilder.startPipeline` outside the declared helper, everywhere |
 | JFR `jdk.ProcessStart` recording, every test task but the gates        | no                | a recorded command naming one of the five tools the same way, and a recording that is missing, empty or unreadable, everywhere |
 
 The two comparisons ignore case, because APFS resolves `/USR/BIN/SANDBOX-EXEC` to the tool, and read
@@ -370,7 +370,7 @@ every kernel tool start whatever marker a JVM carries.
 > `launchWhoseDiagnosticsFailAfterItsProcessStartedDestroysTheProcessRemovesItsProfileAndStopsItsProxy`,
 > `launchWhoseDiagnosticsFailAfterItsProcessForkedDestroysTheChildrenAsCloseDoes`,
 > `launchWhoseStartFailsAfterItsProxyStartedStopsTheProxyAndRemovesItsProfile`,
-> `releaseWhoseProcessDestroyFailsStillRemovesTheProfileAndStopsTheProxy`, `launchFailingWithAnErrorStopsItsProxy`,
+> `releaseWhoseProcessDestroyFailsRemovesTheProfileAndKeepsTheProxy`, `launchFailingWithAnErrorStopsItsProxy`,
 > `launchFailingOnItsStartedReportAsksThePayloadToStopAsCloseDoes`,
 > `closeWhoseProxyStopReportFailsStillRemovesTheProfileAndThrowsTheReportFailure`.
 > `closeWhoseConsumerThrowsCheckedFailureOnTheProxyStopStillRemovesTheProfileAndThrowsItAsItself`.
@@ -453,8 +453,9 @@ The filter and the listener sit in a library on the runtime classpath of every J
 task whose classpath does not hold it refuses to start, so one given some other classpath cannot run a
 kernel class unfiltered. The plugin acts on every project that applies `java-base`, so a project
 without JVM test suites still gets that refusal for every test task it registers. The source rule exempts only the files a build lists in
-`kernelTests.processStartHelpers`, which for warden-core is its `TestProcesses`. Every test task, the
-gates included, depends on the rule of the source set whose classes it runs, so a start written
+`kernelTests.processStartHelpers`, which for warden-core is its `TestProcesses`. The rule of a source
+set runs before that source set's Java compiles, so every test task that runs those classes, the
+gates and another project's tests of a test fixture included, waits for it, and a start written
 outside the helper stops `test` before that start can run, not only `check`.
 
 The annotation goes on the outermost class, never on a method or a nested class. A method tag would
@@ -869,33 +870,167 @@ What will bite you:
 
 ## The gate
 
-`enforcementGate` exists in every project, the root included, and runs two test tasks for every JVM
-test suite. Both include only `kernel` tests, are never up to date and never come from the build cache,
-and refuse to start outside a guest or a runner with a message naming the provisioning scripts. A gate
-of a suite with no test classes, the root project's, the `:examples` aggregate's or the opencode
-example's, is skipped as `NO-SOURCE` before that refusal and passes anywhere, which is harmless because
-it has nothing to run:
+`<project>:enforcementGate` exists in every project, the root's `:enforcementGate` included, and
+runs two test tasks for every JVM test suite. Both include only `kernel` tests, are never up to date
+and never come from the build cache, and refuse to start outside a guest or a runner with a message
+naming the provisioning scripts. A gate of a suite with no test classes, the root project's, the
+`:examples` aggregate's or the opencode example's, is skipped as `NO-SOURCE` before that refusal and
+passes anywhere, which is harmless because it has nothing to run:
 
-1. `sessionSweepEnforcementGate`, or `<suite>SessionSweepEnforcementGate` for another suite, the
-   classes also tagged `session-sweep`, which are `BwrapSessionStoreTest` and
-   `BwrapSessionReleaseEnforcementTest`. They sweep abandoned sessions,
-   so every sweep gate of a project runs before its other gates and in its own JVM
-2. `kernelEnforcementGate`, or `<suite>KernelEnforcementGate`, every other kernel class
+1. `<project>:sessionSweepEnforcementGate`, or `<suite>SessionSweepEnforcementGate` for another
+   suite, the classes also tagged `session-sweep`, which are `BwrapSessionStoreTest`,
+   `BwrapSessionReleaseEnforcementTest`, `FastExitKernelEnforcementTest` and
+   `SessionEndKernelEnforcementTest`. They sweep abandoned sessions, so every sweep gate of a
+   project runs before its other gates and in its own JVM
+2. `<project>:kernelEnforcementGate`, or `<suite>KernelEnforcementGate`, every other kernel class
+   except those tagged `own-address-setup`
 
-Every project's `check` depends on its gate natively on CI and on `vmEnforcementGate` everywhere else,
-so `./gradlew :warden-api:check` on a development machine runs both guests.
+`<project>:ownAddressEnforcementGate`, or `<suite>OwnAddressEnforcementGate`, runs only the classes
+tagged `own-address-setup`, `OwnAddressRefusalEnforcementTest`, and `enforcementGate` does not
+depend on it. Those classes need addresses, routes and a peer network namespace that no host should
+carry, so `perl scripts/own-address-row.pl TREE` runs the gate inside a pid, network and mount
+namespace of its own: `scripts/own-address-setup.sh`, the gate, `scripts/own-address-rule.sh`, the
+gate again for the one leg that needs the rule, then `TwoRunVerdict`. On Linux
+`scripts/run-gates.sh` runs it after the other gates, and the CI job runs it after `./gradlew check`
+and before its verdict. It exits 0 only when every step passed, 1 on a failure, 2 on a usage error
+and 3 when the verdict found a leg in neither or both runs: `mapsTheChainsEndToItsOwnExit`,
+`refusesaUsageItDoesNotKnowWithExit2`, and on Linux
+`passesaRowWhoseStepsPassAndMapsTheVerdictWithoutTouchingTheHostStore`. A relative TREE is resolved
+first: `handsTheChainaRelativeTreeAsAnAbsolutePath`, `refusesaTreeThatIsNoDirectoryWithExit2`.
+Off Linux it refuses at once: `refusesToRunAnywhereButLinux`.
 
-A gate fails on its own in three cases. Each of its JVMs writes the marker arguments it received. A gate
-with no report fails, and so does one with any JVM that does not read as a gate, naming how many
-arguments that JVM reported and their values, so a `-Dwarden.enforcementGate=false` from
-`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` beside the gate's own `true` fails it rather
-than leaving its kernel classes unrun. And a gate that ran nothing of a kernel class due on this
-platform fails naming the class, due meaning a class that declares `@KernelTest`, carries the gate's
-tag, `session-sweep` or not, and whose OS condition admits the platform, read from the class files by
-`GateVerdict`'s own reading. The tag is read as JUnit reads a class's tags: a `@Tag` repeated or in
-`@Tags`, on an annotation the class carries at any depth, on a superclass or on an interface, each
-looked up on the gate's classpath. A tag on a method alone makes no class a sweep class. A gate with
-nothing due, a project without kernel classes or a class enabled on no guest platform, passes as before.
+The row needs `sudo -n` without a terminal, `/usr/bin/flock` and an `unshare` with `--kill-child`,
+and refuses before it creates its run directory, its Gradle home or their links when one is
+missing: `refusesaMissingPrerequisiteBeforeItCreatesAnything`. It runs
+`sudo -n /usr/bin/flock` on `/run/lock/warden-own-address-row/<uid>.lock`, which root creates
+`0600` in a root `0755` directory, so rows of one user run one at a time and no user can hold
+another's lock: `keepsTheLockOutOfReachOfTheUserItIsFor`. A user asks whether a row holds it with
+`sudo -n flock -n <lock> true`. Below the lock, `scripts/own-address-ns.pl` runs as root and as
+pid 1 of the row's pid namespace, and refuses to run as anything but pid 1, so its `kill(-1)`
+reaches only that namespace: `refusesToHoldaNamespaceItIsNotPid1Of`. It mounts a private tmpfs on
+`/tmp`, `/var/crash` and `/var/lib/warden/sessions` before any step, runs every step as the caller,
+and ends the namespace with TERM, `OWN_ADDRESS_ROW_GRACE` seconds (30), then KILL.
+`OWN_ADDRESS_ROW_GRACE` and `OWN_ADDRESS_ROW_SETTLE` take whole seconds from 1 to 300, and
+`OWN_ADDRESS_ROW_LOCK_WAIT`, how long a row waits for the lock (60), from 0 to 3600, where 0 fails
+at once while another row holds it. Any other value is a usage error before the row creates
+anything: `refusesaRowSettingOutsideItsRangeBeforeItCreatesAnything`,
+`handsTheChainaRowSettingAtTheEndsOfItsRange`, `handsTheChainaRowSettingAtTheLowerEndsOfItsRange`.
+
+The row's own process holds the only write end of a pipe whose read end is the holder's input, and
+it installs no signal handler. Whatever ends it, the holder sees end of input and ends the whole
+namespace, also before a step has started and while the chain still waits on the lock:
+`closesTheChainsInputWhenItIsKilled`, `endsTheWholeFamilyWithTermFirstWhateverEndsTheRow`,
+`mountsThenStartsNoStepWhenItsRowEndedWhileWaitingOnTheLock`. Killing the outer `unshare` ends the
+namespace with it: `endsTheNamespaceWhenItsOuterUnshareIsKilled`. A user's TERM to the row's `sudo`
+frees the lock only after the family is gone, so the next row waits for it:
+`freesTheLockOnlyAfterTheFamilyOfaRowWhoseSudoWasTermed`. A signal death of the holder's worker or
+of a call's init fails the row: `failsaRowWhoseWorkerOrCallInitWasKilled`. When the row's own
+process or its `sudo` is ended, the caller's wait on the row ends before the drain does, and the
+drain takes up to the grace plus 10 seconds more. On a normal end the caller's wait ends after the
+drain. Neither is held by a test. A HUP the caller ignored stays ignored:
+`keepsaHupItsCallerIgnoredIgnored`.
+
+The setup runs only inside the row's network namespace, so every address, route, link and namespace
+it adds dies with the row: `keepsTheSetupOutOfTheNetworkNamespaceItStartedIn`. A host that still
+carries the setup of the former `own-address-row.sh` is cleaned with `scripts/own-address-teardown.sh`,
+which goes after one release. Each Gradle call runs in a pid namespace of its own and gets
+`OWN_ADDRESS_ROW_SETTLE` seconds (30) to let its processes end after it returns. A process left
+after that fails the row, and the next step starts only when the call's processes are gone:
+`failsaRowWhoseCallLeavesaProcessPastTheSettle`, `startsTheRuleOnlyAfterTheFirstCallsProcessesEnded`.
+The calls get the caller's uid, groups, umask and environment, with INT, QUIT and TERM at their
+default and no signal blocked: `handsItsUmaskGroupsAndEveryEnvironmentRecordToTheChain`,
+`handsTheCallsTheCallersGroupsUmaskAndEnvironmentWithSignalsAtTheirDefault`,
+`handsTheCallsEverySupplementaryGroupTheCallerHolds`. A groups record that is
+not the caller's is refused before any mount:
+`refusesaGroupsRecordThatIsNotTheCallersBeforeItMountsAnything`. Each run's folder holds only the
+reports its own call wrote: `copiesEachCallsOwnReportsAndNoEarlierOne`.
+
+The calls run offline with a private Gradle user home in `$XDG_CACHE_HOME/warden-own-address-row`,
+whose locks never meet a daemon outside the row, which is held by no test. `GRADLE_RO_DEP_CACHE` is
+the caller's or `<Gradle user home>/caches`, and must hold `modules-2`:
+`handsTheCallersReadOnlyDependencyCacheToTheChain`,
+`refusesaReadOnlyDependencyCacheWithoutModulesBeforeTheChain`. A caller who sets
+`GRADLE_RO_DEP_CACHE` keeps every dependency and plugin of the build in it, because it is then the
+only dependency cache the calls read, which is held by no test. The calls still read the wrapper,
+JDKs, `gradle.properties` and init scripts from the shared Gradle home. On a cold shared home pass
+`--warm`, which runs `./gradlew --no-daemon :warden-core:testClasses` online as the caller after
+the root check and before the chain: `warmsTheCacheAfterThePrecheckAndBeforeTheChainOnlyWhenAsked`,
+`failsAndNamesaWarmUpThatFailedBeforeTheChain`. It fills the shared home's dependency cache, so the
+row refuses it as a usage error beside a `GRADLE_RO_DEP_CACHE` that does not resolve to that same
+`caches` directory: `refusesaWarmUpBesideaReadOnlyDependencyCacheBeforeItCreatesAnything`,
+`warmsBesideaReadOnlyDependencyCacheThatIsTheSharedHomesOwn`. A tree, home or cache under a path
+the holder mounts over is refused before anything is created, and an environment record that points
+there is named, never its value, because the calls would not see it:
+`refusesaPathUnderaDirectoryTheRowMountsOverBeforeItCreatesAnything`,
+`namesAnEnvironmentRecordUnderaHiddenPathByNameOnly`.
+
+warden inside the row sees the installed helper as installed, because no row mount covers it:
+`letsWardenSeeTheInstalledHelperInsideTheRow`. Its sessions land in the row's private store, which
+hides the host's: `givesTheCallsaPrivateStoreThatHidesTheHostsSessions`. Every entry left in that
+store when the namespace has ended, a session directory, a lock or owner file or anything else, is
+named and fails the row before any cleanup: `failsAndNamesaSessionWardenLeftInTheRowsStore`,
+`failsAndNamesaLockOrOwnerFileWardenLeftInTheRowsStore`,
+`namesaStoreEntryNoOneLoadedAndUnloadsOnlyTheRowsOwnIds`. After the first call, before the rule, the
+holder names every entry in the store and every session whose profiles were loaded since the row
+started, and each fails the row at its end, also when the second call's sweep reclaims it:
+`failsAndNamesaFirstCallsLeakTheSecondCallReclaimed`. The holder looks only after the first call
+and at the end, so it does not see an entry left and reclaimed within one call. A profile list the
+holder cannot read at its end fails the row: `failsaRowWhoseProfileListCannotBeReadAtItsEnd`. The
+holder then unloads only ids of session directories in the store it mounted, whose profiles were not
+loaded when it started: `unloadsNothingFromaStoreItDidNotMount`,
+`unloadsNoIdWhoseProfilesWereLoadedWhenTheRowStarted`. It unloads only after its namespace is
+empty, which is held by no test. Profiles loaded during the row that are still loaded after the
+cleanup fail the row, so a host warden session started during a row turns the row red, never
+green: `failsAndNamesProfilesLoadedDuringTheRowThatAreStillLoaded`. Crash reports written
+inside the row are named in its log and never copied: `namesaCrashReportWrittenInsideTheRowAndWritesNoneOutsideIt`.
+Control characters in every log line are escaped: `escapesaCommandLineThatWouldForgeaLogLine`.
+
+The log, the verdict and each run's reports are in `build/own-address-row/runs/<time>-<pid>/`, which
+the CI job uploads. `OwnAddressRowScriptTest` runs the row's own process on macOS and Linux with a
+stub `sudo`. `OwnAddressRowNamespaceEnforcementTest`, a Linux `kernelEnforcementGate` class, runs
+the real scripts against a stub tree inside a throwaway mount, network and pid namespace with tmpfs
+stand-ins for `/tmp`, `/var/crash`, `/run/lock` and the store, a root-owned stub helper and a
+stand-in profiles list, and never touches the host's.
+
+After both runs `TwoRunVerdict` fails the row unless every leg the compiled classes declare ran in
+exactly one of the two. A leg is a `@Test` method, or one invocation of a `@ParameterizedTest`
+method whose only sources are a `@CsvSource` with one line per value or a `@ValueSource`, one leg
+per value. It is named by its method and parameter list, so two overloads are two legs. The verdict
+reads the class itself, its superclasses, the default methods of its interfaces and its `@Nested`
+classes at every depth, so a leg missing from both runs fails it wherever it is declared. Every
+other test shape is `UNDECLARED LEGS` with its reason and fails it too: a `@RepeatedTest`,
+`@TestFactory` or `@TestTemplate`, an annotation that carries `@Test`, another source such as
+`@MethodSource`, `@EnumSource`, `@NullSource` or a `@CsvSource` text block, also beside a source it
+can key, a class template, and a method or class annotation whose class file it cannot read. It
+knows a test by the same marks `GateVerdict` uses. Two testcases of one run with the same key fail
+it as an ambiguous key. The teardown fails it when it leaves part of the setup behind. The verdict
+reads a class only that gate runs, with no report, as absent on Linux and as `SETUP GATED` on macOS,
+which has no such setup. Without the setup every leg skips naming it, and the gate fails because it
+ran nothing of a class due on Linux. `scripts/run-gates.sh --offline` passes `--offline` to every
+Gradle call it makes, and every one runs without a daemon, so it stops no daemon it did not start.
+
+> `TwoRunVerdictTest`, among them `failsaTestShapeItCannotKeyThatRanInNeitherRun`,
+> `failsaTestWhoseAnnotationItCannotRead`, `failsaClassWhoseAnnotationItCannotRead`,
+> `failsaKeyedSourceMixedWithaSourceItCannotKey`, `failsaKeyMoreThanOneTestcaseOfaRunNames`,
+> `failsaLegTwoLevelsOfNestingDownThatRanInNeitherRun`,
+> `GateVerdictTest.readsaClassOnlyTheOwnAddressGateRunsAsAbsentOnLinuxWhenNoGateReportedIt`,
+> `GateVerdictTest.readsaClassOnlyTheOwnAddressGateRunsAsSetupGatedOnMacOsWhenNoGateReportedIt`.
+
+Every project's `check` depends on its gate natively on CI and on the root's `:vmEnforcementGate`
+everywhere else, so `./gradlew :warden-api:check` on a development machine runs both guests.
+
+A gate fails on its own in three cases. Each of its JVMs writes the marker arguments it received. A
+gate with no report fails, and so does one with any JVM that does not read as a gate, naming how
+many arguments that JVM reported and their values, so a `-Dwarden.enforcementGate=false` from
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` beside the gate's own `true` fails it
+rather than leaving its kernel classes unrun. And a gate that ran nothing of a kernel class due on
+this platform fails naming the class, due meaning a class that declares `@KernelTest`, carries the
+gate's tag, `session-sweep`, `own-address-setup` or neither, and whose OS condition admits the
+platform, read from the class files by `GateVerdict`'s own reading. The tag is read as JUnit reads a
+class's tags: a `@Tag` repeated or in `@Tags`, on an annotation the class carries at any depth, on a
+superclass or on an interface, each looked up on the gate's classpath. A tag on a method alone makes
+no class a sweep class. A gate with nothing due, a project without kernel classes or a class enabled
+on no guest platform, passes as before.
 
 The third is a test filter. A gate run with one, `:warden-core:kernelEnforcementGate --tests X`, counts as
 due only the classes the filter selects, read with Gradle's own matcher against each class's name and the
@@ -983,7 +1118,7 @@ all fails, whatever its classes report.
 What will bite you: the verdict reads only `@EnabledOnOs` and `@DisabledOnOs` on the class itself, and
 only their platforms. It cannot see a condition on a method, an OS condition expressed another way,
 such as an assumption on `os.name` or `@EnabledIf`, one inherited from a superclass or composed into
-another annotation, or an `architectures` list, and in each case it expects the class to run. That
+another annotation, or an `EnabledOnOs.architectures` list, and in each case it expects the class to run. That
 fails a correct class rather than passing a wrong one. It asks for one executed test per class, so a
 class whose other tests a condition or an assumption skipped passes on that one.
 

@@ -141,7 +141,8 @@ class SeatbeltPayloadInheritanceEnforcementTest {
       command.addAll(List.of("/bin/sh", "-c", String.join("\n", exports) + "\nexec \"$@\"", "sh"));
     }
     command.addAll(List.of(Path.of(System.getProperty("java.home"), "bin", "java")
-        .toString(), "-cp", System.getProperty("java.class.path"), SeatbeltInheritanceProbe.class.getName(), scenario, root.toString()));
+        .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+        SeatbeltInheritanceProbe.class.getName(), scenario, root.toString()));
     command.addAll(List.of(more));
     SandboxExecResult child = TestProcesses.completed(TestProcesses.start(command, root, Map.of()), CHILD_LIMIT, command);
     Map<String, String> reported = PayloadParityProbe.reported(child.output());

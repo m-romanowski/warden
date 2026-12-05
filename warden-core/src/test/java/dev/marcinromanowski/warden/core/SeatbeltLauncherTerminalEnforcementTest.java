@@ -52,6 +52,7 @@ class SeatbeltLauncherTerminalEnforcementTest {
     SandboxExecResult launcher = PseudoTerminal.run(scratch, List.of(
         Path.of(System.getProperty("java.home"), "bin", "java")
             .toString(),
+        "--enable-native-access=ALL-UNNAMED",
         "-cp",
         System.getProperty("java.class.path"),
         LauncherTerminalProbe.class.getName(),

@@ -223,6 +223,35 @@ class KernelTestsPluginFunctionalTest {
         .isLessThan(output.indexOf("> Task :kernelEnforcementGate"))
   }
 
+  @Test
+  fun `runs a class tagged own-address-setup only in its own gate, which the enforcement gate leaves out`() {
+    fixture()
+    testClass("SetupTest", "@KernelTest\n@Tag(\"own-address-setup\")\nclass SetupTest {\n  @Test void reaches() {}\n}")
+
+    forked(githubHostedRunner, "enforcementGate").build()
+    val kernel = classesRunBy("kernelEnforcementGate")
+    val beforeItsOwnGate = classesRunBy("ownAddressEnforcementGate")
+    forked(githubHostedRunner, "ownAddressEnforcementGate").build()
+
+    assertThat(kernel).doesNotContain("SetupTest").isNotEmpty()
+    assertThat(beforeItsOwnGate).isEmpty()
+    assertThat(classesRunBy("ownAddressEnforcementGate")).containsExactly("SetupTest")
+  }
+
+  @Test
+  fun `fails the own-address gate that runs nothing of its class because the setup is absent`() {
+    fixture()
+    testClass(
+        "SetupTest",
+        "@KernelTest\n@Tag(\"own-address-setup\")\nclass SetupTest {\n" +
+            "  @Test void reaches() {\n    Assumptions.assumeTrue(false, \"the setup is absent\");\n  }\n}",
+    )
+
+    val result = forked(githubHostedRunner, "ownAddressEnforcementGate").buildAndFail()
+
+    assertThat(result.output).contains(":ownAddressEnforcementGate ran nothing of fx.SetupTest, which is due on")
+  }
+
   @ParameterizedTest(name = "{0}")
   @CsvSource("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
   fun `fails a gate whose JVM does not read as a gate, naming the marker arguments it reported`(variable: String) {
@@ -423,7 +452,7 @@ class KernelTestsPluginFunctionalTest {
             " throws Exception {\n      return java.nio.file.Files.createDirectory(java.nio.file.Path.of(System.getProperty(\"java.io.tmpdir\"), \"$name\"));\n    }\n  }\n}"
       "test that also fails" ->
         "@KernelTest\nclass ShapeTest {\n  ${staticEntry(name)}  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path own;\n" +
-            "  @Test void a() { Assertions.fail(\"expected\"); }\n}"
+            "  @Test void a() { throw new IllegalStateException(\"expected\"); }\n}"
       else ->
         "@KernelTest\nclass ShapeTest {\n  @Test void a() throws Exception {\n    ${entryIn(name)}\n    Runtime.getRuntime().halt(3);\n  }\n}"
     }
@@ -445,7 +474,7 @@ class KernelTestsPluginFunctionalTest {
     testClass(
         "ShapeTest",
         "@KernelTest\nclass ShapeTest {\n  ${staticEntry("left-beside-a-failure")}" +
-            "  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path own;\n  @Test void a() { Assertions.fail(\"expected\"); }\n}",
+            "  @org.junit.jupiter.api.io.TempDir static java.nio.file.Path own;\n  @Test void a() { throw new IllegalStateException(\"expected\"); }\n}",
     )
 
     val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ShapeTest").buildAndFail()
@@ -655,7 +684,7 @@ class KernelTestsPluginFunctionalTest {
     } else {
       "java.nio.file.Files.setPosixFilePermissions($directory, java.nio.file.attribute.PosixFilePermissions.fromString(\"---------\"));"
     }
-    testClass("ChangingTest", "@KernelTest\nclass ChangingTest {\n  @Test void changes() throws Exception {\n    $change\n    Assertions.fail(\"the real failure\");\n  }\n}")
+    testClass("ChangingTest", "@KernelTest\nclass ChangingTest {\n  @Test void changes() throws Exception {\n    $change\n    throw new IllegalStateException(\"the real failure\");\n  }\n}")
 
     val result = forked(githubHostedRunner, "kernelEnforcementGate", "--tests", "fx.ChangingTest").buildAndFail()
 
@@ -1517,6 +1546,393 @@ class KernelTestsPluginFunctionalTest {
         .contains("  - src/probe/java/fx/Probe.java:5: .exec(")
   }
 
+  private val kotlinCompiler = System.getProperty("fixture.kotlin.compiler")
+      .split(File.pathSeparator)
+      .joinToString(", ") { library -> "'$library'" }
+
+  private val groovyLibraries = System.getProperty("fixture.groovy.libraries")
+      .split(File.pathSeparator)
+      .joinToString(", ") { library -> "'$library'" }
+
+  private val kotlinLibraries = System.getProperty("fixture.kotlin.libraries")
+      .split(File.pathSeparator)
+      .joinToString(", ") { library -> "'$library'" }
+
+  private fun describedTestIn(sourceSet: String, name: String, vararg statements: String) {
+    write(
+        "src/$sourceSet/java/fx/$name.java",
+        "package fx;\n\nimport static org.assertj.core.api.Assertions.assertThat;\n\nclass $name {\n" +
+            "  @org.junit.jupiter.api.Test void holds() {\n${statements.joinToString("\n") { statement -> "    $statement" }}\n" +
+            "  }\n}\n",
+    )
+  }
+
+  private fun refusedSitesIn(output: String): List<String> =
+      output.lines().filter { line -> line.startsWith("  - ") && ": " in line }
+
+  @Test
+  fun `refuses an assertion description in a test class, naming each site, and passes the class without one`() {
+    fixture()
+    describedTestIn("test", "DescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);", "assertThat(2).describedAs(\"two\").isEqualTo(2);")
+
+    assertThat(inProcess("test").buildAndFail().output)
+        .contains(
+            ":compileTestJava refuses 2 assertion descriptions:\n" +
+                "  - src/test/java/fx/DescribedTest.java:7: org.assertj.core.api.AbstractObjectAssert.as\n" +
+                "  - src/test/java/fx/DescribedTest.java:8: org.assertj.core.api.Descriptable.describedAs\n\n" +
+                "Say what is tested in the test's name, and let the assertion carry its own evidence." +
+                " Remove the description, and assert on the value whose failure shows what went wrong.",
+        )
+
+    describedTestIn("test", "DescribedTest", "assertThat(1).isEqualTo(1);", "assertThat(2).describedAs(\"two\").isEqualTo(2);")
+
+    assertThat(inProcess("test").buildAndFail().output)
+        .contains(":compileTestJava refuses 1 assertion description:\n")
+    assertThat(classesRunBy("test")).isEmpty()
+
+    describedTestIn("test", "DescribedTest", "assertThat(1).isEqualTo(1);")
+
+    forked(machine, "test").build()
+    assertThat(classesRunBy("test")).contains("DescribedTest")
+  }
+
+  @Test
+  fun `runs the assertion description rule before any test task, so a described test never runs`() {
+    fixtureWithIntegrationTests()
+    describedTestIn("test", "DescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);")
+    describedTestIn("integrationTest", "IntegrationDescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);")
+
+    assertThat(forked(machine, "test").buildAndFail().output)
+        .contains("  - src/test/java/fx/DescribedTest.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(forked(machine, "integrationTest").buildAndFail().output)
+        .contains("  - src/integrationTest/java/fx/IntegrationDescribedTest.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(classesRunBy("test")).isEmpty()
+    assertThat(classesRunBy("integrationTest")).isEmpty()
+
+    describedTestIn("test", "DescribedTest", "assertThat(1).isEqualTo(1);")
+    describedTestIn("integrationTest", "IntegrationDescribedTest", "assertThat(1).isEqualTo(1);")
+
+    forked(machine, "test", "integrationTest").build()
+    assertThat(classesRunBy("test")).contains("DescribedTest")
+    assertThat(classesRunBy("integrationTest")).contains("IntegrationDescribedTest")
+  }
+
+  @Test
+  fun `refuses every java spelling javac compiles to a description, and passes its lookalikes`() {
+    fixture()
+    write(
+        "src/test/java/fx/JavaShapesTest.java",
+        """
+        package fx;
+
+        import static org.assertj.core.api.Assertions.assertThat;
+
+        import java.util.function.Function;
+        import org.assertj.core.api.AbstractAssert;
+        import org.assertj.core.api.Condition;
+        import org.assertj.core.description.Description;
+        import org.junit.jupiter.api.Assertions;
+
+        class JavaShapesTest {
+
+          static final class Positive extends AbstractAssert<Positive, Integer> {
+            Positive(Integer actual) {
+              super(actual, Positive.class);
+            }
+
+            Positive isPositive() {
+              describedAs("d");
+              info.description("d");
+              return this;
+            }
+          }
+
+          @org.junit.jupiter.api.Test void shapes() {
+            assertThat(1).<Object>as("d").isEqualTo(1);
+            new Positive(1).isPositive();
+            Function<Description, Object> describe = assertThat(1)::as;
+            Assertions.assertEquals(1, 1, "d");
+            assertThat(1).matches(value -> value == 1, "d");
+            assertThat(1).is(new Condition<>(value -> value == 1, "d"));
+            assertThat(1).\u0061s("d").isEqualTo(1);
+            assertThat((Object) "1").asString().isEqualTo("1");
+            String text = ".as(d) .describedAs(d)";
+          }
+        }
+        """.trimIndent() + "\n",
+    )
+
+    assertThat(refusedSitesIn(inProcess("test").buildAndFail().output)).containsExactly(
+        "  - src/test/java/fx/JavaShapesTest.java:19: org.assertj.core.api.Descriptable.describedAs",
+        "  - src/test/java/fx/JavaShapesTest.java:20: org.assertj.core.api.WritableAssertionInfo.description",
+        "  - src/test/java/fx/JavaShapesTest.java:26: org.assertj.core.api.AbstractObjectAssert.as",
+        "  - src/test/java/fx/JavaShapesTest.java:28: org.assertj.core.api.AbstractObjectAssert.as",
+        "  - src/test/java/fx/JavaShapesTest.java:29: org.junit.jupiter.api.Assertions.assertEquals",
+        "  - src/test/java/fx/JavaShapesTest.java:30: org.assertj.core.api.AbstractAssert.matches",
+        "  - src/test/java/fx/JavaShapesTest.java:31: new org.assertj.core.api.Condition",
+        "  - src/test/java/fx/JavaShapesTest.java:32: org.assertj.core.api.AbstractObjectAssert.as",
+    )
+  }
+
+  private fun kotlinFixture() = fixture(
+      """
+        dependencies {
+          testImplementation files($kotlinLibraries)
+        }
+        def kotlin = objects.sourceDirectorySet('kotlin', 'kotlin')
+        kotlin.srcDir('src/test/kotlin')
+        sourceSets.test.allSource.source(kotlin)
+        def kotlinClasses = layout.buildDirectory.dir('classes/kotlin/test')
+        def kotlinSources = fileTree('src/test/kotlin')
+        def compileTestKotlin = tasks.register('compileTestKotlin', JavaExec) {
+          classpath = files($kotlinCompiler)
+          mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+          inputs.files(kotlinSources)
+          outputs.dir(kotlinClasses)
+          def libraries = sourceSets.test.compileClasspath
+          argumentProviders.add({
+            ['-d', kotlinClasses.get().asFile.path, '-jvm-target', '17', '-no-stdlib', '-no-reflect', '-classpath', libraries.asPath] +
+                kotlinSources.files*.path
+          } as CommandLineArgumentProvider)
+        }
+        sourceSets.test.output.classesDirs.from(files(kotlinClasses).builtBy(compileTestKotlin))
+      """.trimIndent(),
+  )
+
+  @Test
+  fun `refuses every kotlin spelling kotlinc compiles to a description, and passes its lookalikes`() {
+    kotlinFixture()
+    write(
+        "src/test/kotlin/fx/KotlinShapes.kt",
+        """
+        package fx
+
+        import org.assertj.core.api.AbstractIntegerAssert
+        import org.assertj.core.api.Assertions.assertThat
+
+        fun AbstractIntegerAssert<*>.described(text: String): AbstractIntegerAssert<*> = `as`(text) as AbstractIntegerAssert<*>
+
+        class KotlinShapes {
+          fun trailingAs() = assertThat(1).`as` { "d" }.isEqualTo(1)
+          fun trailingFailMessage() = assertThat(1).withFailMessage { "d" }.isEqualTo(1)
+          fun applyBare() = assertThat(1).apply { describedAs("d") }.isEqualTo(1)
+          fun withBare() = with(assertThat(1)) { `as`("d") }
+          fun extension() = assertThat(1).described("d").isEqualTo(1)
+          fun template() = "${'$'}{assertThat(1).`as`("d")}"
+          fun rawBackslash(): String {
+            val path = ""${'"'}C:\""${'"'}
+            assertThat(1).`as`("d").isEqualTo(1)
+            return path + ""${'"'}done""${'"'}
+          }
+          fun cast(value: Any) = value as String
+          fun literal() = ".as(d) `as` describedAs"
+        }
+        """.trimIndent() + "\n",
+    )
+
+    assertThat(refusedSitesIn(inProcess("test").buildAndFail().output)).containsExactly(
+        "  - src/test/kotlin/fx/KotlinShapes.kt:6: org.assertj.core.api.AbstractObjectAssert.as",
+        "  - src/test/kotlin/fx/KotlinShapes.kt:9: org.assertj.core.api.Descriptable.as",
+        "  - src/test/kotlin/fx/KotlinShapes.kt:10: org.assertj.core.api.AbstractAssert.withFailMessage",
+        "  - src/test/kotlin/fx/KotlinShapes.kt:11: org.assertj.core.api.Descriptable.describedAs",
+        "  - src/test/kotlin/fx/KotlinShapes.kt:12: org.assertj.core.api.AbstractObjectAssert.as",
+        "  - src/test/kotlin/fx/KotlinShapes.kt:14: org.assertj.core.api.AbstractObjectAssert.as",
+        "  - src/test/kotlin/fx/KotlinShapes.kt:17: org.assertj.core.api.AbstractObjectAssert.as",
+    )
+    assertThat(root.resolve("build/classes/kotlin/test/fx/KotlinShapes.class")).doesNotExist()
+  }
+
+  @Test
+  fun `refuses a message to JUnit's kotlin assertions by the parameter names JUnit compiled in, and passes a constant null`() {
+    kotlinFixture()
+    write(
+        "src/test/kotlin/fx/JUnitShapes.kt",
+        """
+        package fx
+
+        import java.time.Duration
+        import org.junit.jupiter.api.Assertions
+        import org.junit.jupiter.api.assertAll
+        import org.junit.jupiter.api.assertDoesNotThrow
+        import org.junit.jupiter.api.assertInstanceOf
+        import org.junit.jupiter.api.assertNotNull
+        import org.junit.jupiter.api.assertThrows
+        import org.junit.jupiter.api.assertTimeout
+        import org.junit.jupiter.api.fail
+
+        class JUnitShapes {
+          fun equalsNoMessage() = Assertions.assertEquals(1, 1)
+          fun equalsMessage() = Assertions.assertEquals(1, 1, "m")
+          fun equalsLambda() = Assertions.assertEquals(1, 1) { "m" }
+          fun throwsNoMessage() = assertThrows<IllegalStateException> { error("x") }
+          fun throwsMessage() = assertThrows<IllegalStateException>("m") { error("x") }
+          fun throwsLambda() = assertThrows<IllegalStateException>({ "m" }) { error("x") }
+          fun allHeading() = assertAll("h", { }, { })
+          fun allNoHeading() = assertAll({ }, { })
+          fun notNullMessage() = assertNotNull(1, "m")
+          fun notNullNoMessage() = assertNotNull(1)
+          fun failMessage(): Nothing = fail("m")
+          fun timeoutNoMessage() = assertTimeout(Duration.ofSeconds(1)) { 1 }
+          fun timeoutMessage() = assertTimeout(Duration.ofSeconds(1), "m") { 1 }
+          fun instanceNoMessage() = assertInstanceOf<String>("x")
+          fun instanceMessage() = assertInstanceOf<String>("x", "m")
+          fun doesNotThrowNoMessage() = assertDoesNotThrow { 1 }
+          fun doesNotThrowMessage() = assertDoesNotThrow("m") { 1 }
+        }
+        """.trimIndent() + "\n",
+    )
+
+    assertThat(refusedSitesIn(inProcess("test").buildAndFail().output)).containsExactly(
+        "  - src/test/kotlin/fx/JUnitShapes.kt:15: org.junit.jupiter.api.Assertions.assertEquals",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:16: org.junit.jupiter.api.Assertions.assertEquals",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:18: org.junit.jupiter.api.Assertions.assertThrows",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:19: org.junit.jupiter.api.Assertions.assertThrows",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:20: org.junit.jupiter.api.AssertionsKt.assertAll",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:22: org.junit.jupiter.api.AssertionsKt.assertNotNull",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:24: org.junit.jupiter.api.AssertionsKt.fail",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:26: org.junit.jupiter.api.AssertionsKt.assertTimeout",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:28: org.junit.jupiter.api.Assertions.assertInstanceOf",
+        "  - src/test/kotlin/fx/JUnitShapes.kt:30: org.junit.jupiter.api.AssertionFailureBuilder.message",
+    )
+  }
+
+  @Test
+  fun `refuses kotlin's assert with a message and an AssertionError the test throws, and passes assert without one`() {
+    kotlinFixture()
+    write(
+        "src/test/kotlin/fx/KotlinAsserts.kt",
+        "package fx\n\nclass KotlinAsserts {\n  fun plain(value: Int) = assert(value == 1)\n" +
+            "  fun described(value: Int) = assert(value == 1) { \"m\" }\n" +
+            "  fun thrown(): Nothing = throw AssertionError(\"m\")\n}\n",
+    )
+
+    assertThat(refusedSitesIn(inProcess("test").buildAndFail().output)).containsExactly(
+        "  - src/test/kotlin/fx/KotlinAsserts.kt:5: new java.lang.AssertionError",
+        "  - src/test/kotlin/fx/KotlinAsserts.kt:6: new java.lang.AssertionError",
+    )
+  }
+
+  @Test
+  fun `passes main classes that declare no test, in the project and in another one that runs them`() {
+    fixture(
+        """
+        dependencies {
+          implementation files($libraries)
+        }
+        """.trimIndent(),
+    )
+    write("settings.gradle", "rootProject.name = 'fixture'\ninclude 'consumer'\n")
+    write(
+        "consumer/build.gradle",
+        """
+        plugins {
+          id 'java'
+          id 'dev.marcinromanowski.warden.kernel-tests'
+        }
+        dependencies {
+          testImplementation project(':')
+          testImplementation files($libraries)
+        }
+        """.trimIndent(),
+    )
+    write(
+        "src/main/java/fx/Launcher.java",
+        "package fx;\n\nimport static org.assertj.core.api.Assertions.assertThat;\n\npublic final class Launcher {\n" +
+            "  public static void check(int value) {\n    if (value < 0) {\n      throw new AssertionError(\"unreachable\");\n    }\n" +
+            "    assertThat(value).as(\"value\").isNotNegative();\n  }\n}\n",
+    )
+    testClass("LauncherTest", "class LauncherTest {\n  @Test void checks() {\n    Launcher.check(1);\n  }\n}")
+    write(
+        "consumer/src/test/java/fx/ConsumerTest.java",
+        "package fx;\n\nclass ConsumerTest {\n  @org.junit.jupiter.api.Test void checks() {\n    Launcher.check(1);\n  }\n}\n",
+    )
+
+    forked(machine, ":test", ":consumer:test").build()
+
+    assertThat(classesRunBy("test")).contains("LauncherTest")
+    assertThat(root.resolve("consumer/build/test-results/test/TEST-fx.ConsumerTest.xml")).isFile()
+  }
+
+  @Test
+  fun `refuses a description in a gate, from a reused configuration cache entry too`() {
+    fixture()
+    testClass(
+        "DescribedKernelTest",
+        "@KernelTest\nclass DescribedKernelTest {\n  @Test void kernel() {\n" +
+            "    org.assertj.core.api.Assertions.assertThat(1).as(\"d\").isEqualTo(1);\n  }\n}",
+    )
+
+    val stored = forked(githubHostedRunner, "kernelEnforcementGate", "--configuration-cache").buildAndFail().output
+    val reused = forked(githubHostedRunner, "kernelEnforcementGate", "--configuration-cache").buildAndFail().output
+
+    assertThat(refusedSitesIn(stored))
+        .containsExactly("  - src/test/java/fx/DescribedKernelTest.java:9: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(reused).contains("Reusing configuration cache")
+    assertThat(refusedSitesIn(reused))
+        .containsExactly("  - src/test/java/fx/DescribedKernelTest.java:9: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(classesRunBy("kernelEnforcementGate")).isEmpty()
+  }
+
+  @Test
+  fun `leaves no task to exclude, so a test run with the other rules excluded still refuses`() {
+    fixture()
+    describedTestIn("test", "DescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);")
+
+    assertThat(inProcess("test", "--dry-run").build().output).doesNotContain("assertionDescription")
+    assertThat(refusedSitesIn(inProcess("test", "-x", "processStartPolicyTest").buildAndFail().output))
+        .containsExactly("  - src/test/java/fx/DescribedTest.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+  }
+
+  private fun compiledInto(directory: String, path: String, source: String) {
+    val file = root.resolve("outside-sources/$path").apply { parentFile.mkdirs() }.apply { writeText(source) }
+    val javac = javax.tools.ToolProvider.getSystemJavaCompiler()
+    val diagnostics = java.io.StringWriter()
+    javac.getStandardFileManager(null, null, Charsets.UTF_8).use { manager ->
+      val compiled = javac.getTask(
+          diagnostics,
+          manager,
+          null,
+          listOf("-d", root.resolve(directory).path, "-classpath", System.getProperty("fixture.test.libraries"), "-proc:none", "-nowarn"),
+          null,
+          manager.getJavaFileObjectsFromFiles(listOf(file)),
+      ).call()
+      if (!compiled) {
+        throw IllegalStateException(diagnostics.toString())
+      }
+    }
+  }
+
+  @Test
+  fun `refuses a groovy test source before it compiles, and leaves Groovy in main and in a source set no test uses alone`() {
+    fixture(
+        "apply plugin: 'groovy'\nsourceSets { create('extra') }\ndependencies {\n  testImplementation files($groovyLibraries)\n}\n" +
+            "dependencies {\n  implementation files($groovyLibraries)\n  extraImplementation files($groovyLibraries)\n}\n" +
+            "tasks.withType(GroovyCompile).configureEach {\n  groovyClasspath = files($groovyLibraries)\n}\n",
+    )
+    write("src/test/groovy/fx/GroovyProbe.groovy", "package fx\n\nclass GroovyProbe {\n}\n")
+    write("src/main/groovy/fx/GroovyMain.groovy", "package fx\n\nclass GroovyMain {\n}\n")
+    write("src/extra/groovy/fx/GroovyExtra.groovy", "package fx\n\nclass GroovyExtra {\n}\n")
+
+    inProcess("compileExtraGroovy").build()
+
+    assertThat(inProcess("test").buildAndFail().output).contains(
+        ":compileTestGroovy compiles Groovy test sources, which the assertion description rule cannot read, because a" +
+            " Groovy call names its target only when it runs. Write the test in Java or Kotlin.",
+    )
+    assertThat(root.resolve("build/classes/groovy/test").walkTopDown().filter { file -> file.extension == "class" }.toList()).isEmpty()
+    assertThat(root.resolve("build/classes/groovy/main/fx/GroovyMain.class")).isFile()
+    assertThat(root.resolve("build/classes/groovy/extra/fx/GroovyExtra.class")).isFile()
+  }
+
+  @Test
+  fun `refuses a Scala test source before it compiles`() {
+    fixture("tasks.register('compileTestScala')\n")
+
+    assertThat(inProcess("compileTestScala").buildAndFail().output).contains(
+        ":compileTestScala compiles Scala test sources, which the assertion description rule cannot read. Write the test in Java or Kotlin.",
+    )
+  }
+
   private fun decoyTest(name: String, vararg tools: String) = decoyTestIn("test", name, *tools)
 
   private fun declareProcessStartHelper(path: String) {
@@ -1895,5 +2311,432 @@ class KernelTestsPluginFunctionalTest {
 
     assertThat(result.output).contains(":bare runs tests without the kernel guard on its classpath")
     assertThat(classesRunBy("bare")).isEmpty()
+  }
+
+  private fun helperIn(path: String, name: String, body: String = "assertThat(1).as(\"one\").isEqualTo(1);") {
+    val packageName = path.substringAfter("/java/").replace('/', '.')
+    write(
+        "$path/$name.java",
+        "package $packageName;\n\nimport static org.assertj.core.api.Assertions.assertThat;\n\npublic final class $name {\n" +
+            "  public static void holds() {\n    $body\n  }\n}\n",
+    )
+  }
+
+  @Test
+  fun `refuses test classes another project's test task runs, at the compile that made them`() {
+    fixture()
+    write("settings.gradle", "rootProject.name = 'fixture'\ninclude 'bare'\n")
+    write(
+        "bare/build.gradle",
+        """
+        plugins {
+          id 'base'
+          id 'dev.marcinromanowski.warden.kernel-tests'
+        }
+        evaluationDependsOn(':')
+        def tests = rootProject.sourceSets.test
+        tasks.register('bareTest', Test) {
+          testClassesDirs = tests.output.classesDirs
+          classpath = tests.runtimeClasspath
+          useJUnitPlatform()
+          binaryResultsDirectory = layout.buildDirectory.dir('bare-binary')
+          reports.junitXml.outputLocation = layout.buildDirectory.dir('bare-xml')
+          reports.html.outputLocation = layout.buildDirectory.dir('bare-html')
+        }
+        """.trimIndent(),
+    )
+    describedTestIn("test", "DescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);")
+
+    assertThat(refusedSitesIn(inProcess(":bare:bareTest").buildAndFail().output))
+        .containsExactly("  - src/test/java/fx/DescribedTest.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+  }
+
+  @Test
+  fun `resolves no classpath to decide that a suite's own source set is test code`() {
+    fixtureWithIntegrationTests()
+    root.resolve("build.gradle").appendText(
+        "\n" + """
+        configurations {
+          unrelatedRuntimeClasspath {
+            canBeResolved = true
+            canBeConsumed = false
+          }
+        }
+        dependencies {
+          unrelatedRuntimeClasspath 'org.example:not-in-any-repository:1.0'
+          integrationTestRuntimeOnly 'org.example:not-in-any-repository:1.0'
+        }
+        """.trimIndent() + "\n",
+    )
+
+    forked(machine, "test").build()
+
+    assertThat(classesRunBy("test")).contains("PlainTest")
+  }
+
+  @Test
+  fun `checks a test source set whose build directory sits outside the root`(@TempDir outside: File) {
+    fixture("layout.buildDirectory = file('${outside.invariantSeparatorsPath}')")
+    describedTestIn("test", "DescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);")
+
+    assertThat(refusedSitesIn(inProcess("test").buildAndFail().output))
+        .containsExactly("  - src/test/java/fx/DescribedTest.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+  }
+
+  @Test
+  fun `tracks the scanner as an input of each compile task of a test source set`() {
+    fixture(
+        """
+        tasks.register('inputsOfTest') {
+          def test = tasks.named('compileTestJava')
+          doLast {
+            def scanner = new File(dev.marcinromanowski.warden.buildlogic.AssertionDescriptions.protectionDomain.codeSource.location.toURI())
+            println('scanner=' + test.get().inputs.files.files.contains(scanner))
+          }
+        }
+        """.trimIndent(),
+    )
+
+    assertThat(inProcess("inputsOfTest").build().output).contains("scanner=true")
+  }
+
+  @Test
+  fun `refuses test fixtures and a test-support variant the tests run, and leaves a source set no test runs to production`() {
+    fixture(
+        """
+        apply plugin: 'java-test-fixtures'
+        group = 'fixture'
+        sourceSets {
+          create('testSupport')
+          create('release17') { java.srcDirs = sourceSets.main.java.srcDirs }
+        }
+        java {
+          registerFeature('testSupport') { usingSourceSet(sourceSets.testSupport) }
+        }
+        dependencies {
+          implementation files($libraries)
+          testFixturesImplementation files($libraries)
+          testSupportImplementation files($libraries)
+          release17Implementation files($libraries)
+          testImplementation(project(':')) { capabilities { requireCapability('fixture:fixture-test-support') } }
+        }
+        def fat = tasks.register('fatJar', Jar) {
+          archiveClassifier = 'fat'
+          from(sourceSets.main.output)
+        }
+        def multiRelease = tasks.register('multiReleaseJar', Jar) {
+          archiveClassifier = 'multi-release'
+          manifest { attributes('Multi-Release': 'true') }
+          from(sourceSets.main.output)
+          into('META-INF/versions/17') { from(sourceSets.release17.output) }
+        }
+        dependencies {
+          testRuntimeOnly files(fat, multiRelease)
+        }
+        """.trimIndent(),
+    )
+    helperIn("src/main/java/fx", "Production", "if (System.nanoTime() < 0) throw new AssertionError(\"unreachable\");")
+    helperIn("src/testFixtures/java/fx", "Fixture")
+    helperIn("src/testSupport/java/fx", "Support")
+
+    val output = inProcess("test").buildAndFail().output
+
+    assertThat(refusedSitesIn(output)).containsExactly("  - src/testFixtures/java/fx/Fixture.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(output).contains(":compileTestFixturesJava refuses 1 assertion description")
+
+    helperIn("src/testFixtures/java/fx", "Fixture", "assertThat(1).isEqualTo(1);")
+
+    assertThat(refusedSitesIn(inProcess("test").buildAndFail().output))
+        .containsExactly("  - src/testSupport/java/fx/Support.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+
+    helperIn("src/testSupport/java/fx", "Support", "assertThat(1).isEqualTo(1);")
+
+    forked(machine, "test", "compileRelease17Java").build()
+    assertThat(classesRunBy("test")).contains("PlainTest")
+  }
+
+  @Test
+  fun `refuses a main class that declares a JUnit test, and passes one that declares none even where a test task runs it`() {
+    fixture(
+        """
+        dependencies {
+          implementation files($libraries)
+        }
+        tasks.register('mainTests', Test) {
+          testClassesDirs = sourceSets.main.output.classesDirs
+          classpath = sourceSets.test.runtimeClasspath
+        }
+        """.trimIndent(),
+    )
+    helperIn("src/main/java/fx", "Production", "if (System.nanoTime() < 0) throw new AssertionError(\"unreachable\");")
+    write(
+        "src/main/java/fx/MarkedTest.java",
+        "package fx;\n\n@org.junit.platform.commons.annotation.Testable\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n" +
+            "public @interface MarkedTest {\n}\n",
+    )
+    write(
+        "src/main/java/fx/MainSuite.java",
+        "package fx;\n\nimport static org.assertj.core.api.Assertions.assertThat;\n\npublic class MainSuite {\n" +
+            "  @org.junit.jupiter.api.Test\n  void holds() {\n    assertThat(1).as(\"one\").isEqualTo(1);\n  }\n}\n",
+    )
+    write(
+        "src/main/java/fx/MarkedSuite.java",
+        "package fx;\n\nimport static org.assertj.core.api.Assertions.assertThat;\n\npublic class MarkedSuite {\n" +
+            "  @MarkedTest\n  void holds() {\n    assertThat(1).as(\"one\").isEqualTo(1);\n  }\n}\n",
+    )
+
+    val output = inProcess("mainTests").buildAndFail().output
+
+    assertThat(output).contains(":compileJava refuses 2 assertion descriptions")
+    assertThat(refusedSitesIn(output)).containsExactly(
+        "  - src/main/java/fx/MainSuite.java:8: org.assertj.core.api.AbstractObjectAssert.as",
+        "  - src/main/java/fx/MarkedSuite.java:8: org.assertj.core.api.AbstractObjectAssert.as",
+    )
+
+    write(
+        "src/main/java/fx/MainSuite.java",
+        "package fx;\n\nimport static org.assertj.core.api.Assertions.assertThat;\n\npublic class MainSuite {\n" +
+            "  @org.junit.jupiter.api.Test\n  void holds() {\n    assertThat(Production.class).isNotNull();\n  }\n}\n",
+    )
+    root.resolve("src/main/java/fx/MarkedSuite.java").delete()
+
+    forked(machine, "test", "mainTests").build()
+  }
+
+  private fun refusedRoutesIn(path: String): List<String> =
+      root.resolve(path).readLines().mapIndexedNotNull { index, line ->
+        if (Regex("// [A-Z]\\d+").containsMatchIn(line)) "  - $path:${index + 1}" else null
+      }
+
+  @Test
+  fun `refuses every Java habit route the reviews wrote, each on its own line`() {
+    fixture()
+    write(
+        "src/test/java/fx/RoutesTest.java",
+        javaClass.getResource("/routes/RoutesTest.java.txt")!!.readText(),
+    )
+
+    assertThat(refusedSitesIn(inProcess("compileTestJava").buildAndFail().output).map { site -> site.substringBeforeLast(": ") })
+        .containsExactlyElementsOf(refusedRoutesIn("src/test/java/fx/RoutesTest.java"))
+  }
+
+  @Test
+  fun `refuses every Kotlin habit route the reviews wrote, each on its own line`() {
+    kotlinFixture()
+    write(
+        "src/test/kotlin/fx/RoutesTest.kt",
+        javaClass.getResource("/routes/RoutesTest.kt.txt")!!.readText(),
+    )
+
+    assertThat(refusedSitesIn(inProcess("compileTestKotlin").buildAndFail().output).map { site -> site.substringBeforeLast(": ") }.distinct())
+        .containsExactlyElementsOf(refusedRoutesIn("src/test/kotlin/fx/RoutesTest.kt"))
+  }
+
+  private fun twoProjects() {
+    write("settings.gradle", "rootProject.name = 'fixture'\ninclude 'app', 'lib'\n")
+    listOf("app", "lib").forEach { name ->
+      write(
+          "$name/build.gradle",
+          """
+          plugins {
+            id 'java'
+            id 'java-test-fixtures'
+            id 'dev.marcinromanowski.warden.kernel-tests'
+          }
+          dependencies {
+            implementation files($libraries)
+            testFixturesImplementation files($libraries)
+            testImplementation files($libraries)
+            ${if (name == "app") "testImplementation testFixtures(project(':lib'))" else ""}
+          }
+          tasks.withType(Test).configureEach { useJUnitPlatform() }
+          """.trimIndent(),
+      )
+      helperIn("$name/src/main/java/fx/$name", "Main${name.replaceFirstChar(Char::uppercase)}", "assertThat(1).isEqualTo(1);")
+      helperIn("$name/src/testFixtures/java/fx/$name", "Fixture${name.replaceFirstChar(Char::uppercase)}", "assertThat(1).isEqualTo(1);")
+      write(
+          "$name/src/test/java/fx/$name/${name.replaceFirstChar(Char::uppercase)}Test.java",
+          "package fx.$name;\n\nclass ${name.replaceFirstChar(Char::uppercase)}Test {\n  @org.junit.jupiter.api.Test void holds() {\n  }\n}\n",
+      )
+    }
+  }
+
+  private fun outcomesOf(result: org.gradle.testkit.runner.BuildResult, vararg tasks: String): List<TaskOutcome?> =
+      tasks.map { task -> result.task(task)?.outcome }
+
+  @ParameterizedTest
+  @CsvSource("--no-configuration-cache", "--configuration-cache")
+  fun `gives the same verdict and up-to-date state on three parallel runs`(cache: String) {
+    twoProjects()
+    val checked = arrayOf(":app:compileTestJava", ":lib:compileTestFixturesJava", ":app:test")
+
+    val runs = (1..3).map { outcomesOf(forked(machine, "test", "--parallel", cache).build(), *checked) }
+
+    assertThat(runs).containsExactly(
+        listOf(TaskOutcome.SUCCESS, TaskOutcome.SUCCESS, TaskOutcome.SUCCESS),
+        listOf(TaskOutcome.UP_TO_DATE, TaskOutcome.UP_TO_DATE, TaskOutcome.UP_TO_DATE),
+        listOf(TaskOutcome.UP_TO_DATE, TaskOutcome.UP_TO_DATE, TaskOutcome.UP_TO_DATE),
+    )
+
+    helperIn("lib/src/testFixtures/java/fx/lib", "FixtureLib")
+    val refusals = (1..3).map { refusedSitesIn(forked(machine, "test", "--parallel", cache).buildAndFail().output) }
+
+    assertThat(refusals.distinct()).containsExactly(listOf("  - lib/src/testFixtures/java/fx/lib/FixtureLib.java:7: org.assertj.core.api.AbstractObjectAssert.as"))
+  }
+
+  @Test
+  fun `reruns no test task after a main change in another project, and lets an unrelated compile error block none`() {
+    twoProjects()
+    write("settings.gradle", "rootProject.name = 'fixture'\ninclude 'app', 'lib', 'other'\n")
+    write("other/build.gradle", "plugins {\n  id 'java'\n  id 'dev.marcinromanowski.warden.kernel-tests'\n}\n")
+    write("other/src/main/java/fx/other/Other.java", "package fx.other;\n\npublic class Other {\n}\n")
+    forked(machine, ":app:test", ":other:compileJava").build()
+
+    write("other/src/main/java/fx/other/Other.java", "package fx.other;\n\npublic class Other {\n  int changed;\n}\n")
+    val changed = forked(machine, ":app:test", ":other:compileJava").build()
+    write("other/src/main/java/fx/other/Other.java", "package fx.other;\n\npublic class Other {\n  broken\n}\n")
+    val broken = forked(machine, ":app:test").build()
+
+    assertThat(outcomesOf(changed, ":other:compileJava", ":app:compileTestJava", ":app:test"))
+        .containsExactly(TaskOutcome.SUCCESS, TaskOutcome.UP_TO_DATE, TaskOutcome.UP_TO_DATE)
+    assertThat(outcomesOf(broken, ":app:test")).containsExactly(TaskOutcome.UP_TO_DATE)
+  }
+
+  @Test
+  fun `checks a source set again once a test task starts to use it`() {
+    fixture(
+        """
+        sourceSets { create('helpers') }
+        dependencies {
+          helpersImplementation files($libraries)
+        }
+        """.trimIndent(),
+    )
+    helperIn("src/helpers/java/fx", "Helper")
+
+    assertThat(inProcess("compileHelpersJava").build().task(":compileHelpersJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+
+    root.resolve("build.gradle").appendText("\ndependencies {\n  testRuntimeOnly sourceSets.helpers.output\n}\n")
+
+    assertThat(refusedSitesIn(inProcess("compileHelpersJava").buildAndFail().output))
+        .containsExactly("  - src/helpers/java/fx/Helper.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+  }
+
+  @Test
+  fun `checks at each compile task only the classes it compiled`() {
+    kotlinFixture()
+    write(
+        "src/test/kotlin/fx/Described.kt",
+        "package fx\n\nimport org.assertj.core.api.Assertions.assertThat\n\nclass Described {\n  fun holds() {\n    assertThat(1).`as`(\"one\").isEqualTo(1)\n  }\n}\n",
+    )
+
+    assertThat(refusedSitesIn(inProcess("compileTestKotlin").buildAndFail().output))
+        .containsExactly("  - src/test/kotlin/fx/Described.kt:7: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(inProcess("compileTestJava").build().task(":compileTestJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+  }
+
+  @Test
+  fun `looks up a Kotlin line inlined from main, and refuses the test's own`() {
+    kotlinFixture()
+    root.resolve("build.gradle").appendText(
+        """
+
+        def mainKotlin = objects.sourceDirectorySet('mainKotlin', 'mainKotlin')
+        mainKotlin.srcDir('src/main/kotlin')
+        sourceSets.main.allSource.source(mainKotlin)
+        def mainKotlinClasses = layout.buildDirectory.dir('classes/kotlin/main')
+        def mainKotlinSources = fileTree('src/main/kotlin')
+        def compileKotlin = tasks.register('compileKotlin', JavaExec) {
+          classpath = files($kotlinCompiler)
+          mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+          inputs.files(mainKotlinSources)
+          outputs.dir(mainKotlinClasses)
+          def libraries = files($kotlinLibraries)
+          argumentProviders.add({
+            ['-d', mainKotlinClasses.get().asFile.path, '-jvm-target', '17', '-no-stdlib', '-no-reflect', '-classpath', libraries.asPath] +
+                mainKotlinSources.files*.path
+          } as CommandLineArgumentProvider)
+        }
+        sourceSets.main.output.classesDirs.from(files(mainKotlinClasses).builtBy(compileKotlin))
+        tasks.named('compileTestKotlin') { dependsOn compileKotlin }
+        """.trimIndent() + "\n",
+    )
+    write("src/main/kotlin/fx/Production.kt", "package fx\n\ninline fun <T : Any> present(value: T?): T = value ?: throw AssertionError(\"unreachable\")\n")
+    write(
+        "src/test/kotlin/fx/UsesProduction.kt",
+        "package fx\n\nclass UsesProduction {\n  fun holds(value: String?) {\n    present(value)\n    if (value == null) throw AssertionError(\"own\")\n  }\n}\n",
+    )
+
+    assertThat(refusedSitesIn(inProcess("compileTestKotlin").buildAndFail().output))
+        .containsExactly("  - src/test/kotlin/fx/UsesProduction.kt:6: new java.lang.AssertionError")
+  }
+
+  @Test
+  fun `runs no refused class in a test task that skips its compile`() {
+    fixture()
+    describedTestIn("test", "DescribedTest", "assertThat(1).as(\"one\").isEqualTo(1);")
+
+    inProcess("compileTestJava").buildAndFail()
+    forked(machine, "test", "-x", "compileTestJava").build()
+
+    assertThat(classesRunBy("test")).contains("PlainTest").doesNotContain("DescribedTest")
+  }
+
+  @Test
+  fun `leaves the process start rule up to date when its sources are`() {
+    fixture()
+
+    inProcess("processStartPolicyTest").build()
+
+    assertThat(inProcess("processStartPolicyTest").build().task(":processStartPolicyTest")?.outcome).isEqualTo(TaskOutcome.UP_TO_DATE)
+    assertThat(root.resolve("build/process-start-policy/processStartPolicyTest.txt"))
+        .hasContent("processStartPolicyTest: no process start outside a declared process start helper.")
+  }
+
+  @Test
+  fun `refuses a feature named unlike its source set, and a source set a test task has on its classpath directly`() {
+    fixture(
+        """
+        group = 'fixture'
+        sourceSets {
+          create('support2')
+          create('direct')
+        }
+        java {
+          registerFeature('otherName') { usingSourceSet(sourceSets.support2) }
+        }
+        dependencies {
+          support2Implementation files($libraries)
+          directImplementation files($libraries)
+          testImplementation(project(':')) { capabilities { requireCapability('fixture:fixture-other-name') } }
+        }
+        tasks.named('test') {
+          classpath += sourceSets.direct.output
+        }
+        """.trimIndent(),
+    )
+    helperIn("src/support2/java/fx", "Support")
+    helperIn("src/direct/java/fx", "Direct")
+
+    assertThat(refusedSitesIn(inProcess("compileSupport2Java").buildAndFail().output))
+        .containsExactly("  - src/support2/java/fx/Support.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+    assertThat(refusedSitesIn(inProcess("compileDirectJava").buildAndFail().output))
+        .containsExactly("  - src/direct/java/fx/Direct.java:7: org.assertj.core.api.AbstractObjectAssert.as")
+  }
+
+  @Test
+  fun `refuses a Groovy source set once a test task starts to use it`() {
+    fixture(
+        "apply plugin: 'groovy'\nsourceSets { create('extra') }\ndependencies {\n  extraImplementation files($groovyLibraries)\n}\n" +
+            "tasks.withType(GroovyCompile).configureEach {\n  groovyClasspath = files($groovyLibraries)\n}\n",
+    )
+    write("src/extra/groovy/fx/GroovyExtra.groovy", "package fx\n\nclass GroovyExtra {\n}\n")
+
+    assertThat(inProcess("compileExtraGroovy").build().task(":compileExtraGroovy")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+
+    root.resolve("build.gradle").appendText("\ndependencies {\n  testRuntimeOnly sourceSets.extra.output\n}\n")
+
+    assertThat(inProcess("compileExtraGroovy").buildAndFail().output)
+        .contains(":compileExtraGroovy compiles Groovy test sources, which the assertion description rule cannot read")
   }
 }

@@ -531,11 +531,13 @@ class SessionEndKernelEnforcementTest {
   }
 
   private static long number(String result, String key) {
-    return Arrays.stream(result.split(" "))
+    List<Long> numbers = Arrays.stream(result.split(" "))
         .filter(part -> part.startsWith(key + "="))
         .map(part -> Long.parseLong(part.substring(key.length() + 1)))
-        .findFirst()
-        .orElseThrow(() -> new AssertionError("no " + key + " in " + result));
+        .toList();
+    assertThat(result)
+        .contains(key + "=");
+    return numbers.getFirst();
   }
 
   private BwrapSandboxedProcessLauncher launcher(BwrapLaunchHost host) {

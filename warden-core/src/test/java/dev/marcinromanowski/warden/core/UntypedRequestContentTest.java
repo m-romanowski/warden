@@ -68,7 +68,7 @@ class UntypedRequestContentTest {
 
   private static ClientExchange exchange() {
     return new ClientExchange(
-        1, new ClientWrites(new Utf8HostRequestStream(8192, HttpCompliance.RFC9110)), new ExchangeLines(line -> {
+        1, new ClientWrites(new Utf8HostRequestStream(8192, HttpCompliance.RFC9110), () -> {}), new ExchangeLines(line -> {
         }, OptionalLong::empty), "subject", Optional.empty()
     );
   }

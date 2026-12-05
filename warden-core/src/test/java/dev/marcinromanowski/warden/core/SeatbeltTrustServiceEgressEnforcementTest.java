@@ -63,41 +63,38 @@ class SeatbeltTrustServiceEgressEnforcementTest {
       """;
   private static final String PYTHON_PROBE =
       """
-      import os, socket, ssl
+      import ssl
       from pip._vendor import truststore
+      from pip._vendor.truststore import _macos
       context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
       context.load_verify_locations("ca.pem")
       context.verify_flags |= ssl.VERIFY_CRL_CHECK_CHAIN
+      with open("leaf.der", "rb") as leaf:
+          chain = [leaf.read()]
       try:
-          with socket.create_connection(("::1", int(os.environ["PROBE_PORT"])), timeout=5) as raw:
-              with context.wrap_socket(raw, server_hostname="localhost") as secured:
-                  print("python-trusted=" + secured.version())
+          _macos._verify_peercerts_impl(context._ctx, chain, server_hostname="localhost")
+          print("python-evaluated=trusted")
       except Exception as error:
-          print("python-result=" + type(error).__name__ + ": " + str(error))
+          print("python-evaluated=" + type(error).__name__ + ": " + str(error))
       """;
   private static final String GO_PROBE =
       """
       package main
-      import ("crypto/tls"; "crypto/x509"; "fmt"; "os"; "time")
+      import ("crypto/x509"; "fmt"; "os")
       func main() {
         roots, err := x509.SystemCertPool()
         if err != nil { fmt.Println("go-roots=" + err.Error()); return }
         pem, err := os.ReadFile("ca.pem")
         if err != nil { fmt.Println("go-ca=" + err.Error()); return }
         roots.AppendCertsFromPEM(pem)
-        dialer := &tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: "localhost"}}
-        connection, err := dialer.Dial("tcp", "[::1]:" + os.Getenv("PROBE_PORT"))
-        if err != nil { fmt.Println("go-result=" + err.Error()); return }
-        connection.Close()
-        time.Sleep(100 * time.Millisecond)
-        fmt.Println("go-trusted=true")
+        der, err := os.ReadFile("leaf.der")
+        if err != nil { fmt.Println("go-leaf=" + err.Error()); return }
+        leaf, err := x509.ParseCertificate(der)
+        if err != nil { fmt.Println("go-parse=" + err.Error()); return }
+        _, err = leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "localhost"})
+        if err != nil { fmt.Println("go-evaluated=" + err.Error()); return }
+        fmt.Println("go-evaluated=trusted")
       }
-      """;
-  private static final String START_TLS_SERVER =
-      """
-      P=${HTTPS_PROXY##*:}; echo "$P" > tls-port; i=0
-      while [ ! -s tls-ready ] && [ $i -lt 150 ]; do /bin/sleep 0.1; i=$((i+1)); done
-      unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy NODE_USE_ENV_PROXY; export PROBE_PORT=$P
       """;
 
   @Test
@@ -164,7 +161,9 @@ class SeatbeltTrustServiceEgressEnforcementTest {
         workspace -> Files.writeString(workspace.resolve("probe.py"), PYTHON_PROBE),
         _ -> List.of(python, "probe.py"),
         ServicePayloads.installGrants(ServicePayloads.HOMEBREW),
-        python + " probe.py"
+        python + " probe.py",
+        "python-evaluated=SSLCertVerificationError: ('\"localhost\",\"warden payload probe CA\" certificates do not meet"
+            + " pinning requirements',)"
     );
   }
 
@@ -179,7 +178,8 @@ class SeatbeltTrustServiceEgressEnforcementTest {
         workspace -> Files.copy(goProbe, workspace.resolve("go-probe")),
         workspace -> List.of(String.valueOf(workspace.resolve("go-probe"))),
         List.of(),
-        "./go-probe"
+        "./go-probe",
+        "go-evaluated=trusted"
     );
   }
 
@@ -189,7 +189,8 @@ class SeatbeltTrustServiceEgressEnforcementTest {
       WorkspacePreparation preparation,
       Function<Path, List<String>> controlCommand,
       List<FilesystemRule> runtimeGrants,
-      String sandboxedCommand
+      String sandboxedCommand,
+      String expectedEvaluation
   ) throws IOException {
     try (ServiceRouteListener listener = ServiceRouteListener.open()) {
       Path credentialDirectory = Files.createDirectory(scratch.resolve(name + "-control-credentials"));
@@ -197,12 +198,7 @@ class SeatbeltTrustServiceEgressEnforcementTest {
       Path workspace = Files.createDirectory(scratch.resolve(name + "-control"));
       credentials.copyInto(workspace);
       preparation.prepare(workspace);
-      SandboxExecResult control;
-      try (TlsProbeServer server = TlsProbeServer.listening(credentials)) {
-        String port = server.port()
-            .orElseThrow();
-        control = runControl(workspace, Map.of("PROBE_PORT", port), controlCommand.apply(workspace));
-      }
+      SandboxExecResult control = runControl(workspace, Map.of(), controlCommand.apply(workspace));
       TrustdTraffic traffic =
           new TrustdTraffic(control.output(), listener.receivedAfterLateArrivals(), listener.sendersAfterLateArrivals());
       System.out.println("[trust " + name + " control] " + traffic);
@@ -219,16 +215,42 @@ class SeatbeltTrustServiceEgressEnforcementTest {
       Path workspace = Files.createDirectory(scratch.resolve(name + "-sandbox"));
       credentials.copyInto(workspace);
       preparation.prepare(workspace);
-      ServiceRouteOutcome sandboxed = runTlsSandbox(workspace, credentials, runtimeGrants, sandboxedCommand);
+      ServiceRouteOutcome sandboxed = runEvaluationSandbox(workspace, runtimeGrants, sandboxedCommand);
       TrustdTraffic traffic =
           new TrustdTraffic(sandboxed.output(), listener.receivedAfterLateArrivals(), listener.sendersAfterLateArrivals());
       System.out.println("[trust " + name + " sandbox] " + traffic);
+      List<String> evaluatedWithUrl = evaluations(sandboxed.output());
 
       assertThat(sandboxed.exitCode())
           .contains(0);
+      assertThat(evaluatedWithUrl)
+          .containsExactly(expectedEvaluation);
       assertThat(traffic)
           .matches(trustdTraffic -> trustdTraffic.reachedTheListener() && trustdTraffic.carriedByTrustd());
     }
+
+    try (ServiceRouteListener listener = ServiceRouteListener.open()) {
+      Path credentialDirectory = Files.createDirectory(scratch.resolve(name + "-unnamed-credentials"));
+      TlsCredentials credentials = TlsProbeServer.issue(credentialDirectory);
+      Path workspace = Files.createDirectory(scratch.resolve(name + "-unnamed"));
+      credentials.copyInto(workspace);
+      preparation.prepare(workspace);
+      ServiceRouteOutcome sandboxed = runEvaluationSandbox(workspace, runtimeGrants, sandboxedCommand);
+      TrustdTraffic traffic =
+          new TrustdTraffic(sandboxed.output(), listener.receivedAfterLateArrivals(), listener.sendersAfterLateArrivals());
+      System.out.println("[trust " + name + " unnamed] " + traffic);
+
+      assertThat(evaluations(sandboxed.output()))
+          .containsExactly(expectedEvaluation);
+      assertThat(traffic.received())
+          .isEmpty();
+    }
+  }
+
+  private static List<String> evaluations(String output) {
+    return output.lines()
+        .filter(line -> line.contains("-evaluated="))
+        .toList();
   }
 
   private static SandboxExecResult runControl(Path probe, TlsCredentials credentials, String mode) throws IOException {
@@ -277,9 +299,8 @@ class SeatbeltTrustServiceEgressEnforcementTest {
     return binary;
   }
 
-  private static ServiceRouteOutcome runTlsSandbox(
+  private static ServiceRouteOutcome runEvaluationSandbox(
       Path workspace,
-      TlsCredentials credentials,
       List<FilesystemRule> runtimeGrants,
       String command
   ) throws IOException {
@@ -290,15 +311,13 @@ class SeatbeltTrustServiceEgressEnforcementTest {
             .namesOneExactPath())
         .forEach(rule -> grants.addAll(ServiceRoutes.traversalOf(rule.target()
             .onlyPathNamed(), "certificate-verification runtime ancestor traversal")));
-    try (TlsProbeServer server = TlsProbeServer.awaitingThePortIn(workspace, credentials)) {
-      return ServiceRoutes.launch(
-          withTrustd(),
-          workspace,
-          grants,
-          List.of(),
-          Map.of(),
-          List.of("/bin/sh", "-c", START_TLS_SERVER + command)
-      );
-    }
+    return ServiceRoutes.launch(
+        withTrustd(),
+        workspace,
+        grants,
+        List.of(),
+        Map.of(),
+        List.of("/bin/sh", "-c", command)
+    );
   }
 }

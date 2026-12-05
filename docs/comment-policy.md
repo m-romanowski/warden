@@ -113,6 +113,99 @@ cannot see. `CommentPolicyPluginFunctionalTest` pins that the page names come fr
 pins that the ledger keeps no reference. The last two bullets are statements of scope, and no test
 pins them.
 
+## Tests carry no assertion description
+
+A test says what it tests in its name and lets its assertion carry its own evidence: a diagnostic a
+message used to carry becomes the subject of an assertion. The rule guards against habit, not against
+a test author who sets out to get past it. What it refuses, AssertJ's descriptions and custom
+messages, JUnit's messages, an `AssertionError` of any type built with a message, every JUnit 4 and 3
+assertion, and a `Condition`, `Description` or `ErrorMessageFactory` of the test's own, is held by
+test names rather than listed here.
+
+> `AssertionDescriptionsTest`, `KernelTestsPluginFunctionalTest`, `AssertionDescriptionCheckTest`
+
+**Where it runs, and why there.** Each compile task of a test source set, Java and Kotlin, checks the
+classes it has just compiled, inside the compile task, so `-x` cannot skip the check without skipping
+the compile, and it deletes each class it refuses, so a test task run without that compile cannot run
+one. The checkers this was compared with attach per source set too, reading only that unit's own
+output and resolving types on its own compile classpath: SpotBugs, PMD and Forbidden APIs as separate
+tasks, Error Prone inside the compile, as here. A check on the `Test` task, the earlier design, needed
+state across projects to tell test classes from production ones, and that state broke `--parallel`
+builds and reran every test task after any main change. Types are looked up on the source set's own
+compile classpath. The check's own classes, in `build-logic/assertion-check`, are its only declared
+input, yet any `build-logic` edit still reruns every compile task the check runs in, `main`'s
+included, and every test task and process start task, because Gradle fingerprints the class loader of
+every task action and the plugin's classes share one. A separate check task per source set would leave the compiles alone after such an edit,
+and could be skipped with `-x`, which is why it was not chosen.
+
+**Which source sets are test code.** A source set other than `main` is test code when a `Test` task
+of the same project runs its classes through `Test.testClassesDirs` or has its classes directories or
+its jar on its classpath, test fixtures, a feature variant under any name and a source set added to
+`Test.classpath` among them. A source set no `Test` task uses, a multi-release `java21` or a
+`release17` recompile, is production code. Deciding it from declared dependencies instead would
+resolve nothing, and was tried and reverted, because it missed a feature named unlike its source set
+and a source set added to a classpath directly. `main`'s compile checks only the classes that declare a JUnit test
+method, found through any chain of meta-annotations on `@Test`, `@TestTemplate`, `@TestFactory` or
+`@Testable`, because production code may throw `AssertionError("unreachable")`. A Kotlin line the
+class's SMAP maps to an owner class another source set of the project compiled, a `main` inline
+function, is only looked up, and the lines of the class's own file entry are always checked. A
+refusal in a class Kotlin regenerated from an inline function is named at the file and line the
+lambda was written on. An inner, local or anonymous `AssertionError` built from a cause alone passes,
+and an anonymous class's arguments are decided where it is constructed. Groovy
+and Scala test sources are refused before they compile, because the rule reads calls by the method
+they resolve to, which a Groovy call names only when it runs.
+
+**Decisions that can be revisited.** The rule decides on the method a call resolves to, not on how
+it is spelled, so every Java and Kotlin spelling of a refused call is refused and a lookalike passes.
+An argument whose only source is a constant `null` is no message, and a cause is no message. JUnit's
+`Assumptions` keep their messages, because an assumption skips rather than fails.
+`AbstractAssert.withRepresentation` stays allowed, because a representation formats values. AssertJ
+methods that take a `Description` the assertion already holds stay allowed, because the only ways to
+build one from prose are refused.
+
+What will bite you:
+
+- A `Test` task of the project whose classpath cannot be resolved fails the compile of the project's
+  other non-`main` source sets, because deciding whether each is test code resolves that classpath.
+- A test file with the same name and package as a `main` file, in a class Kotlin regenerates from a
+  test inline function, has its lines attributed to `main`'s owner class and passes.
+- In `main`, only classes that declare a test method are read, so an anonymous or nested class inside
+  a `main` class's test method passes, and so does a `main` Groovy class with a test method.
+- Only the project's own `Test` tasks decide what is test code. A source set only another project's
+  `Test` task uses, through a `testSupport` feature variant or a `Test.testClassesDirs` pointing at
+  it, is not checked.
+- Classes no checked compile produced are not read: a prebuilt `.class` in resources, a source set
+  packaged by a custom `Jar`, `Copy` or `Sync` task onto a test classpath, an artifact transform's
+  output, an included build, or a jar from outside the build.
+- A call through an interface the test declares, through reflection, or through a method handle built
+  at run time, and the message API of a library not named above, pass.
+- An `AssertionError` or an opentest4j failure built with the text "Assertion failed", Kotlin's own
+  message for a bare `assert`, passes, so a bare Kotlin `assert` given that literal passes too.
+- Any other exception a test builds with prose passes, because a test builds exceptions as test data.
+- A `null` reaching a message through a field, a return value or an array counts as a message.
+- The constructors of AssertJ's `NaturalOrderComparator`, `ComparatorBasedComparisonStrategy`,
+  `PredicateDescription` and `AssertJMultipleFailuresError` are refused by their parameter names
+  although their text describes no assertion of the test's.
+- A line Kotlin inlined from another project's `main` inline function is checked as the test's own.
+- A refused test compile blocks the `:checkstyleTest` task, which needs the compiled classes, even under
+  `--continue`.
+- A class compiled for a newer Java than ASM 9.11.1 reads, Java 28, fails the compile that made it,
+  `main`'s included.
+- A main change reruns the test tasks of the projects that depend on that project, as any compile
+  change does, and no others.
+- `build-logic`'s own `main` is not checked, because the check is built from it.
+
+## Claims with no test behind them
+
+- **That `--configure-on-demand` gives the same verdict.** Nothing the check reads crosses a project,
+  so it should. A test would run a multi-project fixture with and without the flag and compare.
+- **A toolchain newer than the JDK Gradle runs on.** A call into an API only the newer JDK declares
+  should fail as undecided, because the check looks JDK types up in the JDK Gradle runs on. A test
+  needs a second JDK installed.
+- **Scala.** The refusal is held on a stand-in task named `:compileTestScala`, because the fixtures
+  resolve no Scala compiler offline. A real `ScalaCompile` was run by hand only.
+- **The cost.** About 0.14 s on `warden-core`'s test compile, measured by hand, not by a test.
+
 ## Keeping one against the policy
 
 `config/comment-policy-approved.txt` takes a fingerprint and a reason, one per line. The gate prints

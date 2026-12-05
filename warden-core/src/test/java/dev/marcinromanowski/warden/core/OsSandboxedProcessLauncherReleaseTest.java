@@ -514,7 +514,7 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void releaseWhoseProcessDestroyFailsStillRemovesTheProfileAndStopsTheProxy(@TempDir Path scratchParameter) throws IOException {
+  void releaseWhoseProcessDestroyFailsRemovesTheProfileAndKeepsTheProxy(@TempDir Path scratchParameter) throws IOException {
     Path scratch = scratchParameter.toRealPath();
     List<Integer> ports = new ArrayList<>();
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
@@ -540,7 +540,7 @@ class OsSandboxedProcessLauncherReleaseTest {
     assertThat(ports)
         .singleElement()
         .satisfies(port -> assertThat(listening(port))
-            .isFalse());
+            .isTrue());
   }
 
   @Test

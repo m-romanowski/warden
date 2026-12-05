@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class PathOrigin implements AutoCloseable {
 
@@ -36,10 +35,8 @@ final class PathOrigin implements AutoCloseable {
   }
 
   static PathOrigin start() throws IOException {
-    int closedPort;
-    try (ServerSocket gone = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      closedPort = gone.getLocalPort();
-    }
+    NowhereResolver.requireNothingListens();
+    int closedPort = NowhereResolver.DISCARD_PORT;
     PathOrigin origin = new PathOrigin(
         new ServerSocket(0, 50, InetAddress.getLoopbackAddress()), new ServerSocket(0, 50, InetAddress.getLoopbackAddress()), closedPort
     );
@@ -56,11 +53,11 @@ final class PathOrigin implements AutoCloseable {
     return bytes;
   }
 
-  SocketAddressResolver resolver() {
-    return (host, port, context, promise) -> {
+  ReportingResolver resolver() {
+    return ReportedResolver.of((host, port, context, promise) -> {
       int to = host.startsWith("refused") ? closedPort : host.startsWith("echo") ? echo.getLocalPort() : http.getLocalPort();
       promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), to)));
-    };
+    });
   }
 
   private void serve(ServerSocket listener, Consumer<Socket> answer) {

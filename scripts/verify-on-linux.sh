@@ -45,7 +45,7 @@ limactl shell "${VM}" -- bash -euo pipefail -c "
 "
 
 set +e
-limactl shell "${VM}" -- bash "${GUEST_TREE}/scripts/run-gates.sh"
+limactl shell "${VM}" -- bash "${GUEST_TREE}/scripts/run-gates.sh" "$@"
 verdict=$?
 set -e
 limactl shell "${VM}" -- bash -c 'rm -f /tmp/deny-matrix-*.log'

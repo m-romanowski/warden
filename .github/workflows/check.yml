@@ -66,6 +66,12 @@ jobs:
           WARDEN_GATE_NATIVE: "1"
         run: ./gradlew check
 
+      # The own-address row needs addresses, routes and a network namespace that check does not set up, so
+      # its gate runs here, with its setup in namespaces of its own, before the verdict reads its report.
+      - name: The own-address row with its setup
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: perl scripts/own-address-row.pl "$PWD"
+
       - name: Every kernel class was reported by a gate on this runner
         if: always()
         run: |
@@ -83,6 +89,7 @@ jobs:
           path: |
             **/build/reports/
             **/build/test-results/*EnforcementGate/
+            build/own-address-row/
             **/build/classes/
             build-logic/kernel-guard/build/libs/kernel-guard.jar
             gate-platform.txt

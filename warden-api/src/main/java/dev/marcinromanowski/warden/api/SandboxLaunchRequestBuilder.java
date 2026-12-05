@@ -39,10 +39,11 @@ public final class SandboxLaunchRequestBuilder {
   }
 
   /**
-   * Adds the given environment variables to the child process's environment, on top of the launching
-   * JVM's own. Warden sets the proxy variables itself and removes every inherited one, so a name whose
-   * lower case ends in {@code _proxy} is refused when the request is built, {@code NO_PROXY} in any case
-   * among them.
+   * Adds the given environment variables to the child process's environment, on top of the variables
+   * it inherits: the names in {@link SandboxLaunchRequest#DEFAULT_INHERITED_ENVIRONMENT_VARIABLES} and
+   * those named with {@link #inheritEnvironment}. Nothing else of the launching JVM's environment
+   * reaches it. Warden sets the proxy variables itself, so a name whose lower case ends in
+   * {@code _proxy} is refused when the request is built, {@code NO_PROXY} in any case among them.
    */
   public SandboxLaunchRequestBuilder environment(Map<String, String> env) {
     this.environmentVariables.putAll(Preconditions.nonNull(env, "env"));
@@ -180,8 +181,9 @@ public final class SandboxLaunchRequestBuilder {
    *     never called
    * @throws IllegalArgumentException if a declared mount duplicates another one, or is the
    *     sandbox root or an ancestor of it, if the name of an environment variable holds an
-   *     {@code '='}, or if a name to inherit is not one letters, digits and underscores spell, is
-   *     {@code PWD} or a proxy variable, or on macOS starts with {@code DYLD_}
+   *     {@code '='} or its lower case ends in {@code _proxy}, or if a name to inherit is not one
+   *     letters, digits and underscores spell, is {@code PWD} or a proxy variable, or on macOS
+   *     starts with {@code DYLD_}
    */
   public SandboxLaunchRequest build() {
     if (logOutputFile == null) {

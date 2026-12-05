@@ -31,7 +31,7 @@ enum ProxyConnector {
         SocketAddressResolver upstreamResolver
     ) {
       return SandboxProxyServer.startOnLoopback(
-          InetAddress.getLoopbackAddress(), rules, Optional.empty(), "proxy-test", diagnostics, upstreamResolver
+          InetAddress.getLoopbackAddress(), rules, Optional.empty(), "proxy-test", diagnostics, ReportedResolver.of(upstreamResolver)
       );
     }
 
@@ -77,7 +77,7 @@ enum ProxyConnector {
         SocketAddressResolver upstreamResolver
     ) {
       return SandboxProxyServer.startOnUnixSocket(
-          socketDirectory.resolve(PROXY_SOCKET), rules, Optional.empty(), "proxy-test", diagnostics, upstreamResolver
+          socketDirectory.resolve(PROXY_SOCKET), rules, Optional.empty(), "proxy-test", diagnostics, ReportedResolver.of(upstreamResolver)
       );
     }
 
@@ -149,7 +149,7 @@ enum ProxyConnector {
       Server server,
       ProxyClassPreload preload
   ) {
-    return start(socketDirectory, rules, askHandler, diagnostics, ProxyAssembly.of(upstreamResolver, server)
+    return start(socketDirectory, rules, askHandler, diagnostics, ProxyAssembly.of(ReportedResolver.of(upstreamResolver), server)
         .withPreload(preload));
   }
 

@@ -19,7 +19,6 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -322,10 +321,8 @@ class AppArmorTreeRootEnforcementTest {
   }
 
   private static String sessionIdPrintedIn(Path log) throws IOException, InterruptedException {
-    Instant deadline = Instant.now()
-        .plus(LIMIT);
-    while (Instant.now()
-        .isBefore(deadline)) {
+    MonotonicDeadline deadline = MonotonicDeadline.after(LIMIT);
+    while (deadline.ahead()) {
       Optional<String> printed = Files.exists(log) ? Files.readAllLines(log)
           .stream()
           .filter(line -> line.startsWith("SESSION "))

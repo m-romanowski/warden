@@ -17,8 +17,13 @@ final class PayloadEnvironment {
     environment.keySet()
         .retainAll(request.inheritedEnvironmentVariables());
     Map<String, String> given = proxyVariables.childEnvironment(environment, request.environmentVariables(), proxyUrl);
-    environment.clear();
-    environment.putAll(given);
+    environment.keySet()
+        .retainAll(given.keySet());
+    given.forEach((name, value) -> {
+      if (!value.equals(environment.get(name))) {
+        environment.put(name, value);
+      }
+    });
     return processBuilder;
   }
 }

@@ -96,9 +96,9 @@ class SandboxProxyWrittenAnswerTest {
   private static final long IDLE_TIMEOUT_WATCH_MILLIS = 45_000;
   private static final long SETTLE_MILLIS = 300;
   private static final long RESET_SEEN_MILLIS = 10_000;
-  private static final SocketAddressResolver EVERY_HOST_REFUSED = (host, port, context, promise) -> promise.failed(
+  private static final ReportingResolver EVERY_HOST_REFUSED = ReportedResolver.of((host, port, context, promise) -> promise.failed(
       new UnknownHostException(host)
-  );
+  ));
   private static final long POLL_MILLIS = 20;
   private static final int RESETS_AT_ONCE = 40;
   private static final int LONG_FIELD_BYTES = 70_000;
@@ -1093,7 +1093,7 @@ class SandboxProxyWrittenAnswerTest {
         conversation.send(head);
         conversation.send(new byte[ANSWERED_THEN_RESET_UPLOAD_BYTES]);
       } catch (IOException stoppedReading) {
-        Thread.onSpinWait();
+        NoOp.ignore(stoppedReading);
       }
       answer = wholeAnswer(conversation);
       ended = ends(conversation);
@@ -1193,7 +1193,7 @@ class SandboxProxyWrittenAnswerTest {
       conversation.send(head);
       conversation.send(new byte[ANSWERED_THEN_RESET_UPLOAD_BYTES]);
     } catch (IOException refused) {
-      Thread.onSpinWait();
+      NoOp.ignore(refused);
     }
     return statusRead(conversation);
   }
@@ -1208,7 +1208,7 @@ class SandboxProxyWrittenAnswerTest {
         read.write(buffer, 0, got);
       }
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
     Matcher status = STATUS.matcher(read.toString(StandardCharsets.ISO_8859_1));
     return status.find() ? status.group(1) : "nothing";

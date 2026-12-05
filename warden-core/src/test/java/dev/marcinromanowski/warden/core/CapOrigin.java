@@ -10,7 +10,6 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class CapOrigin implements AutoCloseable {
 
@@ -49,10 +48,10 @@ final class CapOrigin implements AutoCloseable {
     return origin;
   }
 
-  SocketAddressResolver resolver() {
-    return (host, port, context, promise) -> promise.succeeded(List.of(
+  ReportingResolver resolver() {
+    return ReportedResolver.of((host, port, context, promise) -> promise.succeeded(List.of(
         new InetSocketAddress(InetAddress.getLoopbackAddress(), listener.getLocalPort())
-    ));
+    )));
   }
 
   int port() {
@@ -95,7 +94,7 @@ final class CapOrigin implements AutoCloseable {
         }
       }
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 

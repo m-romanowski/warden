@@ -13,7 +13,6 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class AnsweringOrigin implements AutoCloseable {
 
@@ -38,11 +37,8 @@ final class AnsweringOrigin implements AutoCloseable {
     return origin;
   }
 
-  SocketAddressResolver resolver() {
-    int port = listener.getLocalPort();
-    return (host, requested, context, promise) -> promise.succeeded(
-        List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))
-    );
+  ReportingResolver resolver() {
+    return ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), listener.getLocalPort())));
   }
 
   private void serve() {

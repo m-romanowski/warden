@@ -38,13 +38,13 @@ public final class GateVerdict {
   private static final ClassDesc DISABLED_ON_OS = ClassDesc.of("org.junit.jupiter.api.condition.DisabledOnOs");
   private static final ClassDesc TAG = ClassDesc.of("org.junit.jupiter.api.Tag");
   private static final ClassDesc TAGS = ClassDesc.of("org.junit.jupiter.api.Tags");
-  private static final Set<ClassDesc> TEST_MARKS = Set.of(
-      ClassDesc.of("org.junit.jupiter.api.Test"),
-      ClassDesc.of("org.junit.jupiter.api.TestFactory"),
-      ClassDesc.of("org.junit.jupiter.api.TestTemplate")
-  );
   private static final String OBJECT = "java.lang.Object";
-  private static final String SESSION_SWEEP = "session-sweep";
+  public static final String SESSION_SWEEP = "session-sweep";
+  public static final String OWN_ADDRESS_SETUP = "own-address-setup";
+  public static final String THE_KERNEL_GATE = "";
+  private static final Set<String> OWN_GATE_TAGS = Set.of(SESSION_SWEEP, OWN_ADDRESS_SETUP);
+  private static final Map<String, String> GATES_WITH_A_SETUP = Map.of(OWN_ADDRESS_SETUP, "ownAddressEnforcementGate");
+  private static final Map<String, String> PLATFORMS_THAT_SET_UP = Map.of("ownAddressEnforcementGate", "LINUX");
   private static final String GATE_RESULTS_SUFFIX = "EnforcementGate";
   private static final String BUILD_DIRECTORY = "/build/";
   private static final String CLASSES_DIRECTORY = BUILD_DIRECTORY + "classes/";
@@ -70,6 +70,7 @@ public final class GateVerdict {
   record CompiledClasses(
       Map<String, Set<String>> kernelClasses,
       Map<String, OsCondition> conditions,
+      Map<String, String> setupGates,
       Map<String, String> nestHosts,
       List<String> unreadable
   ) {
@@ -128,7 +129,15 @@ public final class GateVerdict {
         List<SuiteResult> ofClass = resultsOf(kernelClass, results, compiled.nestHosts());
         OsCondition condition = compiled.conditions()
             .get(kernelClass);
-        if (GUEST_PLATFORMS.stream()
+        String setupGate = compiled.setupGates()
+            .get(kernelClass);
+        if (setupGate != null && ofClass.isEmpty() && !platform.equals(PLATFORMS_THAT_SET_UP.get(setupGate))) {
+          lines.add("  SETUP GATED " + kernelClass + ", which only " + setupGate + " runs, with its setup");
+        } else if (setupGate != null && ofClass.isEmpty()) {
+          absent.add(kernelClass);
+          lines.add("  ABSENT " + kernelClass + ", which " + setupGate + " runs on " + platform + " with its setup, and no run of it"
+              + " reported it");
+        } else if (GUEST_PLATFORMS.stream()
             .noneMatch(condition::runsOn)) {
           idle.add(kernelClass);
           lines.add("  NO GUEST RUNS " + kernelClass + ", whose OS condition admits neither "
@@ -185,6 +194,7 @@ public final class GateVerdict {
     Map<String, OsCondition> conditions = new TreeMap<>();
     Map<String, String> nestHosts = new TreeMap<>();
     List<String> unreadable = new ArrayList<>();
+    Set<Path> roots = new TreeSet<>();
     for (Path classFile : files(tree, path -> path.toString()
         .endsWith(".class"))) {
       String relative = relativeOf(tree, classFile);
@@ -199,9 +209,11 @@ public final class GateVerdict {
             .ifPresent(host -> nestHosts.put(binaryName(model.thisClass()
                 .asInternalName()), binaryName(host.nestHost()
                 .asInternalName())));
+        String internalName = model.thisClass()
+            .asInternalName();
+        rootOf(classFile, internalName).ifPresent(roots::add);
         if (isConcreteTopLevel(model) && declaresKernelTest(model)) {
-          String kernelClass = binaryName(model.thisClass()
-              .asInternalName());
+          String kernelClass = binaryName(internalName);
           found.computeIfAbsent(projectOf(relative.substring(0, build)), _ -> new TreeSet<>())
               .add(kernelClass);
           conditions.put(kernelClass, osConditionOf(model));
@@ -210,7 +222,16 @@ public final class GateVerdict {
         unreadable.add("  UNREADABLE " + relative.substring(1) + ": " + failure.getMessage());
       }
     }
-    return new CompiledClasses(found, conditions, nestHosts, unreadable);
+    Map<String, String> setupGates = new TreeMap<>();
+    try (ClassFileLookup lookup = new ClassFileLookup(roots)) {
+      for (String kernelClass : conditions.keySet()) {
+        tagsOf(kernelClass, lookup, new TreeSet<>()).stream()
+            .filter(GATES_WITH_A_SETUP::containsKey)
+            .findFirst()
+            .ifPresent(tag -> setupGates.put(kernelClass, GATES_WITH_A_SETUP.get(tag)));
+      }
+    }
+    return new CompiledClasses(found, conditions, setupGates, nestHosts, unreadable);
   }
 
   public interface TestSelection {
@@ -237,7 +258,7 @@ public final class GateVerdict {
       Collection<Path> classesDirectories,
       Collection<Path> classpath,
       String platform,
-      boolean sweep,
+      String gateTag,
       TestSelection selection
   ) {
     Map<String, ClassModel> classes = classesIn(classesDirectories);
@@ -248,8 +269,8 @@ public final class GateVerdict {
       return classes.values()
           .stream()
           .filter(model -> isConcreteTopLevel(model) && declaresKernelTest(model) && osConditionOf(model).runsOn(platform))
-          .filter(model -> tagsOf(binaryName(model.thisClass()
-              .asInternalName()), lookup, new TreeSet<>()).contains(SESSION_SWEEP) == sweep)
+          .filter(model -> belongsTo(gateTag, tagsOf(binaryName(model.thisClass()
+              .asInternalName()), lookup, new TreeSet<>())))
           .filter(model -> isSelected(model, nestHosts, lookup, selection))
           .map(model -> binaryName(model.thisClass()
               .asInternalName()))
@@ -263,7 +284,7 @@ public final class GateVerdict {
       Collection<Path> classpath,
       Path results,
       String platform,
-      boolean sweep,
+      String gateTag,
       TestSelection selection
   ) {
     Map<String, String> nestHosts = nestHostsOf(classesIn(classesDirectories));
@@ -273,11 +294,30 @@ public final class GateVerdict {
         .map(GateVerdict::parse)
         .flatMap(Optional::stream)
         .toList() : List.of();
-    return dueClasses(classesDirectories, classpath, platform, sweep, selection).stream()
+    return dueClasses(classesDirectories, classpath, platform, gateTag, selection).stream()
         .filter(kernelClass -> resultsOf(kernelClass, reported, nestHosts).stream()
             .mapToInt(result -> result.tests() - result.skipped() + result.failures())
             .sum() == 0)
         .toList();
+  }
+
+  private static Optional<Path> rootOf(Path classFile, String internalName) {
+    if (!classFile.endsWith(internalName + ".class")) {
+      return Optional.empty();
+    }
+    Path root = classFile;
+    for (int segment = 0; segment < internalName.split("/").length && root != null; segment++) {
+      root = root.getParent();
+    }
+    return Optional.ofNullable(root);
+  }
+
+  private static boolean belongsTo(String gateTag, Set<String> tags) {
+    if (gateTag.equals(THE_KERNEL_GATE)) {
+      return tags.stream()
+          .noneMatch(OWN_GATE_TAGS::contains);
+    }
+    return tags.contains(gateTag);
   }
 
   private static Map<String, ClassModel> classesIn(Collection<Path> classesDirectories) {
@@ -337,7 +377,7 @@ public final class GateVerdict {
                   .stream()
                   .flatMap(attribute -> attribute.annotations()
                       .stream())
-                  .anyMatch(annotation -> marksATest(annotation, lookup, new TreeSet<>())))
+                  .anyMatch(annotation -> TestMarks.marksATest(annotation, lookup)))
               .forEach(method -> methods.add(method.methodName()
                   .stringValue()));
           model.superclass()
@@ -345,21 +385,6 @@ public final class GateVerdict {
           model.interfaces()
               .forEach(contract -> methodsOf(binaryName(contract.asInternalName()), lookup, methods, visited));
         });
-  }
-
-  private static boolean marksATest(Annotation annotation, ClassFileLookup lookup, Set<String> visited) {
-    if (TEST_MARKS.contains(annotation.classSymbol())) {
-      return true;
-    }
-    String descriptor = annotation.classSymbol()
-        .descriptorString();
-    String name = binaryName(descriptor.substring(1, descriptor.length() - 1));
-    return visited.add(name) && lookup.find(name)
-        .flatMap(model -> model.findAttribute(Attributes.runtimeVisibleAnnotations()))
-        .stream()
-        .flatMap(attribute -> attribute.annotations()
-            .stream())
-        .anyMatch(meta -> marksATest(meta, lookup, visited));
   }
 
   private static ClassModel readClass(Path classFile) {

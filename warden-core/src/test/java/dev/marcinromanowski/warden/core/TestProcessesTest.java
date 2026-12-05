@@ -1553,11 +1553,9 @@ class TestProcessesTest {
   }
 
   private void killRecorded(Path pidFile) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(RECORDING_WAIT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(RECORDING_WAIT);
     String pid = "";
-    while (pid.isEmpty() && Instant.now()
-        .isBefore(deadline)) {
+    while (pid.isEmpty() && deadline.ahead()) {
       pid = Files.exists(pidFile) ? Files.readString(pidFile)
           .trim() : "";
       LockSupport.parkNanos(Duration.ofMillis(50)

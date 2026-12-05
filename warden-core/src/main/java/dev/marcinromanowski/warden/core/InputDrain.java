@@ -2,8 +2,10 @@ package dev.marcinromanowski.warden.core;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.eclipse.jetty.io.EndPoint;
 import org.eclipse.jetty.util.BufferUtil;
 import org.eclipse.jetty.util.Callback;
@@ -20,11 +22,12 @@ final class InputDrain implements Callback {
   private final Scheduler scheduler;
   private final Throwable cause;
   private final ByteBuffer buffer = BufferUtil.allocate(BUFFER_BYTES);
-  private long discarded;
+  private volatile long discarded;
   private Scheduler.Task timer;
   private boolean reading;
   private boolean wokenDuringRead;
   private boolean ended;
+  private DrainEnd endedBy;
 
   InputDrain(EndPoint endPoint, Scheduler scheduler, Throwable cause) {
     this.endPoint = Preconditions.nonNull(endPoint, "endPoint");
@@ -37,7 +40,7 @@ final class InputDrain implements Callback {
     if (timed()) {
       drain();
     } else {
-      end();
+      end(DrainEnd.NO_TIMER);
     }
   }
 
@@ -46,7 +49,7 @@ final class InputDrain implements Callback {
       return true;
     }
     try {
-      timer = scheduler.schedule(this::end, DRAIN_MILLIS, TimeUnit.MILLISECONDS);
+      timer = scheduler.schedule(() -> end(DrainEnd.TIME_BOUND), DRAIN_MILLIS, TimeUnit.MILLISECONDS);
       return true;
     } catch (RejectedExecutionException stopped) {
       return false;
@@ -60,13 +63,13 @@ final class InputDrain implements Callback {
     try {
       while (true) {
         if (discarded > DRAIN_BYTES) {
-          end();
+          end(DrainEnd.BYTE_BOUND);
           return;
         }
         BufferUtil.clear(buffer);
         int filled = endPoint.fill(buffer);
         if (filled < 0) {
-          end();
+          end(DrainEnd.CLIENT_ENDED);
           return;
         }
         if (filled == 0 && noWakeUpDuringTheRead()) {
@@ -76,7 +79,7 @@ final class InputDrain implements Callback {
         discarded += filled;
       }
     } catch (IOException | RuntimeException failure) {
-      end();
+      end(DrainEnd.READ_FAILED);
     }
   }
 
@@ -108,16 +111,25 @@ final class InputDrain implements Callback {
 
   @Override
   public void failed(Throwable failure) {
-    end();
+    end(failure instanceof TimeoutException ? DrainEnd.IDLE_TIMEOUT : DrainEnd.READ_FAILED);
   }
 
-  private void end() {
+  long discarded() {
+    return discarded;
+  }
+
+  synchronized Optional<DrainEnd> endedBy() {
+    return Optional.ofNullable(endedBy);
+  }
+
+  private void end(DrainEnd why) {
     Scheduler.Task pending;
     synchronized (this) {
       if (ended) {
         return;
       }
       ended = true;
+      endedBy = why;
       pending = timer;
     }
     if (pending != null) {

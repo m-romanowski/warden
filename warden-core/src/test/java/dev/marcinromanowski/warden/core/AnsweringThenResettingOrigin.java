@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class AnsweringThenResettingOrigin implements AutoCloseable {
 
@@ -38,11 +37,8 @@ final class AnsweringThenResettingOrigin implements AutoCloseable {
     return origin;
   }
 
-  SocketAddressResolver resolver() {
-    int port = listener.getLocalPort();
-    return (host, requested, context, promise) -> promise.succeeded(
-        List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))
-    );
+  ReportingResolver resolver() {
+    return ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), listener.getLocalPort())));
   }
 
   void answer() {
@@ -73,7 +69,7 @@ final class AnsweringThenResettingOrigin implements AutoCloseable {
       resetting.await(GATE_SECONDS, TimeUnit.SECONDS);
       socket.setSoLinger(true, 0);
     } catch (IOException | InterruptedException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     } finally {
       reset.countDown();
     }

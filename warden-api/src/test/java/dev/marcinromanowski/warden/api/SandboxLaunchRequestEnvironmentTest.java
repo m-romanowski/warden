@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -78,6 +79,43 @@ class SandboxLaunchRequestEnvironmentTest {
     assertThatThrownBy(builder::build)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("environment variable name must not be blank");
+  }
+
+  @Test
+  void variableWithNoNameIsRefusedAtBuild() {
+    Map<String, String> environment = new HashMap<>();
+    environment.put(null, VALUE);
+    SandboxLaunchRequestBuilder builder = builder()
+        .environment(environment);
+
+    assertThatThrownBy(builder::build)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("environment variable name must not be blank");
+  }
+
+  @Test
+  void variableWithNoValueIsRefusedAtBuild() {
+    Map<String, String> environment = new HashMap<>();
+    environment.put("NAME", null);
+    SandboxLaunchRequestBuilder builder = builder()
+        .environment(environment);
+
+    assertThatThrownBy(builder::build)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("environment variable value must not be blank");
+  }
+
+  @Test
+  void environmentOfTheRequestCannotBeChangedThroughWhatItGives() {
+    SandboxLaunchRequest request = builder()
+        .environment("NAME", VALUE)
+        .build();
+    Map<String, String> given = request.environmentVariables();
+
+    assertThatThrownBy(() -> given.put("NAME", "changed"))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(request.environmentVariables())
+        .containsExactly(Map.entry("NAME", VALUE));
   }
 
   private static SandboxLaunchRequestBuilder builder() {

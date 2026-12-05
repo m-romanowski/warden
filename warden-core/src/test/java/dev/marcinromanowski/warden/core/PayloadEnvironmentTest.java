@@ -77,7 +77,7 @@ class PayloadEnvironmentTest {
   }
 
   @Test
-  void wardensProxyWinsOverTheJvms() {
+  void jvmsProxyVariablesNeverReachThePayloadWhileWardensSetDoes() {
     Map<String, String> held = Map.of("HTTP_PROXY", InheritanceDecoys.JVM_VALUE, "https_proxy", InheritanceDecoys.JVM_VALUE,
         "No_Proxy", InheritanceDecoys.JVM_VALUE);
     Map<String, String> environment = environmentOf(held, builder());

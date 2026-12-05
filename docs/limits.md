@@ -100,6 +100,26 @@ strips it for an allow.
 > `refusesTheFileWhenTheDenyNamesItThroughTheDataVolumePrefix` holds the deny half of the data volume.
 > Nothing holds the allow half.
 
+## A JVM on its default dual stack has no network on macOS
+
+On macOS the profile refuses a default JVM's connect to the proxy's port, so a JVM payload reaches no
+host unless it prefers IPv4, for example with `JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true` in the
+environment the caller passes. On Linux the same payload reaches the proxy, which answers it by the
+rules: with no rule naming its target the tunnel is refused with 403.
+
+> `DefaultStackJvmProxyRouteTest`: `defaultStackJvmIsRefusedItsConnectToWardensProxyOnMacOs` and
+> `jvmPreferringIpv4ThroughJavaToolOptionsReachesWardensProxyOnMacOs` in tart,
+> `defaultStackJvmReachesWardensProxyOnLinux` in Lima.
+
+## How the proxy finds this machine's own addresses
+
+On Linux the interface list and the kernel's route lookup decide, so an AnyIP route and a policy
+rule are seen. On macOS the interface list and the source the kernel picks for a UDP connect decide,
+and a local route that neither names is not seen. See "Resolve once, validate, then connect" in
+[network-egress.md](network-egress.md) for what each refuses and what neither sees.
+
+> `OwnAddressRefusalEnforcementTest` in Lima, `OwnAddressRealSourcesTest` on both.
+
 ## Forced differences between the platforms
 
 | | Linux | macOS |

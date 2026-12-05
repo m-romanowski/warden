@@ -15,7 +15,7 @@ record Squatter(Process process, String outcome) implements AutoCloseable {
     try (OutputStream input = process.getOutputStream()) {
       input.write('\n');
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
     if (!process.waitFor(5, TimeUnit.SECONDS)) {
       process.destroyForcibly();

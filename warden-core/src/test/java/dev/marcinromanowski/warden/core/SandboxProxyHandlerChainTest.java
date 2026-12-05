@@ -24,8 +24,11 @@ import org.eclipse.jetty.http.HttpTester;
 import org.eclipse.jetty.proxy.ProxyHandler;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.LocalConnector;
+import org.eclipse.jetty.server.Request;
+import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.handler.ConnectHandler;
+import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.SocketAddressResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -41,8 +44,8 @@ class SandboxProxyHandlerChainTest {
   private static final int BACKLOG_ATTEMPTS = 256;
   private static final int FILL_TIMEOUT_MILLIS = 300;
   private static final String REFUSAL_BODY = "host not allowed by sandbox network policy\n";
-  private static final SocketAddressResolver EVERY_HOST_ON_LOOPBACK = (host, port, context, promise) ->
-      promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)));
+  private static final ReportingResolver EVERY_HOST_ON_LOOPBACK = ReportedResolver.of((host, port, context, promise) ->
+      promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))));
 
   private static final long LINE_WAIT_SECONDS = 5;
   private static final long LINE_POLL_MILLIS = 5;
@@ -375,9 +378,7 @@ class SandboxProxyHandlerChainTest {
           Optional.empty(),
           "proxy-test",
           diagnostics::add,
-          (host, port, context, promise) -> promise.succeeded(
-              List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), unanswered.getLocalPort()))
-          )
+          ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), unanswered.getLocalPort())))
       );
       Handler.Container container = (Handler.Container) chain;
       ConnectHandler connectHandler = container.getDescendant(ConnectHandler.class);
@@ -419,6 +420,47 @@ class SandboxProxyHandlerChainTest {
     };
   }
 
+  @Test
+  void answersaHostPortItCannotReadWithJettysOwn400BeforeAnyHandlerRuns() throws Exception {
+    List<String> handled = new CopyOnWriteArrayList<>();
+
+    HttpTester.Response answer = answerRecordingHandlers(
+        "GET http://allowed.example:99999/x HTTP/1.1\r\nHost: allowed.example:99999\r\nConnection: close\r\n\r\n", handled);
+
+    assertThat(answer.getStatus())
+        .isEqualTo(HttpStatus.BAD_REQUEST_400);
+    assertThat(handled)
+        .isEmpty();
+  }
+
+  @Test
+  void answersaHostHeaderThatNamesAnotherHostWithItsOwn400AfterTheHandlerChainRan() throws Exception {
+    List<String> handled = new CopyOnWriteArrayList<>();
+
+    HttpTester.Response answer = answerRecordingHandlers(
+        "GET http://allowed.example/x HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n", handled);
+
+    assertThat(answer.getStatus())
+        .isEqualTo(HttpStatus.BAD_REQUEST_400);
+    assertThat(handled)
+        .containsExactly("GET http://allowed.example/x");
+  }
+
+  private HttpTester.Response answerRecordingHandlers(String request, List<String> handled) throws Exception {
+    Server proxy = new Server();
+    Handler chain = SandboxProxyServer.handlers(proxy, List.of(NetworkRule.allowHost("*", "every host")), Optional.empty(),
+        "proxy-test", diagnostics::add, EVERY_HOST_ON_LOOPBACK);
+    proxy.setHandler(new Handler.Wrapper(chain) {
+      @Override
+      public boolean handle(Request request, Response response, Callback callback) throws Exception {
+        handled.add(request.getMethod() + " " + request.getHttpURI());
+        return super.handle(request, response, callback);
+      }
+    });
+    LocalConnector client = startWithLocalConnector(proxy);
+    return HttpTester.parseResponse(client.getResponse(request));
+  }
+
   private LocalConnector startProxy(List<NetworkRule> rules) throws Exception {
     Server proxy = new Server();
     proxy.setHandler(SandboxProxyServer.handlers(proxy, rules, Optional.empty(), "proxy-test", diagnostics::add));
@@ -429,7 +471,7 @@ class SandboxProxyHandlerChainTest {
       throws Exception {
     Server proxy = new Server();
     proxy.setHandler(
-        SandboxProxyServer.handlers(proxy, rules, Optional.empty(), "proxy-test", diagnostics::add, upstreamResolver)
+        SandboxProxyServer.handlers(proxy, rules, Optional.empty(), "proxy-test", diagnostics::add, ReportedResolver.of(upstreamResolver))
     );
     return startWithLocalConnector(proxy);
   }

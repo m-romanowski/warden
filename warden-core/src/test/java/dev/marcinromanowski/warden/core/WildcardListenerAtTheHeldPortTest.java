@@ -98,7 +98,7 @@ class WildcardListenerAtTheHeldPortTest {
     List<String> reached = new ArrayList<>();
     List<String> primaryOutcomes = new ArrayList<>();
     try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(primary, EVERY_HOST, Optional.empty(), "wildcard",
-        line -> Thread.onSpinWait(), NowhereResolver.resolver(), SandboxProxyServer.newServer())) {
+        NoOp::ignore, NowhereResolver.resolver(), SandboxProxyServer.newServer())) {
       int port = proxy.port();
       List<InetSocketAddress> targets = new ArrayList<>(List.of(new InetSocketAddress(primary, port)));
       every.stream()

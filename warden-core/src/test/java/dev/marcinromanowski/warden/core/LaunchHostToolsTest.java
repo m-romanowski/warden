@@ -251,9 +251,11 @@ class LaunchHostToolsTest {
 
   @Test
   void macOsSetOnMacOsReachesTheStart() {
-    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new StubSeatbeltLaunchHost(() -> {
+    StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(() -> {
       throw new IllegalStateException("started");
-    }));
+    });
+    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(TestHostTools.macOs(), host,
+        TestHostTools.TRUSTED_FACTS);
 
     Throwable thrown = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(request())));
 
@@ -312,7 +314,7 @@ class LaunchHostToolsTest {
     List<List<String>> commands = new CopyOnWriteArrayList<>();
     List<Path> forbiddenChecked = new CopyOnWriteArrayList<>();
     List<Path> polled = new CopyOnWriteArrayList<>();
-    OsSandboxedProcessLauncher launcher = OsSandboxedProcessLauncher.launchingThrough(throughLinks, _ -> {}, new SeatbeltLaunchHost() {
+    SeatbeltLaunchHost host = new SeatbeltLaunchHost() {
       @Override
       public void refuseWhereForbidden(Path sandboxExec) {
         forbiddenChecked.add(sandboxExec);
@@ -339,7 +341,8 @@ class LaunchHostToolsTest {
       public SeatbeltFilePlace filePlace(Path userTemporaryDirectory) {
         return UserTemporaryDirectories.filePlace();
       }
-    }, facts);
+    };
+    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(throughLinks, host, facts);
 
     Throwable failed = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(SandboxLaunchRequest.command(
             "/bin/true")
@@ -485,7 +488,8 @@ class LaunchHostToolsTest {
   @Test
   void profileGoesAsTextWhileItFitsAndNoFileIsWritten() {
     List<List<String>> commands = new CopyOnWriteArrayList<>();
-    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, recordingSeatbeltHost(commands));
+    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(TestHostTools.macOs(),
+        recordingSeatbeltHost(commands), TestHostTools.TRUSTED_FACTS);
 
     withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(request())));
 

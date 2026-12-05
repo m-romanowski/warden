@@ -56,13 +56,13 @@ class OsSandboxedProcessProfileTest {
   }
 
   private static OsSandboxedProcess process(Path directory, Server server, Path profile) throws IOException {
-    SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), line -> Thread.onSpinWait(),
+    SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
         ProxyAssembly.of(NowhereResolver.resolver(), server)
             .withProxyConnections(1));
     ProxyReservation reservation = new ProxyReservation(
         new ProxyBudgetLedger(() -> new HostCeilings(Long.MAX_VALUE, OptionalLong.empty())), 0, 0, 0);
     return new OsSandboxedProcess(TestProcesses.start(WAITS), new ReservedProxy(proxy, reservation), profile, Optional.empty(),
-        line -> Thread.onSpinWait(),
+        NoOp::ignore,
         SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 }

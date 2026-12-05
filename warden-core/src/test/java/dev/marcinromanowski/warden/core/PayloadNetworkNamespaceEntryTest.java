@@ -86,25 +86,26 @@ class PayloadNetworkNamespaceEntryTest {
   @Test
   @Timeout(value = 180, unit = TimeUnit.SECONDS)
   void hostProcessOfTheLaunchingUidJoinsThePayloadsUserAndNetworkNamespacesThroughNsenterTarget() throws Exception {
-    assertTheJoinEnters("target", pid -> List.of("/usr/bin/nsenter", "--target", String.valueOf(pid), "--user", "--net",
+    assertTheJoin(true, "target", pid -> List.of("/usr/bin/nsenter", "--target", String.valueOf(pid), "--user", "--net",
         "--preserve-credentials", "/usr/bin/perl", "-e", LISTENER));
   }
 
   @Test
   @Timeout(value = 180, unit = TimeUnit.SECONDS)
-  void hostProcessOfTheLaunchingUidJoinsThePayloadsUserAndNetworkNamespacesThroughTheirProcFiles() throws Exception {
-    assertTheJoinEnters("procfs", pid -> List.of("/usr/bin/nsenter", "--user=/proc/" + pid + "/ns/user",
+  void hostProcessOfTheLaunchingUidIsRefusedThePayloadsNetworkNamespaceThroughTheProcFilesThatJoinTheControlNamespace()
+      throws Exception {
+    assertTheJoin(false, "procfs", pid -> List.of("/usr/bin/nsenter", "--user=/proc/" + pid + "/ns/user",
         "--net=/proc/" + pid + "/ns/net", "--preserve-credentials", "/usr/bin/perl", "-e", LISTENER));
   }
 
   @Test
   @Timeout(value = 180, unit = TimeUnit.SECONDS)
   void hostProcessOfTheLaunchingUidJoinsThePayloadsUserAndNetworkNamespacesThroughaPidfd() throws Exception {
-    assertTheJoinEnters("pidfd", pid -> List.of("/usr/bin/python3", "-I", "-c", PIDFD_JOIN, String.valueOf(pid),
+    assertTheJoin(true, "pidfd", pid -> List.of("/usr/bin/python3", "-I", "-c", PIDFD_JOIN, String.valueOf(pid),
         String.valueOf(LISTEN_PORT)));
   }
 
-  private void assertTheJoinEnters(String leg, LongFunction<List<String>> join) throws Exception {
+  private void assertTheJoin(boolean enters, String leg, LongFunction<List<String>> join) throws Exception {
     ControlNamespace control = controlNamespace(leg);
     String controlJoin;
     String controlEnd;
@@ -159,11 +160,20 @@ class PayloadNetworkNamespaceEntryTest {
         .doesNotContain("PAYLOAD-END");
     assertThat(after)
         .doesNotContain("PAYLOAD-END");
-    assertThat(joined)
-        .startsWith("exit=0 ")
-        .contains("LISTENING", "ACCEPTED payload");
-    assertThat(payload)
-        .contains("PAYLOAD-END connected");
+    if (enters) {
+      assertThat(joined)
+          .startsWith("exit=0 ")
+          .contains("LISTENING", "ACCEPTED payload");
+      assertThat(payload)
+          .contains("PAYLOAD-END connected");
+    } else {
+      assertThat(joined)
+          .doesNotStartWith("exit=0 ")
+          .contains("Operation not permitted")
+          .doesNotContain("LISTENING");
+      assertThat(payload)
+          .contains("PAYLOAD-END refused");
+    }
   }
 
   private ControlNamespace controlNamespace(String leg) throws IOException, InterruptedException {

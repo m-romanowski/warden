@@ -9,6 +9,7 @@ import org.eclipse.jetty.util.Callback;
 final class ClientWrites {
 
   private final Utf8HostRequestStream heads;
+  private final Runnable answerEnded;
   private Request exchangeRequest;
   private ClientExchange exchange;
   private long exchanges;
@@ -16,8 +17,9 @@ final class ClientWrites {
   private boolean headNext;
   private OptionalLong endedHereAt = OptionalLong.empty();
 
-  ClientWrites(Utf8HostRequestStream heads) {
+  ClientWrites(Utf8HostRequestStream heads, Runnable answerEnded) {
     this.heads = Preconditions.nonNull(heads, "heads");
+    this.answerEnded = Preconditions.nonNull(answerEnded, "answerEnded");
   }
 
   ClientExchange sight(Request request, ExchangeLines lines) {
@@ -34,7 +36,8 @@ final class ClientWrites {
       sighted = exchange;
     }
     lines.opened(sighted);
-    request.addHttpStreamWrapper(stream -> new ClientStream(stream, sighted, request.getConnectionMetaData()::isPersistent));
+    request.addHttpStreamWrapper(stream -> new ClientStream(stream, sighted, request.getConnectionMetaData()::isPersistent,
+        answerEnded));
     return sighted;
   }
 

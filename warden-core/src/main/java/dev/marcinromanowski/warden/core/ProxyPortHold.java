@@ -39,7 +39,7 @@ final class ProxyPortHold implements AutoCloseable {
   }
 
   static ProxyPortHold open(Server server, InetAddress primary, HttpConnectionFactory factory, long idleTimeoutMillis) {
-    return open(server, primary, factory, idleTimeoutMillis, ProxyPortHold::offLoopbackAddresses);
+    return open(server, primary, factory, idleTimeoutMillis, ProxyPortHold::offLoopbackAddresses, WildcardHolds.forThisPlatform());
   }
 
   static ProxyPortHold open(
@@ -47,11 +47,12 @@ final class ProxyPortHold implements AutoCloseable {
       InetAddress primary,
       HttpConnectionFactory factory,
       long idleTimeoutMillis,
-      Supplier<List<InetAddress>> offLoopback
+      Supplier<List<InetAddress>> offLoopback,
+      WildcardHolds wildcards
   ) {
     refuseWithoutIpv6Loopback();
-    return open(server, primary, otherLoopbackAddresses(primary), offLoopback.get(), factory, idleTimeoutMillis,
-        EPHEMERAL_EVERY_ATTEMPT);
+    return open(server, primary, new PortHoldTargets(otherLoopbackAddresses(primary), offLoopback.get(), wildcards), factory,
+        idleTimeoutMillis, EPHEMERAL_EVERY_ATTEMPT);
   }
 
   static ProxyPortHold open(

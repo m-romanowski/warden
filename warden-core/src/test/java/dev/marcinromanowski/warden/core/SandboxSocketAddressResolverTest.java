@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.NetworkRule;
@@ -26,7 +27,7 @@ class SandboxSocketAddressResolverTest {
     Promise.Completable<List<InetSocketAddress>> resolved = new Promise.Completable<>();
 
     SandboxSocketAddressResolver resolver = new SandboxSocketAddressResolver();
-    resolver.resolve(spelling, 443, Map.of(), resolved);
+    resolver.resolve(spelling, 443, RecordedCandidates.context(), resolved);
 
     assertThatThrownBy(resolved::join)
         .isInstanceOf(CompletionException.class)
@@ -35,11 +36,29 @@ class SandboxSocketAddressResolverTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"192.0.2.1", "2001:db8:0:0:0:0:0:1", "[2001:db8:0:0:0:0:0:1]"})
+  void resolvesTheCanonicalSpellingThroughTheRealSourcesWhereThisHostRoutesIt(String spelling) {
+    InetAddress address = InetAddress.ofLiteral(spelling.replace("[", "")
+        .replace("]", ""));
+    assumeTrue(ThisMachineRoutes.dropReason(address)
+        .isEmpty(), "this host has no route to " + address.getHostAddress());
+    Promise.Completable<List<InetSocketAddress>> resolved = new Promise.Completable<>();
+
+    SandboxSocketAddressResolver production = new SandboxSocketAddressResolver();
+    production.resolve(spelling, 443, RecordedCandidates.context(), resolved);
+
+    assertThat(resolved.join())
+        .singleElement()
+        .extracting(InetSocketAddress::getPort)
+        .isEqualTo(443);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"192.0.2.1", "2001:db8:0:0:0:0:0:1", "[2001:db8:0:0:0:0:0:1]"})
   void resolvesTheCanonicalSpelling(String spelling) {
     Promise.Completable<List<InetSocketAddress>> resolved = new Promise.Completable<>();
 
-    SandboxSocketAddressResolver resolver = new SandboxSocketAddressResolver();
-    resolver.resolve(spelling, 443, Map.of(), resolved);
+    SandboxSocketAddressResolver resolver = new SandboxSocketAddressResolver(InetAddress::getAllByName, NoOwnAddresses.sources());
+    resolver.resolve(spelling, 443, RecordedCandidates.context(), resolved);
 
     assertThat(resolved.join())
         .singleElement()
@@ -55,7 +74,8 @@ class SandboxSocketAddressResolverTest {
           lookedUp.add(host);
           return new InetAddress[] {InetAddress.ofLiteral("198.51.100.7")};
         }),
-        List.of(NetworkRule.allowHost("*", "every host"))
+        List.of(NetworkRule.allowHost("*", "every host")),
+        NoOp::ignore
     );
     checking.close();
     Promise.Completable<List<InetSocketAddress>> checked = new Promise.Completable<>();
@@ -80,11 +100,11 @@ class SandboxSocketAddressResolverTest {
     Promise.Completable<List<InetSocketAddress>> resolved = new Promise.Completable<>();
     Promise.Completable<List<InetSocketAddress>> checked = new Promise.Completable<>();
 
-    resolver.resolve("named.example", 443, Map.of(), resolved);
+    resolver.resolve("named.example", 443, RecordedCandidates.context(), resolved);
     AddressRuleResolver checking = new AddressRuleResolver(resolver, List.of(
         new NetworkRule("203.0.113.9", Optional.empty(), Decision.DENY, "the second address"),
         NetworkRule.allowHost("*", "every other host")
-    ));
+    ), NoOp::ignore);
     checking.resolve("named.example", 443, Map.of(), checked);
 
     assertThat(resolved.join())
@@ -104,10 +124,29 @@ class SandboxSocketAddressResolverTest {
     );
     Promise.Completable<List<InetSocketAddress>> resolved = new Promise.Completable<>();
 
-    resolver.resolve("named.example", 443, Map.of(), resolved);
+    resolver.resolve("named.example", 443, RecordedCandidates.context(), resolved);
 
     assertThatThrownBy(resolved::join)
         .isInstanceOf(CompletionException.class)
         .hasRootCauseInstanceOf(SecurityException.class);
+  }
+
+  @Test
+  void failsaLookupWhoseContextCarriesNoCandidateReportRatherThanSkipTheAddressRules() {
+    List<String> lookedUp = new CopyOnWriteArrayList<>();
+    SandboxSocketAddressResolver resolver = new SandboxSocketAddressResolver(host -> {
+      lookedUp.add(host);
+      return new InetAddress[] {InetAddress.ofLiteral("198.51.100.7")};
+    }, NoOwnAddresses.sources());
+    Promise.Completable<List<InetSocketAddress>> resolved = new Promise.Completable<>();
+
+    resolver.resolve("named.example", 443, Map.of(), resolved);
+
+    assertThatThrownBy(resolved::join)
+        .isInstanceOf(CompletionException.class)
+        .hasRootCauseInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CandidateReport.CONTEXT_KEY);
+    assertThat(lookedUp)
+        .isEmpty();
   }
 }

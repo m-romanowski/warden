@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -74,18 +73,16 @@ final class LaunchedApps implements AutoCloseable {
 
   @Override
   public void close() {
-    Instant deadline = Instant.now()
-        .plus(CLOSE_LIMIT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(CLOSE_LIMIT);
     List<ProcessHandle> launched = toStop();
     launched.forEach(ProcessHandle::destroy);
-    awaitAll(launched, earliest(Instant.now()
-        .plus(TERMINATION_WAIT), deadline));
+    awaitAll(launched, MonotonicDeadline.after(TERMINATION_WAIT)
+        .earlierOf(deadline));
     List<ProcessHandle> left = toStop();
-    while (!left.isEmpty() && Instant.now()
-        .isBefore(deadline)) {
+    while (!left.isEmpty() && deadline.ahead()) {
       left.forEach(ProcessHandle::destroyForcibly);
-      awaitAll(left, earliest(Instant.now()
-          .plus(KILL_WAIT), deadline));
+      awaitAll(left, MonotonicDeadline.after(KILL_WAIT)
+          .earlierOf(deadline));
       left = toStop();
     }
 
@@ -173,19 +170,15 @@ final class LaunchedApps implements AutoCloseable {
             .getFileName()));
   }
 
-  private static Instant earliest(Instant one, Instant other) {
-    return one.isBefore(other) ? one : other;
-  }
-
-  private static void awaitAll(List<ProcessHandle> processes, Instant deadline) {
+  private static void awaitAll(List<ProcessHandle> processes, MonotonicDeadline deadline) {
     processes.forEach(process -> awaitUntil(process, deadline));
   }
 
-  private static void awaitUntil(ProcessHandle process, Instant deadline) {
+  private static void awaitUntil(ProcessHandle process, MonotonicDeadline deadline) {
     try {
       process.onExit()
-          .get(Math.max(0, Duration.between(Instant.now(), deadline)
-              .toMillis()), TimeUnit.MILLISECONDS);
+          .get(deadline.remaining()
+              .toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException _) {
       return;
     } catch (InterruptedException _) {

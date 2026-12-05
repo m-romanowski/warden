@@ -184,18 +184,20 @@ has its own network namespace and reaches the proxy over a Unix socket, so no po
 
 **On Linux a host process of the launching uid can enter the payload's network namespace while a
 session runs, and that is a residual.** The launching uid owns the payload's user namespace, so such a
-process holds every capability in it and can join its user and network namespaces, through `nsenter` by
-pid, through the namespace files under `/proc` or through a pidfd, and listen there where the payload
-connects. A process that does so hands the payload a route that does not pass the proxy. The payload
-cannot start this on its own. A host process of the same uid that cooperates with the payload is
-outside the Linux threat model. No rule warden can write without root refuses it: AppArmor skips a
-tracee's ptrace rules for an unconfined tracer, so a `deny ptrace (readby, tracedby)` in the session's
-profiles refused a confined caller of the same uid and not an unconfined one. That was measured by hand
-in two independent runs and is held by no test. The root-level options, a root-owned network namespace,
-another owner uid or a BPF LSM program, are not measured.
+process holds every capability in it and can join its user and network namespaces, through `nsenter
+--target` or through a pidfd, and listen there where the payload connects. `nsenter` given the
+namespace files under `/proc` as paths was refused with `EPERM` at the network namespace, while the
+same command joined a namespace the system bwrap made. Why is not measured, and the route stays open
+through the other two. A process that does so hands the payload a route that does not pass the proxy.
+The payload cannot start this on its own. A host process of the same uid that cooperates with the
+payload is outside the Linux threat model. No rule warden can write without root refuses it: AppArmor
+skips a tracee's ptrace rules for an unconfined tracer, so a `deny ptrace (readby, tracedby)` in the
+session's profiles refused a confined caller of the same uid and not an unconfined one. That is held by
+no test. The root-level options, a root-owned network namespace, another owner uid or a BPF LSM
+program, are not measured.
 
 > `hostProcessOfTheLaunchingUidJoinsThePayloadsUserAndNetworkNamespacesThroughNsenterTarget`,
-> `hostProcessOfTheLaunchingUidJoinsThePayloadsUserAndNetworkNamespacesThroughTheirProcFiles`,
+> `hostProcessOfTheLaunchingUidIsRefusedThePayloadsNetworkNamespaceThroughTheProcFilesThatJoinTheControlNamespace`,
 > `hostProcessOfTheLaunchingUidJoinsThePayloadsUserAndNetworkNamespacesThroughaPidfd`, each with a
 > namespace the row makes itself with the system bwrap as its live control
 
@@ -887,41 +889,49 @@ for those last two differ between the TCP listener on macOS and the Unix-domain 
 
 **A CONNECT that does not become a tunnel ends the connection**, whether warden's rules or an
 address rule refused it or Jetty's own error did, and whatever its `Connection` header says: the
-client reads the end of the answer, and the proxy closes as for any other answer below. Jetty
-keeps every CONNECT connection open, and Node's https module keeps its socket to the proxy after a
-refused tunnel, so the process never exited while the proxy held it. A refused forward request
-keeps its connection unless it asked to close or its body is one Jetty cannot read to its end (below). **A close of a connection that answered a request goes the way RFC
-9112 section 9.6 describes**, whether or not its request ended: the proxy half-closes its side,
-so the client reads the whole answer and its end, and keeps reading and discarding what the client
-still sends for at most 2 seconds and 4 MiB before it closes, so a client or a relay still writing
-its upload is not cut off before it read the answer. Without that, socat in front of the Linux
-session failed its write of the upload, ended both sides and never read the answer the proxy had
-written, so curl read an empty reply:
+client reads the end of the answer, and the proxy ends the connection through the drain below, as
+for any other answer after which it shut its output. A refused forward request keeps its connection
+unless it asked to close or its body is one Jetty cannot read to its end (below). **A close of a
+connection that answered a request goes the way RFC 9112 section 9.6 describes**, whether or not its
+request ended: the proxy half-closes its side, so the client reads the whole answer and its end, and
+keeps reading and discarding what the client still sends for at most 2 seconds and 4 MiB before it
+closes, so a client or a relay still writing its upload is not cut off before it read the answer:
 `letsaClientStillWritingItsUploadReadTheWholeAnswerWrittenBeforeItsBodyEnded`,
 `stopsReadingTheRestOfAnUploadAfterItsByteBound`, `stopsReadingTheRestOfAnUploadAfterItsTimeBound`,
 `endsAfterTwoSeconds`, `endsAfterItDiscardedMoreThanFourMebibytes`,
 `keepsReadingaClientThatFallsSilentAfterItsAnswerUntilTheTimeBoundAndNoLonger`. A close while a
 write to the client is still pending closes at once, and one after that write failed drains:
-`closesAtOnceWhileaWriteIsPending`, `drainsOnceaWriteHasFailed`. A tunnel is never
-drained, it carries the client's own bytes and closes at once when its origin resets:
-`closesaTunnelWhoseOriginResetAtOnceWithoutDrainingIt`. A client that ends its connection ends the
-drain at once: `closesAsSoonAsaClientEndsTheUploadItWasStillWriting`. **The drain holds
-nothing once it ends**, less than a kilobyte for an ended connection, as the proxy held before it
-drained:
+`closesAtOnceWhileaWriteIsPending`, `drainsOnceaWriteHasFailed`. A tunnel is never drained, it
+carries the client's own bytes, also after its origin half closed, and closes at once when its
+origin resets: `closesaTunnelWhoseOriginResetAtOnceWithoutDrainingIt`,
+`carriesWhatTheClientSendsAfterItsOriginHalfClosedTheTunnel`,
+`leavesaTunnelWhoseOutputIsShutToItsTunnel`. A client that ends its connection ends the drain at
+once: `closesAsSoonAsaClientEndsTheUploadItWasStillWriting`. **The drain holds nothing once it
+ends**, less than a kilobyte for an ended connection, as the proxy held before it drained:
 `holdsNoMoreThanaKilobyteForaConnectionThatHasEnded`,
-`keepsAnsweringInaBoundedHeapWhileConnectionsOpenAndEndAtFullSpeed`. A client that stays silent holds
-less than 64 KiB for those 2 seconds and its own descriptor, so a client cannot make the proxy hold
-more than its open connections times that:
-`givesUpWhatItHoldsForaSilentClientAtTheTimeBoundThoughTheClientStays`. **A silent client refused
-on the thread that read its head is the exception.** The proxy refuses a port, a CONNECT with no
-port, a `Host` mismatch, a target naming the proxy, a target the forward path cannot carry, anything
-but http and a head after a body the layer cannot count before any decision on that thread, CONNECT
-or not, Jetty goes back to reading once the answer is out, and nothing closes the connection until
-the client ends it or the idle timeout, 300 seconds, passes, which in practice ends such a
-connection after about 600 seconds, two expiries of that timeout:
-`endsaClientThatStaysSilentAfterItsAnswerAtTheTimeBound`,
-`leavesHalfClosedaSilentClientRefusedOnTheThreadThatReadItsHeadUntilItEnds`,
-`endsaHalfClosedClientAtTheIdleTimeoutAndHoldsThreeHundredSeconds`.
+`keepsAnsweringInaBoundedHeapWhileConnectionsOpenAndEndAtFullSpeed`. A client that stays silent
+holds less than 64 KiB for those 2 seconds and its own descriptor, so a client cannot make the proxy
+hold more than its open connections times that:
+`givesUpWhatItHoldsForaSilentClientAtTheTimeBoundThoughTheClientStays`. **Every answer after which
+the proxy shut its output ends the connection through that drain**, armed when the exchange's stream
+completes, on whichever thread Jetty completed it: a refusal on the thread that read its head, one
+pipelined behind an answer completed on another thread, a refused CONNECT, and Jetty's own answers
+before any handler ran, its 400 for a `Host` port it cannot read, 414, 431 and 505, alike. A
+connection the proxy keeps after an answer that did not close is held by the idle timeout instead:
+`endsaClientThatStaysSilentAfterAnAnswerThatShutTheOutputAtTheTimeBound`,
+`endsaClientThatStaysSilentAfteraRefusalPipelinedBehindaDeniedKeepAliveAnswerAtTheTimeBound`,
+`drainsaConnectionWhoseAnswerShutTheOutputAndCountsItEndedHere`,
+`holdsAnIdleKeepAliveConnectionThatGotNoClosingAnswerForTwoExpiriesOfTheIdleTimeoutAndTheDrain`.
+Past the time bound, before a client writes late, the proxy holds no connection for it:
+`holdsNoConnectionPastTheTimeBoundBeforeaLateWrite`. Jetty answers a `Host` port it cannot read with
+its own 400 before any handler runs, while warden's own 400 for a `Host` header that names another
+host than the request target comes from its handler chain:
+`answersaHostPortItCannotReadWithJettysOwn400BeforeAnyHandlerRuns`,
+`answersaHostHeaderThatNamesAnotherHostWithItsOwn400AfterTheHandlerChainRan`. No test holds two
+Linux facts here: that the drain ends only the proxy's side of the session's socat bridge, and that
+socat then keeps its child while the payload keeps its socket open. An upload the origin answered
+with `close` before its body ended still reaches the origin whole:
+`keepsWhatTheOriginReceivesOfAnUploadItAnsweredWithCloseBeforeItsBodyEnded`.
 
 > `closesTheConnectionAfterRefusingTunnelThatAskedForClose`,
 > `closesTheConnectionAfterJettysOwnErrorOnTunnelThatAskedForClose`,
@@ -1224,6 +1234,102 @@ refusal is held through the chain's default and through the started server over 
 > `refusesAnIpv6AddressObjectThatMapsaPrivateOrLocalIpv4Address`,
 > `refusesaNameWhenAnyAddressaLookupReturnsIsPrivate`
 
+**A target this machine holds, or delivers locally, is refused too**, after the class check and on
+both paths, and so is a target inside a global prefix this machine holds. The class check says
+nothing about a public address the machine itself carries, and a host service listening on the
+wildcard answers there: with every host allowed, a payload reached such a service through an address
+on `lo`. Each resolved address is checked, the whole name is refused when one fails, and a rule
+naming the address does not lift the refusal, as for loopback. Every check reads the machine's state
+again on each resolution, the interface list once for all the addresses of that resolution, nothing
+is cached.
+
+- **Interface addresses, both systems.** An address any interface lists, up or down, in any spelling
+  the class check reads, is refused as `refused=own-address`. A list that cannot be read, or that
+  names no loopback address, refuses every target.
+- **The kernel's route, Linux.** A netlink `RTM_GETROUTE` for the address, the protocol TCP and the
+  target port, asked in the proxy's own network namespace and with its uid, passes only a `UNICAST`
+  answer. `LOCAL` is refused as `own-address`, which catches AnyIP routes no interface lists, IPv4
+  and IPv6, and a local route a policy rule sends the address to. The kernel answers a reject route
+  or a missing one with an error, not with a route type: `EINVAL` for a blackhole route, `EACCES`
+  for a prohibit route, `EHOSTUNREACH` for an unreachable route and `ENETUNREACH` for a throw route
+  or no route. Each of the four drops the address, see below, with the reason `route-einval`,
+  `route-eacces`, `route-ehostunreach` or `route-enetunreach`. A malformed request gets `EINVAL`
+  too, and the check at the proxy's start below refuses the launch then. Any route type in an answer
+  other than `UNICAST` and `LOCAL` is refused with its own reason, and so is every other failure of
+  the lookup: the socket refused, no answer within two seconds, a short or foreign reply, another
+  error from the kernel, no native access. An address that embeds an IPv4 address, in a form the
+  class check reads, has that IPv4 address looked up as well: `LOCAL` there refuses it as
+  `own-address`, an errno other than the four above refuses the whole name, and any other answer
+  leaves the address to its own lookup.
+- **The source the kernel picks, macOS.** A UDP channel is connected to the address, which sends
+  nothing, and an address that comes back as its own source is refused as `own-address`. A connect
+  the JDK fails with `NoRouteToHostException`, or with "Network is unreachable", drops the address.
+  Any other failure refuses the target.
+- **On-link prefixes, both systems.** An address inside the prefix of any global address this
+  machine holds, up or down, is refused as `refused=on-link-address`.
+
+**An address with no route is dropped, not used to refuse the name.** A host with no IPv6 route still
+gets AAAA records, and refusing the name for them would leave every dual-stack name without egress.
+A dropped address is never connected, and the proxy writes `resolved <name> dropped <address>
+<reason>` for it. When no address is left the name is refused as `refused=route-unreachable`. An
+own, local or on-link address, any other route type and every failure of the check itself still
+refuse the whole name. Address rules judge every address the class check passed before any is
+dropped, so a `DENY` rule on an address the proxy would drop still refuses the name as
+`refused=address-rule`.
+
+> `OwnAddressDualStackTest`, among them
+> `refusesForItsAddressRuleaNameWhoseDeniedAddressIsDroppedForWantOfaRoute`,
+> `OwnAddressCheckTest.dropsaCandidateTheKernelAnswersaRejectRouteOrNoRouteErrorForAndRefusesOnAnyOtherErrorOnLinux`,
+> `NetlinkRouteLookupTest.readsTheErrorsTheKernelAnswersForaRejectRouteOrNoRouteAsaRefusalNamingTheErrno`,
+> and the Lima leg
+> `OwnAddressRefusalEnforcementTest.connectsaDualStackNameThroughItsRoutedAddressAndDropsOneWithNoRouteOrUnderaRejectRoute`,
+> where a name answers through its routed address while the other one has no route or sits under a
+> blackhole, prohibit, unreachable or throw route, an AAAA beside a routed A and an A beside a
+> routed AAAA.
+
+At the proxy's start the interface list must name a loopback address and give every global address a
+usable prefix length, and on Linux the route lookup for `127.0.0.1` must answer `LOCAL`, or the
+launch is refused with the reason, an `EINVAL` from a malformed request included. A lookup that
+answered `LOCAL` for everything would refuse every target, which is loud.
+
+> `OwnAddressCheckTest`, among them
+> `refusesaCandidateWhoseEmbeddedIpv4TheKernelDeliversLocallyOrAnswersAnotherErrnoAndPassesItOtherwiseOnLinux`
+> and `readsTheInterfaceListOnceForaNameWithSeveralCandidates`, `NetlinkRouteLookupTest`,
+> `OwnAddressProxyRefusalTest`, `OwnAddressSourcesGuardTest` (production builds the real lookup,
+> list and probe), `OwnAddressRealSourcesTest`, and `OwnAddressRefusalEnforcementTest` in Lima with
+> its address setup: an alias on `lo` in both families, an AnyIP route in both, an address on a down
+> dummy, an on-link neighbour in a second network namespace, a routed address beyond it that still
+> answers in both families, blackhole, prohibit, unreachable and throw routes in both families, a
+> NAT64 address in the namespace whose embedded IPv4 address the AnyIP route delivers locally
+> (`refusesaNat64FormWhoseEmbeddedIpv4TheKernelDeliversLocally`), and a local route in table 100
+> that passes without a rule and is refused once a rule sends the address there.
+
+The refusal under that rule is the conservative side. The lookup answers `local` there, while the
+kernel does not deliver the machine's own connect to that address and answers it with `ENETUNREACH`,
+so nothing on the machine would have been reached:
+`OwnAddressRefusalEnforcementTest.refusesaTargetaRuleSendsToaLocalRouteInAnotherTable` asserts that
+direct connect's outcome. A local route outside the local table that a rule
+reaches is refused all the same, because the lookup cannot tell it from one that delivers.
+
+**Decided: targets inside this machine's own global prefixes are refused.** Devices on the same home
+IPv6 LAN or public IPv4 subnet pass the class check, and they are refused like the machine itself.
+The cost is accepted: on a cloud VM with a public subnet, the other hosts in that subnet are not
+reachable through the proxy. The prefixes come from the interface addresses, not from routes without
+a gateway, because a full-tunnel `default dev wg0` would then make every target on-link.
+
+What the check does not see, each held by no test:
+
+- hairpin and 1:1 NAT, where a public address outside the machine leads back to it
+- netfilter OUTPUT DNAT, pf `rdr` and `route-to`, which send a checked address elsewhere
+- mark-based policy routing and cgroup BPF connect rewrites, because the lookup carries no mark
+- public tunnels back to the host and userspace network stacks behind `utun`
+- other network namespaces with global addresses on the same host, and a relay on another machine
+- warden itself inside a container, whose host is another machine to it
+- a DHCPv6 /128 address whose /64 is known only from router advertisements, and point-to-point
+  peers, which the JDK names no prefix for
+- on macOS, a route on `lo0` for a prefix the machine does not hold, which is not known to be
+  delivered locally, and macOS has no route lookup here
+
 **Decided: every address under the local-use NAT64 prefix `64:ff9b:1::/48` is refused like a
 private one.** RFC 6052 lets a local-use prefix be 48, 56, 64 or 96 bits long, and the address does
 not say which, so the IPv4 address it embeds cannot be read. Reading one placement would miss a
@@ -1312,9 +1418,17 @@ acceptor thread.
 > `stopsReadingaRefusedConnectionAfterItsByteBound`,
 > `writesNoLineFromAnAcceptorThread`, `boundsEachSessionOnItsOwn`
 
-**An idle connection holds its slot for about 600 seconds**, two expiries of the 300-second idle
-timeout. A client with an idle keep-alive pool can therefore be refused while it holds no exchange.
-Evicting an idle connection at the bound is not done.
+**An idle keep-alive connection holds its slot for about 602 seconds**: the second expiry of the
+300-second idle timeout ends it through the drain, which ends 2 seconds later:
+`holdsAnIdleKeepAliveConnectionThatGotNoClosingAnswerForTwoExpiriesOfTheIdleTimeoutAndTheDrain`.
+Under an idle timeout shorter than the drain's 2 seconds an idle expiry ends the drain instead:
+`endsTheDrainOfanIdleKeepAliveConnectionAtAnIdleTimeoutShorterThanTheTimeBound`. The production idle
+timeout is fixed at 300 seconds, the value the idle keep-alive row reads from the connector, so only
+that test's seam, which lowers it on the connector, reaches this case:
+`holdsAnIdleKeepAliveConnectionThatGotNoClosingAnswerForTwoExpiriesOfTheIdleTimeoutAndTheDrain`. A
+client with an idle keep-alive pool can therefore be refused while it holds no exchange. Evicting an
+idle connection at the bound is not done. A connection whose answer shut the proxy's output is not
+idle in that sense, the drain ends it 2 seconds later.
 
 **Each session runs on one pool of `SandboxLimits.proxyThreads` threads, 32 by default and 16 to 256,
 shared by its forward client.** A slow line consumer or a burst of connections waits for the pool
@@ -1362,23 +1476,27 @@ ceilings is kept for sessions: on macOS the smaller of the JVM's descriptor limi
 that half is refused with a `SandboxEstablishmentException` naming what it needs, what remains and how
 to lower `SandboxLimits.proxyConnections` or `SandboxLimits.proxyThreads`, and a launch whose count
 before the start passes it is refused before any child starts. The reservation is returned once, when
-the process closes, when its close throws and when the launch fails after reserving, an `Error` from the
-Linux session store included. On Linux every refusal after the reservation returns it: at the capture,
-at the `payloadStart` and `setupCeiling` bounds, at the byte that lets the payload go, at the exit waits
-and on every other throw out of the launch, and the proxy's listener and threads are gone by then. A
-Linux launch takes its reservation before it opens its session and holds it through bwrap's whole setup,
-up to `SandboxTimeouts.setupCeiling`, 1554 seconds by default, so a launch waiting on a long setup
-counts against the budget for that whole time. That the reservation is held while the capture waits is
-held by the payloadStart row below. That it is held up to the ceiling is held by no test. On Linux the
-fixed share is an interim 72 descriptors and 12 threads, and the thread ceiling is not enforced yet. The
-12 are the two schedulers, the payload's process reaper and the control-plane relay at four host-side
-connections: its accept thread and two threads per connection. The relay's accept thread, server socket
-and Unix listener do not grow, while its threads and descriptors per connection do, so past four
-host-side connections the relay's share sits outside the reservation until the control-plane slice
-bounds it. In a Linux guest a session holding four control-plane requests and no proxy connection peaked
-at 21 to 23 descriptors apart from those requests and at 19 or 20 threads, over 10 runs of 10 sessions.
-The JVM's first-use threads, the virtual-thread carriers and pollers, start once per JVM and sit outside
-every session, and their number follows the CPU count.
+the process closes and when the launch fails after reserving, an `Error` from the Linux session store
+included. On macOS a close whose stop throws, or whose proxy fails to stop, keeps the reservation
+with the proxy's holds until the JVM exits, and so does a launch that fails after its process
+started when ending that process throws, so the budget never counts as free what is still held. On
+Linux every refusal after the reservation returns it: at the capture,
+at the `payloadStart` and `setupCeiling` bounds, at the byte that lets the payload go and its exit wait,
+and on every other throw out of the launch, and the proxy's threads are back to their count before the
+launch by then. Its Unix socket accepts nothing then either, which the session directory's removal alone
+also gives. That a refusal at the capture's own exit wait returns it is held by no test. A Linux launch
+takes its reservation after the install check and before it opens its session. It holds it until the
+launch refuses, or, once the launch returns a process, until that process closes, so it spans bwrap's
+whole setup, which `SandboxTimeouts.setupCeiling` bounds at 1554 seconds by default, and a launch
+waiting on a long setup counts against the budget for that whole time. That the reservation is held
+while the capture waits is held by the payloadStart row below. That it is held up to the ceiling is held
+by no test. On Linux the fixed share is an interim 72 descriptors and 12 threads, and the thread ceiling
+is not enforced yet. The 12 are the two schedulers, the payload's process reaper and the control-plane
+relay at four host-side connections: its accept thread and two threads per connection. The relay's
+accept thread, server socket and Unix listener do not grow, while its threads and descriptors per
+connection do, so past four host-side connections the relay's share sits outside the reservation until
+the control-plane slice bounds it. The JVM's first-use threads, the virtual-thread carriers and pollers,
+start once per JVM and sit outside every session, and their number follows the CPU count.
 
 > `refusesaLaunchWhoseReservationPassesTheHalfKeptForSessions`,
 > `refusesaLaunchWhoseHoldGrewPastTheHalfAfterItWasCounted`,
@@ -1394,7 +1512,7 @@ every session, and their number follows the CPU count.
 > `refusalAfterTheReservationReturnsItStopsTheProxysListenerAndItsThreads`,
 > `launchRefusedAtThePayloadStartBoundReturnsItsReservationAndLeavesNoListenerAndNoProxyThread`,
 > `launchRefusedAtTheByteReturnsItsReservationAndLeavesNoListenerAndNoProxyThread`,
-> `releasesTheReservationOnceWhenTheProcessClosesTwice`, `releasesTheReservationWhenTheCloseThrows`,
+> `releasesTheReservationOnceWhenTheProcessClosesTwice`, `keepsTheReservationWhenTheProxyFailsToStop`,
 > `holdsNoMoreDescriptorsThanItReservedAtItsPeak`
 
 **Warden loads every one of its classes when the proxy starts.** A class first loaded while the

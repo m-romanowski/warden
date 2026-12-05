@@ -111,7 +111,7 @@ class SandboxProxyBudgetTest {
     ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(2 * (counted + 1), OptionalLong.of(10_000)));
     AtomicInteger asked = new AtomicInteger();
     Supplier<List<InetAddress>> growing = () -> asked.getAndIncrement() == 0 ? List.of() : offLoopback;
-    OsSandboxedProcessLauncher launcher = macOsLauncher(line -> Thread.onSpinWait(), ledger, growing);
+    OsSandboxedProcessLauncher launcher = macOsLauncher(NoOp::ignore, ledger, growing);
 
     assertThat(offLoopback)
         .isNotEmpty();
@@ -247,7 +247,7 @@ class SandboxProxyBudgetTest {
 
   @Test
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  void releasesTheReservationWhenTheCloseThrows(@TempDir Path directory) throws Exception {
+  void keepsTheReservationWhenTheProxyFailsToStop(@TempDir Path directory) throws Exception {
     ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
     ProxyReservation reservation = ledger.reserve(SMALL_BOUND, SandboxLimits.DEFAULT_PROXY_THREADS, ProxyFixedShare.MAC_OS, 0);
     Server stopsBadly = new Server() {
@@ -262,7 +262,7 @@ class SandboxProxyBudgetTest {
     assertThatThrownBy(process::close)
         .isInstanceOf(IllegalStateException.class);
     assertThat(ledger.reservedDescriptors())
-        .isZero();
+        .isPositive();
   }
 
   @Test
@@ -280,13 +280,13 @@ class SandboxProxyBudgetTest {
     };
     try (CapOrigin origin = CapOrigin.answering(); Held clients = new Held()) {
       long base = jvm.getOpenFileDescriptorCount();
-      SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), line -> Thread.onSpinWait(),
+      SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
           ProxyAssembly.of(origin.resolver(), SandboxProxyServer.newServer())
               .withProxyConnections(SMALL_BOUND)
               .withAfterCheck(holdingThePastConnection));
       OsSandboxedProcess process = new OsSandboxedProcess(TestProcesses.startWritingTo(WAITS, directory.resolve("payload.log")
           .toFile()), TestReservations.unbudgeted(proxy), Files.createTempFile(directory, "profile", ".sb"), Optional.empty(),
-              line -> Thread.onSpinWait(),
+              NoOp::ignore,
           SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
       InetSocketAddress listener = new InetSocketAddress(InetAddress.getLoopbackAddress(), proxy.port());
       try {
@@ -338,12 +338,12 @@ class SandboxProxyBudgetTest {
 
   private static OsSandboxedProcess process(Path directory, Server server, ProxyReservation reservation, Optional<URI> controlPlane)
       throws IOException {
-    SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), line -> Thread.onSpinWait(),
+    SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
         ProxyAssembly.of(NowhereResolver.resolver(), server)
             .withProxyConnections(SMALL_BOUND));
     return new OsSandboxedProcess(TestProcesses.start(WAITS), new ReservedProxy(proxy, reservation), Files.createTempFile(directory,
         "profile", ".sb"), controlPlane,
-        line -> Thread.onSpinWait(), SandboxTimeouts.defaults(),
+        NoOp::ignore, SandboxTimeouts.defaults(),
         TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 
@@ -374,7 +374,7 @@ class SandboxProxyBudgetTest {
         throw new SandboxEstablishmentException("the session store refused");
       })::launch;
     }
-    return macOsLauncher(line -> Thread.onSpinWait(), ledger, List::of);
+    return macOsLauncher(NoOp::ignore, ledger, List::of);
   }
 
   private static OsSandboxedProcessLauncher macOsLauncher(Consumer<String> diagnostics, ProxyBudgetLedger ledger,
@@ -382,12 +382,12 @@ class SandboxProxyBudgetTest {
     StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(() -> {
       throw new SandboxEstablishmentException("Failed to start sandboxed process");
     });
-    return OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), diagnostics, host, TestHostTools.TRUSTED_FACTS,
-        new ProxyLaunchSettings(InetAddress.getLoopbackAddress(), ledger, offLoopback));
+    return OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), diagnostics, SeatbeltServiceGrants.DECIDED, host,
+        TestHostTools.TRUSTED_FACTS, new ProxyLaunchSettings(InetAddress.getLoopbackAddress(), ledger, offLoopback));
   }
 
   private static BwrapSandboxedProcessLauncher linuxLauncher(ProxyBudgetLedger ledger, Supplier<BwrapSession> opening) {
-    return new BwrapSandboxedProcessLauncher(TestHostTools.shellForEveryTool(), line -> Thread.onSpinWait(),
+    return new BwrapSandboxedProcessLauncher(TestHostTools.shellForEveryTool(), NoOp::ignore,
         new OpeningBwrapLaunchHost(opening), TestHostTools.TRUSTED_FACTS, () -> TestHostTools.ORDINARY_UID, ledger);
   }
 
@@ -404,7 +404,7 @@ class SandboxProxyBudgetTest {
     try {
       client.write(ByteBuffer.wrap(new byte[] {'x'}));
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 }

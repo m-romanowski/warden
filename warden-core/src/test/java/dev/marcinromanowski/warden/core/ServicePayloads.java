@@ -5,10 +5,14 @@ import static dev.marcinromanowski.warden.core.ServiceRoutes.DECOY;
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 final class ServicePayloads {
 
@@ -31,7 +35,8 @@ final class ServicePayloads {
                 + ":"
                 + listener.port()
                 + "/tls; echo tls=$?",
-        List.of("status=502", "CONNECT tunnel failed, response 500", "tls=56"));
+        List.of("status=502", "CONNECT tunnel failed, response 502", "tls=56"),
+        listener -> List.of("HTTP GET " + listener.url("payload-curl-" + DECOY), "CONNECT " + listener.host() + ":" + listener.port()));
   }
 
   static ServicePayload git() {
@@ -56,7 +61,8 @@ final class ServicePayloads {
                 + " -c http.proxy=\"$HTTP_PROXY\" ls-remote "
                 + listener.url("repo.git")
                 + "; echo lsremote=$?",
-        List.of("commits=probe", "The requested URL returned error: 502", "lsremote=128"));
+        List.of("commits=probe", "The requested URL returned error: 502", "lsremote=128"),
+        listener -> List.of("HTTP GET " + listener.url("repo.git/info/refs")));
   }
 
   static ServicePayload perl() {
@@ -69,7 +75,8 @@ final class ServicePayloads {
                 + " $ENV{HTTP_PROXY})->get(\""
                 + listener.url("perl")
                 + "\")->{status}, \" \", sha256_hex(\"x\"), \"\\n\"'",
-        List.of("502 2d711642"));
+        List.of("502 2d711642"),
+        listener -> List.of("HTTP GET " + listener.url("perl")));
   }
 
   static ServicePayload python() {
@@ -93,7 +100,8 @@ final class ServicePayloads {
                 + "print(status, subprocess.run([\"/bin/echo\", \"sub\"],"
                 + " capture_output=True).stdout.decode()"
                 + ".strip(), os.cpu_count() > 0)'",
-        List.of("502 sub True"));
+        List.of("502 sub True"),
+        listener -> List.of("HTTP GET " + listener.url("python")));
   }
 
   static ServicePayload node() {
@@ -104,16 +112,10 @@ final class ServicePayloads {
         Map.of(),
         listener ->
             node
-                + " -e 'const proxy = new URL(process.env.HTTP_PROXY);"
-                + " require(\"http\")"
-                + ".get({host: proxy.hostname, port: proxy.port, path: \""
+                + " -e 'require(\"http\")"
+                + ".get(\""
                 + listener.url("node")
-                + "\","
-                + " headers: {Host: \""
-                + listener.host()
-                + ":"
-                + listener.port()
-                + "\"}}, response => { response.resume(); response.on(\"end\", () =>"
+                + "\", response => { response.resume(); response.on(\"end\", () =>"
                 + " console.log(response.statusCode,"
                 + " require(\"child_process\")"
                 + ".execFileSync(\"/bin/echo\","
@@ -123,7 +125,8 @@ final class ServicePayloads {
                 + ".randomBytes(4).length,"
                 + " require(\"os\")"
                 + ".cpus().length > 0)); });'",
-        List.of("502 sub 4 true"));
+        List.of("502 sub 4 true"),
+        listener -> List.of("HTTP GET " + listener.url("node")));
   }
 
   static List<ServicePayload> all() {
@@ -137,6 +140,30 @@ final class ServicePayloads {
             RulePath.tree(tree), "payload: install", AccessKind.READ, AccessKind.EXECUTE));
     rules.add(
         FilesystemRule.allow(RulePath.literal(tree), "payload: install root", AccessKind.READ));
+    return rules;
+  }
+
+  static List<FilesystemRule> jdkGrants(String home) throws IOException {
+    List<FilesystemRule> rules = new ArrayList<>(installGrants(home));
+    Path root = Path.of(home)
+        .toRealPath();
+    List<Path> links;
+    try (Stream<Path> paths = Files.walk(root)) {
+      links = paths.filter(Files::isSymbolicLink)
+          .toList();
+    }
+    for (Path link : links) {
+      Path target;
+      try {
+        target = link.toRealPath();
+      } catch (NoSuchFileException dangling) {
+        continue;
+      }
+      if (!target.startsWith(root)) {
+        RulePath read = Files.isDirectory(target) ? RulePath.tree(target) : RulePath.literal(target);
+        rules.add(FilesystemRule.allow(read, "payload: what the JDK links to outside its home", AccessKind.READ));
+      }
+    }
     return rules;
   }
 

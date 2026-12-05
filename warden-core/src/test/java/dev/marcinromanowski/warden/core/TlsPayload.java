@@ -1,13 +1,16 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.NetworkRule;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 record TlsPayload(
     String name,
@@ -20,14 +23,6 @@ record TlsPayload(
     List<String> linesOnlyBeforeTheAllowlist,
     List<String> linesOnlyUnderTheDecidedGrants
 ) {
-
-  private static final String AWAIT_THE_SERVER =
-      """
-      P=${HTTPS_PROXY##*:}; echo "$P" > tls-port; i=0
-      while [ ! -s tls-ready ] && [ $i -lt 150 ]; do /bin/sleep 0.1; i=$((i+1)); done
-      echo "server=$(cat tls-ready 2>/dev/null)"
-      unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy NODE_USE_ENV_PROXY; export PROBE_PORT=$P
-      """;
 
   ServiceRouteOutcome runIn(
       Path workspace,
@@ -46,22 +41,30 @@ record TlsPayload(
             .namesOneExactPath())
         .forEach(rule -> rules.addAll(ServicePayloads.traversalOf(rule.target()
             .onlyPathNamed())));
-    try (TlsProbeServer server = TlsProbeServer.awaitingThePortIn(workspace, credentials)) {
-      ServiceRouteOutcome raw = ServiceRoutes.launch(
-          serviceGrants,
+    try (TlsProbeServer server = TlsProbeServer.listening(credentials)) {
+      String port = server.port()
+          .orElseThrow();
+      List<String> lines = new CopyOnWriteArrayList<>();
+      OsSandboxedProcessLauncher launcher = OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), lines::add,
+          serviceGrants, new KernelSeatbeltLaunchHost(), HostToolFacts.ON_MACOS, new ProxyLaunchSettings(
+              InetAddress.getLoopbackAddress(), ProxyBudgetLedger.ofThisLoader(), ProxyPortHold::offLoopbackAddresses,
+              ReportedResolver.of(new TlsProbeResolver(Integer.parseInt(port)))));
+      Map<String, String> probeEnvironment = new HashMap<>(environment);
+      probeEnvironment.put("PROBE_HOST", TlsProbeResolver.NAME);
+      probeEnvironment.put("PROBE_PORT", port);
+      ServiceRouteOutcome raw = ServiceRoutes.launchThrough(
+          launcher,
+          lines,
           workspace,
           rules,
-          List.of(),
-          environment,
-          List.of("/bin/sh", "-c", AWAIT_THE_SERVER + script + "\necho end=$?")
+          List.of(NetworkRule.allowHost(TlsProbeResolver.NAME, Integer.parseInt(port), "the TLS probe")),
+          probeEnvironment,
+          List.of("/bin/sh", "-c", script + "\necho end=$?")
       );
       String output = raw.output()
           .replace(workspace.toString(), "WS");
-      Optional<String> port = server.port();
-      if (port.isPresent()) {
-        output = output.replaceAll("\\b" + port.get() + "\\b", "PORT");
-      }
-      return new ServiceRouteOutcome(raw.pid(), raw.lastPid(), raw.exitCode(), output);
+      output = output.replaceAll("\\b" + port + "\\b", "PORT");
+      return new ServiceRouteOutcome(raw.pid(), raw.lastPid(), raw.exitCode(), output, raw.proxyLines());
     }
   }
 }

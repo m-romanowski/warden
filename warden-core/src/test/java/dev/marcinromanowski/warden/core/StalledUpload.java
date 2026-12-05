@@ -63,7 +63,7 @@ final class StalledUpload {
       }
       output.flush();
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 }

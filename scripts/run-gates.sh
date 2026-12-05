@@ -7,6 +7,9 @@
 # state cannot be counted, or on macOS when the payloads its kernel tests run could not be installed,
 # 3 when a kernel class was reported by no gate, executed none of its tests on the platform it is meant
 # for or is meant for no guest platform, or when nothing executed at all.
+# On Linux it then runs own-address-row.pl, the gate that needs its own setup, and exits with its status when the
+# verdict passed. Every Gradle call runs without a daemon.
+# Usage: run-gates.sh [--offline], which passes --offline to every Gradle call.
 # See docs/real-kernel-validation.md
 set -uo pipefail
 
@@ -14,6 +17,21 @@ TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="${TMPDIR:-/tmp}/warden-verify.log"
 VERDICT_JAR="${TREE}/build-logic/kernel-guard/build/libs/kernel-guard.jar"
 cd "${TREE}" || exit 1
+
+gradle_flags=(--console=plain --no-daemon)
+row_flags=()
+for argument in "$@"; do
+  case "${argument}" in
+    --offline)
+      gradle_flags+=(--offline)
+      row_flags+=(--offline)
+      ;;
+    *)
+      echo "usage: run-gates.sh [--offline]"
+      exit 2
+      ;;
+  esac
+done
 
 case "$(uname -s)" in
   Linux) platform=LINUX ;;
@@ -85,22 +103,15 @@ if [[ "${platform}" == "MAC" ]]; then
     exit 2
   fi
 fi
-trap './gradlew --stop > /dev/null 2>&1' EXIT
-
-gates="$(./gradlew --console=plain enforcementGate --dry-run 2>> "${LOG}" \
+gates="$(./gradlew "${gradle_flags[@]}" enforcementGate --dry-run 2>> "${LOG}" \
   | sed -n 's/^\(:[^ ]*EnforcementGate\) SKIPPED$/\1/p')"
 if [[ -z "${gates}" ]]; then
   echo "no gate task listed, see ${LOG}"
   exit 1
 fi
 
-gradle_status=0
-leaked=0
-for gate in ${gates}; do
-  ./gradlew --console=plain "${gate}" >> "${LOG}" 2>&1
-  status=$?
-  [[ "${status}" -eq 0 ]] || gradle_status=1
-  line="${gate} exit=${status}"
+count_after() {
+  local line="$1 exit=$2"
   if [[ "$(uname -s)" == "Linux" ]]; then
     profiles="$(sudo aa-status --json 2> /dev/null \
       | python3 -c "import json,sys; print(len([p for p in json.load(sys.stdin).get('profiles', {}) if 'warden' in p]))" \
@@ -114,7 +125,23 @@ for gate in ${gates}; do
     [[ "${profiles}" == "0" && "${sessions}" == "0" ]] || leaked=1
   fi
   echo "${line}"
+}
+
+gradle_status=0
+leaked=0
+for gate in ${gates}; do
+  ./gradlew "${gradle_flags[@]}" "${gate}" >> "${LOG}" 2>&1
+  status=$?
+  [[ "${status}" -eq 0 ]] || gradle_status=1
+  count_after "${gate}" "${status}"
 done
+
+own_address_status=0
+if [[ "${platform}" == "LINUX" ]]; then
+  perl "${TREE}/scripts/own-address-row.pl" "${TREE}" ${row_flags[@]+"${row_flags[@]}"}
+  own_address_status=$?
+  count_after "scripts/own-address-row.pl" "${own_address_status}"
+fi
 
 echo "compile-errors=$(grep -c 'error:' "${LOG}" || true)"
 echo "platform=${platform}"
@@ -122,6 +149,9 @@ java -cp "${VERDICT_JAR}" dev.marcinromanowski.warden.kernelguard.GateVerdict "$
 verdict=$?
 if [[ "${verdict}" -ne 0 ]]; then
   exit "${verdict}"
+fi
+if [[ "${own_address_status}" -ne 0 ]]; then
+  exit "${own_address_status}"
 fi
 if [[ "${leaked}" -ne 0 ]]; then
   echo "a gate left a warden profile or session behind, or the count after it could not be taken"

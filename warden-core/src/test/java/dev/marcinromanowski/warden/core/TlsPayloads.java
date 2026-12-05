@@ -29,14 +29,13 @@ final class TlsPayloads {
         Map.of(),
         """
         first_error() { "$@" 2> curl.err; status=$?; head -n 1 curl.err; return $status; }
-        U="https://[::1]:$PROBE_PORT/probe"
+        U="https://$PROBE_HOST:$PROBE_PORT/probe"
         first_error /usr/bin/curl -sS -m 5 --cacert ca.pem "$U"; echo " curl-pinned=$?"
         first_error /usr/bin/curl -sS -m 5 -o /dev/null "$U"; echo "curl-default=$?"
-        N="https://localhost:$PROBE_PORT/probe"; R="localhost:$PROBE_PORT:[::1]"
-        CURL_SSL_BACKEND=secure-transport first_error /usr/bin/curl -sS -m 5 --resolve "$R" --cacert ca.pem "$N"; echo " curl-st-pinned=$?"
-        CURL_SSL_BACKEND=secure-transport first_error /usr/bin/curl -sS -m 5 --resolve "$R" -o /dev/null "$N"; echo "curl-st-default=$?"
+        CURL_SSL_BACKEND=secure-transport first_error /usr/bin/curl -sS -m 5 --cacert ca.pem "$U"; echo " curl-st-pinned=$?"
+        CURL_SSL_BACKEND=secure-transport first_error /usr/bin/curl -sS -m 5 -o /dev/null "$U"; echo "curl-st-default=$?"
         """,
-        List.of("server=listening", "ok curl-pinned=0", "curl-default=60"),
+        List.of("ok curl-pinned=0", "curl-default=60"),
         List.of("^ok curl-st-pinned=0$", "Invalid certificate chain$"),
         List.of("^ curl-st-pinned=60$", "Couldn't understand the server certificate format$")
     );
@@ -52,16 +51,15 @@ final class TlsPayloads {
         Map.of("HOME", "."),
         Map.of(),
         """
-        U="https://[::1]:$PROBE_PORT/repo.git"
+        U="https://$PROBE_HOST:$PROBE_PORT/repo.git"
         %1$s -c http.sslCAInfo="$PWD/ca.pem" ls-remote "$U"; echo "git-pinned=$?"
         %1$s ls-remote "$U"; echo "git-default=$?"
-        N="https://localhost:$PROBE_PORT/repo.git"; R="localhost:$PROBE_PORT:[::1]"
-        %1$s -c http.curloptResolve="$R" -c http.sslBackend=secure-transport -c http.sslCAInfo="$PWD/ca.pem" ls-remote "$N"; echo "git-st-pinned=$?"
-        %1$s -c http.curloptResolve="$R" -c http.sslBackend=secure-transport ls-remote "$N"; echo "git-st-default=$?"
+        %1$s -c http.sslBackend=secure-transport -c http.sslCAInfo="$PWD/ca.pem" ls-remote "$U"; echo "git-st-pinned=$?"
+        %1$s -c http.sslBackend=secure-transport ls-remote "$U"; echo "git-st-default=$?"
         printf 'protocol=https\\nhost=example.invalid\\nusername=%3$s\\n\\n' | %2$s get; echo "osxkeychain-get=$?"
         """
             .formatted(git, helper, DECOY),
-        List.of("server=listening", "git-pinned=0", "git-default=128"),
+        List.of("git-pinned=0", "git-default=128"),
         List.of("^git-st-pinned=0$", "Invalid certificate chain$", "^osxkeychain-get=0$"),
         List.of(
             "^git-st-pinned=128$",
@@ -81,7 +79,7 @@ final class TlsPayloads {
         Map.of(),
         Map.of("probe.py", PYTHON_PROBE),
         python + " -I probe.py",
-        List.of("server=listening", "https-pinned=200 ok", "truststore-pinned=200 ok", "user=" + USER),
+        List.of("https-pinned=200 ok", "truststore-pinned=200 ok", "user=" + USER),
         List.of("^truststore-pinned=200 ok$", "^truststore-system=error .*certificate is not trusted"),
         List.of("^truststore-(pinned|system)=error SSLCertVerificationError: \\('OSStatus -26276',\\)$")
     );
@@ -101,7 +99,7 @@ final class TlsPayloads {
             + " --use-system-ca -e \"console.log('use-system-ca-default-count=' +"
             + " require('tls')"
             + ".getCACertificates('default').length)\"",
-        List.of("server=listening", "https-pinned=200 ok", "watch=event", "user=" + USER),
+        List.of("https-pinned=200 ok", "watch=event", "user=" + USER),
         List.of("^watch=event$"),
         List.of("^watch=error EMFILE$")
     );
@@ -121,7 +119,7 @@ final class TlsPayloads {
             + " -e \"console.log('use-system-ca-default-count=' +"
             + " require('tls')"
             + ".getCACertificates('default').length)\"",
-        List.of("server=listening", "https-pinned=200 ok", "watch=event", "user=" + USER),
+        List.of("https-pinned=200 ok", "watch=event", "user=" + USER),
         List.of("^watch=event$"),
         List.of("^watch=silent$")
     );
@@ -141,7 +139,7 @@ final class TlsPayloads {
         """
         BOUNDED='alarm shift; exec @ARGV'
         mkdir -p home tmp project && (cd project && HOME="$PWD/../home" %2$s init -q .)
-        CONFIG='{"$schema":"https://opencode.ai/config.json","model":"probe/m","provider":{"probe":{"npm":"@ai-sdk/openai-compatible","name":"probe","options":{"baseURL":"https://[::1]:'"$PROBE_PORT"'/v1","apiKey":"%3$s"},"models":{"m":{"name":"m"}}}}}'
+        CONFIG='{"$schema":"https://opencode.ai/config.json","model":"probe/m","provider":{"probe":{"npm":"@ai-sdk/openai-compatible","name":"probe","options":{"baseURL":"https://'"$PROBE_HOST"':'"$PROBE_PORT"'/v1","apiKey":"%3$s"},"models":{"m":{"name":"m"}}}}}'
         (cd project && env HOME="$PWD/../home" TMPDIR="$PWD/../tmp" XDG_CONFIG_HOME="$PWD/../home/.config" \\
           XDG_DATA_HOME="$PWD/../home/.local/share" XDG_CACHE_HOME="$PWD/../home/.cache" \\
           XDG_STATE_HOME="$PWD/../home/.local/state" PATH="%4$s/usr/bin:/usr/bin:/bin" \\
@@ -155,7 +153,7 @@ final class TlsPayloads {
         .getCACertificates('system').length)" 2>&1 | head -3) 2>/dev/null
         """
             .formatted(opencode, git, DECOY, COMMAND_LINE_TOOLS),
-        List.of("server=listening", "watcher backend"),
+        List.of("watcher backend"),
         List.of("^fsevents-start-error=no$"),
         List.of("^fsevents-start-error=yes$", "^Error starting FSEvents stream$", "^failed to subscribe$")
     );
@@ -174,7 +172,6 @@ final class TlsPayloads {
             + probe
             + " | /usr/bin/sed 's/^/ssl-cert-file /'",
         List.of(
-            "server=listening",
             "default https-pinned=200 ok",
             "ssl-cert-file https-system=200 ok",
             "default user=" + USER + " groups="
@@ -197,7 +194,6 @@ final class TlsPayloads {
             + probe
             + " | /usr/bin/sed 's/^/ssl-cert-file /'",
         List.of(
-            "server=listening",
             "default webpki-pinned=HTTP/1.1 200 OK ok",
             "default platform-pinned=HTTP/1.1 200 OK ok",
             "ssl-cert-file native-certs=1 errors=0"
@@ -223,8 +219,8 @@ final class TlsPayloads {
         installGrants(home),
         Map.of(),
         Map.of("Probe.java", JAVA_PROBE),
-        home + "/bin/java -Xshare:auto Probe.java",
-        List.of("server=listening", "https-pinned=200 ok", "user=" + USER),
+        home + "/bin/java -Djava.net.preferIPv4Stack=true -Xshare:auto Probe.java",
+        List.of("https-pinned=200 ok", "user=" + USER),
         List.of("^KeychainStore-ROOT=[1-9][0-9]*$", "^tmpdir=/var/folders/"),
         List.of("^KeychainStore-ROOT=0$", "^tmpdir=/var/tmp/$")
     );
@@ -237,10 +233,10 @@ final class TlsPayloads {
   static final String JS_PROBE =
       """
       const fs = require('fs'), https = require('https'), tls = require('tls'), dns = require('dns'), os = require('os');
-      const port = Number(process.env.PROBE_PORT), ca = fs.readFileSync('ca.pem'), out = [];
+      const host = process.env.PROBE_HOST, port = Number(process.env.PROBE_PORT), ca = fs.readFileSync('ca.pem'), out = [];
       function get(label, extra) {
         return new Promise(done => {
-          const request = https.get({host: '::1', port, servername: 'localhost', path: '/probe', ...extra}, response => {
+          const request = https.get({host, port, path: '/probe', ...extra}, response => {
             let body = '';
             response.on('data', chunk => body += chunk);
             response.on('end', () => { out.push(label + '=' + response.statusCode + ' ' + body); done(); });
@@ -253,7 +249,7 @@ final class TlsPayloads {
         await get('https-pinned', {ca});
         await get('https-default', {});
         try {
-          const response = await fetch('https://[::1]:' + port + '/probe', {tls: {ca}});
+          const response = await fetch('https://' + host + ':' + port + '/probe', {tls: {ca}});
           out.push('fetch-pinned=' + response.status + ' ' + await response.text());
         } catch (e) { out.push('fetch-pinned=error ' + ((e.cause && e.cause.code) || e.code || e.message)); }
         let count;
@@ -290,11 +286,13 @@ final class TlsPayloads {
 
   static final String PYTHON_PROBE =
       """
-      import http.client, os, pwd, socket, ssl, time
-      port = int(os.environ["PROBE_PORT"])
+      import http.client, os, pwd, socket, ssl, time, urllib.parse
+      host, port = os.environ["PROBE_HOST"], int(os.environ["PROBE_PORT"])
+      proxy = urllib.parse.urlsplit(os.environ["HTTPS_PROXY"])
       def get(label, context):
           try:
-              connection = http.client.HTTPSConnection("::1", port, context=context, timeout=5)
+              connection = http.client.HTTPSConnection(proxy.hostname, proxy.port, context=context, timeout=5)
+              connection.set_tunnel(host, port)
               connection.request("GET", "/probe")
               response = connection.getresponse()
               print(f"{label}={response.status} {response.read()\
@@ -328,6 +326,7 @@ final class TlsPayloads {
       """
       import java.io.InputStream;
       import java.net.InetAddress;
+      import java.net.InetSocketAddress;
       import java.net.Proxy;
       import java.net.URI;
       import java.nio.file.Files;
@@ -380,9 +379,12 @@ final class TlsPayloads {
 
         static void get(String label, SSLSocketFactory factory, String port) {
           try {
-            HttpsURLConnection connection = (HttpsURLConnection) URI.create("https://[::1]:" + port + "/probe")
+            URI proxy = URI.create(System.getenv("HTTPS_PROXY"));
+            Proxy through = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxy.getHost(), proxy.getPort()));
+            HttpsURLConnection connection = (HttpsURLConnection) URI.create("https://" + System.getenv("PROBE_HOST") + ":" + port
+                + "/probe")
                 .toURL()\
-      .openConnection(Proxy.NO_PROXY);
+      .openConnection(through);
             connection.setSSLSocketFactory(factory);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(5000);

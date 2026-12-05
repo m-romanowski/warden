@@ -18,11 +18,13 @@ final class OsSandboxedProcess implements SandboxedProcess {
   private final SandboxProxyServer proxy;
   private final Path profilePath;
   private final Optional<URI> resolvedControlPlaneUri;
-  private final Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard;
+  private final Consumer<String> diagnostics;
+  private final Supplier<PortListeners> portListeners;
   private final SandboxTimeouts timeouts;
   private final ProxyReservation reservation;
   private final ReleaseOnce release = new ReleaseOnce();
   private final SignalGate signals = new SignalGate();
+  private volatile Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard;
 
   OsSandboxedProcess(
       Process process,
@@ -39,7 +41,13 @@ final class OsSandboxedProcess implements SandboxedProcess {
     this.proxy = proxy.server();
     this.profilePath = profilePath;
     this.resolvedControlPlaneUri = controlPlaneUri;
-    this.controlPlaneBindGuard = controlPlaneUri
+    this.diagnostics = diagnostics;
+    this.portListeners = portListeners;
+    this.controlPlaneBindGuard = startTheBindGuard();
+  }
+
+  private Optional<SandboxControlPlaneBindGuard> startTheBindGuard() {
+    return resolvedControlPlaneUri
         .map(URI::getPort)
         .filter(port -> port > 0)
         .map(port -> SandboxControlPlaneBindGuard.start(process, port, this::destroyForcibly, diagnostics, portListeners.get(),
@@ -101,13 +109,32 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void close() {
-    release.run(() -> LaunchCleanup.runEach(
-        () -> controlPlaneBindGuard.ifPresent(SandboxControlPlaneBindGuard::close),
-        this::stopProcessIfAlive,
-        proxy::close,
-        this::deleteProfile,
-        reservation::close
-    ));
+    release.run(this::release);
+  }
+
+  Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard() {
+    return controlPlaneBindGuard;
+  }
+
+  private void release() {
+    try {
+      LaunchCleanup.runEach(
+          () -> controlPlaneBindGuard.ifPresent(SandboxControlPlaneBindGuard::close),
+          this::stopProcessIfAlive
+      );
+    } catch (RuntimeException | Error stopFailure) {
+      LaunchCleanup.releaseOnto(stopFailure, () -> controlPlaneBindGuard = startTheBindGuard(), this::deleteProfile);
+      throw stopFailure;
+    }
+    LaunchCleanup.runEach(
+        () -> releaseHolds(proxy, reservation),
+        this::deleteProfile
+    );
+  }
+
+  static void releaseHolds(SandboxProxyServer proxy, ProxyReservation reservation) {
+    proxy.close();
+    reservation.close();
   }
 
   private void stopProcessIfAlive() {

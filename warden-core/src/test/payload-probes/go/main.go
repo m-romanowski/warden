@@ -17,9 +17,9 @@ import (
 func get(label string, roots *x509.CertPool) {
 	client := &http.Client{
 		Timeout:   5 * time.Second,
-		Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots}},
+		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: roots}},
 	}
-	response, err := client.Get("https://[::1]:" + os.Getenv("PROBE_PORT") + "/probe")
+	response, err := client.Get("https://" + os.Getenv("PROBE_HOST") + ":" + os.Getenv("PROBE_PORT") + "/probe")
 	if err != nil {
 		fmt.Printf("%s=error %v\n", label, err)
 		return

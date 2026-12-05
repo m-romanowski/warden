@@ -37,6 +37,6 @@ final class PinnedCountsLaunch {
 
   private static SandboxProxyServer start(Server server) {
     return SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), EVERY_HOST, Optional.empty(), "pinned-counts",
-        line -> Thread.onSpinWait(), NowhereResolver.resolver(), server);
+        NoOp::ignore, NowhereResolver.resolver(), server);
   }
 }

@@ -9,7 +9,6 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -60,10 +59,8 @@ final class ServiceRouteListener implements AutoCloseable {
   }
 
   boolean receivesWithin(Predicate<String> request, Duration limit) {
-    Instant deadline = Instant.now()
-        .plus(limit);
-    while (!holdsReceived(request) && Instant.now()
-        .isBefore(deadline)) {
+    MonotonicDeadline deadline = MonotonicDeadline.after(limit);
+    while (!holdsReceived(request) && deadline.ahead()) {
       ServiceRoutes.sleep(Duration.ofMillis(100));
     }
     return holdsReceived(request);
@@ -186,11 +183,10 @@ final class ServiceRouteListener implements AutoCloseable {
         connection.close();
       }
     }
-    Instant deadline = Instant.now()
-        .plus(EVIDENCE_WAIT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(EVIDENCE_WAIT);
     for (Thread sender : List.copyOf(evidence)) {
       try {
-        sender.join(Duration.ofMillis(Math.max(1, Duration.between(Instant.now(), deadline)
+        sender.join(Duration.ofMillis(Math.max(1, deadline.remaining()
             .toMillis())));
       } catch (InterruptedException _) {
         Thread.currentThread()

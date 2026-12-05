@@ -1,0 +1,96 @@
+package fx;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.function.Consumer;
+import org.assertj.core.api.AbstractAssert;
+import org.assertj.core.api.BDDAssertions;
+import org.assertj.core.api.Condition;
+import org.assertj.core.api.SoftAssertionError;
+import org.assertj.core.description.Description;
+import org.assertj.core.description.JoinDescription;
+import org.assertj.core.description.TextDescription;
+import org.assertj.core.error.AssertionErrorCreator;
+import org.assertj.core.error.BasicErrorMessageFactory;
+import org.assertj.core.error.ErrorMessageFactory;
+import org.assertj.core.error.MessageFormatter;
+import org.assertj.core.error.ShouldNotBeNull;
+import org.assertj.core.internal.Failures;
+import org.assertj.core.presentation.Representation;
+import org.assertj.core.presentation.StandardRepresentation;
+import org.junit.jupiter.api.AssertionFailureBuilder;
+import org.junit.jupiter.api.Test;
+import org.opentest4j.AssertionFailedError;
+import org.opentest4j.MultipleFailuresError;
+
+class RoutesTest {
+
+  static final class MyAssert extends AbstractAssert<MyAssert, String> {
+    MyAssert(String actual) { super(actual, MyAssert.class); }
+    void r06() { info.description("x"); } // R06
+    void r13() { failWithMessage("x"); } // R13
+    void r14() { throw failure("x"); } // R14
+    void r14b() { describedAs("bare"); } // R14b
+  }
+
+  static final class OwnDescription extends Description { // R38
+    @Override public String value() { return "x"; }
+  }
+
+  static final class OwnFactory implements ErrorMessageFactory { // R39
+    @Override public String create(Description d, Representation r) { return "x"; } @Override public String create() { return "x"; } @Override public String create(Description d) { return "x"; }
+  }
+
+  static final class DescCondition extends Condition<String> {
+    @Override public Description description() { return null; } // R35
+  }
+
+  static final class ToStringCondition extends Condition<String> {
+    @Override public String toString() { return "x"; } // R36
+  }
+
+  static final class StatusCondition extends Condition<String> {
+    @Override public Description conditionDescriptionWithStatus(String actual) { return null; } // R37
+  }
+
+  @Test void all() {
+    assertThat(1).as("x").isEqualTo(1); // R01
+    assertThat(1).as(() -> "x").isEqualTo(1); // R02
+    assertThat(1).describedAs("x").isEqualTo(1); // R03
+    assertThat(1).withFailMessage("x").isEqualTo(1); // R04
+    assertThat(1).overridingErrorMessage("x").isEqualTo(1); // R05
+    assertThat(1).matches(v -> true, "x"); // R07
+    assertThat(1).usingComparator(Integer::compare, "x").isEqualTo(1); // R08
+    assertThat(1).usingEquals((a, b) -> true, "x").isEqualTo(1); // R09
+    assertThat(1).usingRecursiveComparison().withErrorMessageForFields("x", "f"); // R10
+    assertThat(1).usingRecursiveComparison().withErrorMessageForType("x", String.class); // R11
+    if (System.nanoTime() < 0) fail("x"); // R12
+    assertThatThrownBy(() -> { throw new RuntimeException(); }, "x"); // R15
+    BDDAssertions.thenThrownBy(() -> { throw new RuntimeException(); }, "x"); // R16
+    new Condition<String>(v -> true, "x"); // R17
+    Failures.instance().failure("x"); // R18
+    new AssertionErrorCreator().assertionError("x"); // R19
+    new BasicErrorMessageFactory("x %s", 1); // R20
+    MessageFormatter.instance().format(null, new StandardRepresentation(), "x"); // R21
+    ShouldNotBeNull.shouldNotBeNull("x"); // R22
+    Description.mostRelevantDescription(null, "x"); // R23
+    new TextDescription("x"); // R24
+    new JoinDescription("a", "b", List.of()); // R25
+    assertEquals(1, 1, "x"); // R26
+    assertTrue(true, () -> "x"); // R27
+    assertAll("x", () -> {}); // R28
+    AssertionFailureBuilder.assertionFailure().message("x").build(); // R29
+    AssertionFailureBuilder.assertionFailure().reason("x").build(); // R30
+    new AssertionError("x"); // R31
+    assert System.nanoTime() > 0 : "x"; // R32
+    new AssertionFailedError("x"); // R33
+    new MultipleFailuresError("x", List.of()); // R34
+    Consumer<String> ref = assertThat("a")::describedAs; // R40
+    new AssertionError(42); // R41
+    new SoftAssertionError(List.of("x")); // G01
+  }
+}

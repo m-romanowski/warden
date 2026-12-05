@@ -14,8 +14,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -28,18 +26,10 @@ import javax.net.ssl.SSLServerSocket;
 final class TlsProbeServer implements AutoCloseable {
 
   static final String PASSWORD = "changeit";
-  static final String PORT_FILE = "tls-port";
-  static final String READY_FILE = "tls-ready";
-  private static final Duration PORT_WAIT = Duration.ofSeconds(20);
 
   private final Thread starter;
   private final AtomicReference<SSLServerSocket> socket = new AtomicReference<>();
   private final AtomicReference<String> port = new AtomicReference<>();
-
-  private TlsProbeServer(Path workspace, Path serverKeyStore) {
-    starter = Thread.ofVirtual()
-        .start(() -> startWhenTheChildNamesItsPort(workspace, serverKeyStore));
-  }
 
   private TlsProbeServer(Path serverKeyStore) throws IOException {
     SSLServerSocket server;
@@ -90,7 +80,8 @@ final class TlsProbeServer implements AutoCloseable {
     Path signed = directory.resolve("server.pem");
     List<String> signing = new ArrayList<>(List.of(
         keytool, "-gencert", "-rfc", "-alias", "ca", "-infile", request.toString(), "-outfile", signed.toString(),
-        "-validity", "2", "-ext", "san=dns:localhost,ip:0:0:0:0:0:0:0:1,ip:127.0.0.1", "-ext", "eku=serverAuth",
+        "-validity", "2", "-ext", "san=dns:localhost,dns:" + TlsProbeResolver.NAME + ",ip:0:0:0:0:0:0:0:1,ip:127.0.0.1",
+        "-ext", "eku=serverAuth",
         "-ext", "ku:c=digitalSignature", "-ext", "bc=ca:false"
     ));
     metadataBaseUrl.ifPresent(base -> signing.addAll(List.of(
@@ -128,51 +119,12 @@ final class TlsProbeServer implements AutoCloseable {
         .isEqualTo(new SandboxExecResult(0, result.output()));
   }
 
-  static TlsProbeServer awaitingThePortIn(Path workspace, TlsCredentials credentials) {
-    return new TlsProbeServer(workspace, credentials.serverKeyStore());
-  }
-
   static TlsProbeServer listening(TlsCredentials credentials) throws IOException {
     return new TlsProbeServer(credentials.serverKeyStore());
   }
 
   Optional<String> port() {
     return Optional.ofNullable(port.get());
-  }
-
-  private void startWhenTheChildNamesItsPort(Path workspace, Path serverKeyStore) {
-    Path portFile = workspace.resolve(PORT_FILE);
-    Instant deadline = Instant.now()
-        .plus(PORT_WAIT);
-    try {
-      while (!Files.exists(portFile) || Files.readString(portFile)
-          .isBlank()) {
-        if (Instant.now()
-            .isAfter(deadline)) {
-          return;
-        }
-        Thread.sleep(50);
-      }
-      String named = Files.readString(portFile)
-          .trim();
-      port.set(named);
-      String readiness;
-      try {
-        SSLServerSocket server = open(serverKeyStore, Integer.parseInt(named));
-        socket.set(server);
-        Thread.ofVirtual()
-            .start(() -> accept(server));
-        readiness = "listening";
-      } catch (IOException | RuntimeException | GeneralSecurityException refused) {
-        readiness = "bind-failed " + refused;
-      }
-      Files.writeString(workspace.resolve(READY_FILE), readiness + "\n");
-    } catch (IOException _) {
-      return;
-    } catch (InterruptedException _) {
-      Thread.currentThread()
-          .interrupt();
-    }
   }
 
   private static SSLServerSocket open(Path serverKeyStore, int port) throws IOException, GeneralSecurityException {

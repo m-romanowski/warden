@@ -224,7 +224,7 @@ class BwrapProxyBudgetEnforcementTest {
         Path workspace = Files.createDirectory(directory.toRealPath()
             .resolve("session-" + session));
         Path logFile = workspace.resolve("launch.log");
-        SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), line -> Thread.onSpinWait())
+        SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), NoOp::ignore)
             .launch(controlPlaneRequest(workspace, logFile));
         sessions.add(process);
         awaitLine(logFile, LISTENER_MARKER);
@@ -353,7 +353,7 @@ class BwrapProxyBudgetEnforcementTest {
     Path logFile = workspace.resolve("launch.log");
     List<Socket> requests = new ArrayList<>();
     List<String> measured = new ArrayList<>();
-    try (SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), line -> Thread.onSpinWait())
+    try (SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), NoOp::ignore)
         .launch(controlPlaneRequest(workspace, logFile))) {
       awaitLine(logFile, LISTENER_MARKER);
       URI controlPlane = process.controlPlaneUri()
@@ -400,7 +400,7 @@ class BwrapProxyBudgetEnforcementTest {
               client.getInputStream()
                   .read();
             } catch (IOException | InterruptedException ended) {
-              Thread.onSpinWait();
+              NoOp.ignore(ended);
             }
           });
       warming.join();
@@ -577,7 +577,7 @@ class BwrapProxyBudgetEnforcementTest {
     try {
       channel.connect(UnixDomainSocketAddress.of(socket));
     } catch (IOException refused) {
-      Thread.onSpinWait();
+      NoOp.ignore(refused);
     }
   }
 }

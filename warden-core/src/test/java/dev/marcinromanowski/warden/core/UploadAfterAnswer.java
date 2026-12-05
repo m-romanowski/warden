@@ -1,4 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
-record UploadAfterAnswer(String answer, boolean endedBeforeWrites, long written, Throwable failure, long failedAfterRequestMillis) {
+import java.util.Optional;
+
+record UploadAfterAnswer(String answer, boolean endedBeforeWrites, long written, Throwable failure, long failedAfterRequestMillis,
+                         long discarded, Optional<DrainEnd> drainEndedBy) {
 }

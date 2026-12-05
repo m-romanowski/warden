@@ -57,7 +57,7 @@ class OneExchangeConnectionPoolTest {
       client.start();
       try {
         var leaving = client.newRequest("http://shared.example/");
-        leaving.send(result -> Thread.onSpinWait());
+        leaving.send(NoOp::ignore);
         awaitThat(() -> !client.getDestinations()
             .isEmpty());
         leaving.abort(new IOException("the exchange left"));
@@ -111,7 +111,7 @@ class OneExchangeConnectionPoolTest {
       try {
         List<Request> leaving = List.of(client.newRequest("http://shared.example/"),
             client.newRequest("http://shared.example/"));
-        leaving.forEach(request -> request.send(result -> Thread.onSpinWait()));
+        leaving.forEach(request -> request.send(NoOp::ignore));
         awaitThat(() -> !client.getDestinations()
             .isEmpty());
         leaving.forEach(request -> request.abort(new IOException("the exchange left")));

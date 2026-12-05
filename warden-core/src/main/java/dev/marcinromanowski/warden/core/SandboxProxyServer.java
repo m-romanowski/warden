@@ -27,7 +27,6 @@ import org.eclipse.jetty.server.HttpConnectionFactory;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.unixdomain.server.UnixDomainServerConnector;
-import org.eclipse.jetty.util.SocketAddressResolver;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
 
 final class SandboxProxyServer implements AutoCloseable {
@@ -84,7 +83,7 @@ final class SandboxProxyServer implements AutoCloseable {
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics,
-      SocketAddressResolver upstreamResolver
+      ReportingResolver upstreamResolver
   ) {
     return startOnLoopback(loopback, networkRules, askHandler, attributionHint, diagnostics, upstreamResolver, newServer());
   }
@@ -95,7 +94,7 @@ final class SandboxProxyServer implements AutoCloseable {
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics,
-      SocketAddressResolver upstreamResolver,
+      ReportingResolver upstreamResolver,
       Server server
   ) {
     return startOnLoopback(
@@ -116,15 +115,19 @@ final class SandboxProxyServer implements AutoCloseable {
     Preconditions.nonNull(diagnostics, "diagnostics");
     assembly.preload()
         .preload();
-    SocketAddressResolver upstreamResolver = assembly.upstreamResolver();
+    ReportingResolver upstreamResolver = assembly.upstreamResolver();
+    if (upstreamResolver instanceof SandboxSocketAddressResolver production) {
+      production.requireWorkingBeforeTheProxyStarts();
+    }
     Server server = assembly.server();
     NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
-    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules());
+    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules(), new UnattendedDiagnostics(diagnostics));
     ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt);
     SessionBudget budget = sessionBudget(assembly, lines);
     ProxyPortHold held;
     try {
-      held = ProxyPortHold.open(server, loopback, connectionFactory(budget), assembly.idleTimeoutMillis(), assembly.offLoopback());
+      held = ProxyPortHold.open(server, loopback, connectionFactory(budget), assembly.idleTimeoutMillis(), assembly.offLoopback(),
+          assembly.wildcards());
     } catch (RuntimeException failure) {
       decisions.close();
       lookups.close();
@@ -174,7 +177,7 @@ final class SandboxProxyServer implements AutoCloseable {
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics,
-      SocketAddressResolver upstreamResolver
+      ReportingResolver upstreamResolver
   ) {
     return startOnUnixSocket(socketPath, networkRules, askHandler, attributionHint, diagnostics, upstreamResolver, newServer());
   }
@@ -185,7 +188,7 @@ final class SandboxProxyServer implements AutoCloseable {
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics,
-      SocketAddressResolver upstreamResolver,
+      ReportingResolver upstreamResolver,
       Server server
   ) {
     return startOnUnixSocket(
@@ -202,18 +205,21 @@ final class SandboxProxyServer implements AutoCloseable {
       Consumer<String> diagnostics,
       ProxyAssembly assembly
   ) {
-    Path requiredSocketPath = Preconditions.nonNull(socketPath, "socketPath");
+    Preconditions.nonNull(socketPath, "socketPath");
     Preconditions.nonNull(diagnostics, "diagnostics");
     assembly.preload()
         .preload();
-    SocketAddressResolver upstreamResolver = assembly.upstreamResolver();
+    ReportingResolver upstreamResolver = assembly.upstreamResolver();
+    if (upstreamResolver instanceof SandboxSocketAddressResolver production) {
+      production.requireWorkingBeforeTheProxyStarts();
+    }
     Server server = assembly.server();
     NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
-    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules());
+    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules(), new UnattendedDiagnostics(diagnostics));
     ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt);
     SessionBudget budget = sessionBudget(assembly, lines);
     UnixDomainServerConnector connector = new UnixDomainServerConnector(server, ACCEPTORS, SELECTORS, connectionFactory(budget));
-    connector.setUnixDomainPath(requiredSocketPath);
+    connector.setUnixDomainPath(socketPath);
     connector.setIdleTimeout(assembly.idleTimeoutMillis());
     connector.addBean(budget);
     PendingCallbacks pending = new PendingCallbacks(server.getThreadPool());
@@ -230,7 +236,7 @@ final class SandboxProxyServer implements AutoCloseable {
     }
     return started(
         new SandboxProxyServer(
-            server, ProxyListener.unixDomainSocket(DiagnosticsTarget.escaped(requiredSocketPath.toString())), lines, diagnostics,
+            server, ProxyListener.unixDomainSocket(DiagnosticsTarget.escaped(socketPath.toString())), lines, diagnostics,
             decisions, lookups, budget
         )
     );
@@ -289,12 +295,13 @@ final class SandboxProxyServer implements AutoCloseable {
       Optional<NetworkAskHandler> askHandler,
       String attributionHint,
       Consumer<String> diagnostics,
-      SocketAddressResolver upstreamResolver
+      ReportingResolver upstreamResolver
   ) {
     NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
     return handlers(
         server, decisions, new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt),
-        new AddressRuleResolver(upstreamResolver, decisions.rules()), Optional.empty(), ProxyAssembly.of(upstreamResolver, server),
+        new AddressRuleResolver(upstreamResolver, decisions.rules(), new UnattendedDiagnostics(diagnostics)), Optional.empty(),
+        ProxyAssembly.of(upstreamResolver, server),
         new PendingCallbacks(server.getThreadPool())
     );
   }
@@ -321,9 +328,19 @@ final class SandboxProxyServer implements AutoCloseable {
   }
 
   static ProxyAssembly assembly(SandboxLimits limits, Supplier<List<InetAddress>> offLoopback) {
-    return ProxyAssembly.of(new SandboxSocketAddressResolver(), newServer(limits.proxyThreads()))
+    return assembly(limits, offLoopback, WildcardHolds.forThisPlatform(), new SandboxSocketAddressResolver());
+  }
+
+  static ProxyAssembly assembly(
+      SandboxLimits limits,
+      Supplier<List<InetAddress>> offLoopback,
+      WildcardHolds wildcards,
+      ReportingResolver upstreamResolver
+  ) {
+    return ProxyAssembly.of(upstreamResolver, newServer(limits.proxyThreads()))
         .withProxyConnections(limits.proxyConnections())
-        .withOffLoopback(offLoopback);
+        .withOffLoopback(offLoopback)
+        .withWildcards(wildcards);
   }
 
   static Server newServer() {
@@ -369,13 +386,21 @@ final class SandboxProxyServer implements AutoCloseable {
 
   @Override
   public void close() {
+    boolean[] stopped = {false};
     LaunchCleanup.runEach(
         decisions::close,
         lookups::close,
-        () -> stopServer(server),
+        () -> {
+          stopServer(server);
+          stopped[0] = true;
+        },
         budget::flush,
         lines::endEveryUnsettled,
-        () -> closedAfter.forEach(SandboxProxyServer::closeHeld),
+        () -> {
+          if (stopped[0]) {
+            closedAfter.forEach(SandboxProxyServer::closeHeld);
+          }
+        },
         () -> diagnostics.accept(DiagnosticsTarget.unseenEscaped("proxy stopped " + listener.name()))
     );
   }

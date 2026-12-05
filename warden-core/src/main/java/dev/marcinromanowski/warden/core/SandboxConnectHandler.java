@@ -21,13 +21,12 @@ import org.eclipse.jetty.server.handler.ConnectHandler;
 import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.HostPort;
 import org.eclipse.jetty.util.Promise;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class SandboxConnectHandler extends ConnectHandler {
 
   private final NetworkDecisions decisions;
   private final ExchangeLines lines;
-  private final SocketAddressResolver upstreamResolver;
+  private final AddressRuleResolver upstreamResolver;
   private final ProxyOwnAddress ownAddress;
   private final Consumer<String> connectSeam;
   private final ThreadLocal<CanonicalHost> decidedTarget = new ThreadLocal<>();
@@ -37,7 +36,7 @@ final class SandboxConnectHandler extends ConnectHandler {
       Handler handler,
       NetworkDecisions decisions,
       ExchangeLines lines,
-      SocketAddressResolver upstreamResolver,
+      AddressRuleResolver upstreamResolver,
       ProxyOwnAddress ownAddress,
       Consumer<String> connectSeam
   ) {

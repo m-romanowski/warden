@@ -14,7 +14,8 @@ record ServicePayload(
     List<FilesystemRule> grants,
     Map<String, String> environment,
     Function<ServiceRouteListener, String> script,
-    List<String> expected
+    List<String> expected,
+    Function<ServiceRouteListener, List<String>> refusedRequests
 ) {
 
   ServiceRouteOutcome runIn(

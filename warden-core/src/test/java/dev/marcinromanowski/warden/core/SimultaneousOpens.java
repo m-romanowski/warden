@@ -33,7 +33,7 @@ final class SimultaneousOpens {
   static String unsandboxedClientAtTheProductsHold(Path directory, SimultaneousOpenRoute route, boolean reuseAddress,
       boolean reusePort) throws IOException {
     try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(route.productPrimary(), EVERY_HOST, Optional.empty(),
-        "simultaneous", line -> Thread.onSpinWait(), NowhereResolver.resolver(), SandboxProxyServer.newServer());
+        "simultaneous", NoOp::ignore, NowhereResolver.resolver(), SandboxProxyServer.newServer());
         SocketChannel pending = SocketChannel.open(route.pendingFamily())) {
       return dialBesidePending(directory, route, proxy.port(), pending, reuseAddress, reusePort);
     }

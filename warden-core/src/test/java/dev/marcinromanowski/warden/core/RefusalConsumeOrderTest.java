@@ -47,9 +47,8 @@ class RefusalConsumeOrderTest {
                 new NetworkRule(InetAddress.getLoopbackAddress()
                     .getHostAddress(), Optional.empty(), Decision.DENY, "the denied address"),
                 NetworkRule.allowHost("*", "every other host")), Optional.empty(), line -> {
-            }, (host, port, context, promise) -> promise.succeeded(
-                List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), origin.getLocalPort()))
-            ), server
+            }, ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), origin.getLocalPort()))),
+            server
         )
     ) {
       origin.setSoTimeout(1);

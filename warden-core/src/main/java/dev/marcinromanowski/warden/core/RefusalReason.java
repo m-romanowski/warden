@@ -59,6 +59,11 @@ final class RefusalReason {
       return "private-or-local-address " + privateAddress.get()
           .addressText();
     }
+    Optional<OwnAddressCheckRefusal> ownAddress = OwnAddressCheckRefusal.in(failure);
+    if (ownAddress.isPresent()) {
+      return ownAddress.get()
+          .reasonAndAddress();
+    }
     return status + " " + of(failure);
   }
 

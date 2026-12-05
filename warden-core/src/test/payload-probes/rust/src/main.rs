@@ -10,13 +10,34 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use rustls_platform_verifier::Verifier;
 
+fn tunnel_written_by_the_probe(host: &str, port: u16) -> Result<TcpStream, Box<dyn std::error::Error>> {
+    let proxy = std::env::var("HTTPS_PROXY")?;
+    let authority = proxy.trim_start_matches("http://").trim_end_matches('/').to_string();
+    let mut socket = TcpStream::connect(authority.as_str())?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    socket.write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").as_bytes())?;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if socket.read(&mut byte)? == 0 {
+            return Err("the proxy closed the tunnel request".into());
+        }
+        head.push(byte[0]);
+    }
+    let status = String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_string();
+    if !status.contains(" 200") {
+        return Err(format!("the proxy answered the tunnel request with {status}").into());
+    }
+    Ok(socket)
+}
+
 fn get(label: &str, config: ClientConfig, port: u16) {
     let result = (|| -> Result<String, Box<dyn std::error::Error>> {
-        let connection = ClientConnection::new(Arc::new(config), ServerName::try_from("::1")?.to_owned())?;
-        let socket = TcpStream::connect(("::1", port))?;
-        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let host = std::env::var("PROBE_HOST")?;
+        let connection = ClientConnection::new(Arc::new(config), ServerName::try_from(host.clone())?)?;
+        let socket = tunnel_written_by_the_probe(&host, port)?;
         let mut stream = StreamOwned::new(connection, socket);
-        stream.write_all(b"GET /probe HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        stream.write_all(format!("GET /probe HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes())?;
         let mut response = Vec::new();
         match stream.read_to_end(&mut response) {
             Ok(_) => {}

@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.api;
 import java.io.File;
 import java.net.URI;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -85,7 +86,7 @@ public record SandboxLaunchRequest(
   /** Returns a defensive copy of the environment variables. */
   @Override
   public Map<String, String> environmentVariables() {
-    return Map.copyOf(environmentVariables);
+    return Collections.unmodifiableMap(new LinkedHashMap<>(environmentVariables));
   }
 
   /** Names every component and gives the value of every one but the environment variables. */
@@ -142,7 +143,7 @@ public record SandboxLaunchRequest(
       }
       normalized.put(name, Preconditions.nonBlank(entry.getValue(), "environment variable value"));
     }
-    return Map.copyOf(normalized);
+    return Collections.unmodifiableMap(normalized);
   }
 
   private static String assignableName(String name) {

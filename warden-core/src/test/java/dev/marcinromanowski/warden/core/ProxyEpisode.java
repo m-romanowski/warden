@@ -136,10 +136,8 @@ final class ProxyEpisode implements Closeable {
       conversation.send("ping");
       conversation.halfClose()
           .close();
-      while (conversation.input()
-          .read() >= 0) {
-        Thread.onSpinWait();
-      }
+      conversation.input()
+          .transferTo(OutputStream.nullOutputStream());
       return status + " then the end";
     } catch (IOException failed) {
       return failed.getClass()
@@ -304,7 +302,7 @@ final class ProxyEpisode implements Closeable {
         output.add(line);
       }
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 
@@ -313,7 +311,7 @@ final class ProxyEpisode implements Closeable {
     try (OutputStream stop = child.getOutputStream()) {
       stop.write('\n');
     } catch (IOException gone) {
-      Thread.onSpinWait();
+      NoOp.ignore(gone);
     }
     try {
       if (!child.waitFor(WAIT_MILLIS, TimeUnit.MILLISECONDS)) {

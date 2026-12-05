@@ -57,4 +57,6 @@ abstract class EnforcementGate : Test() {
 
 abstract class SessionSweepGate : EnforcementGate()
 
+abstract class OwnAddressGate : EnforcementGate()
+
 abstract class KernelGate : EnforcementGate()

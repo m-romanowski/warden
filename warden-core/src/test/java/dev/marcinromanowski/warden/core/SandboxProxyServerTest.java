@@ -60,7 +60,6 @@ import org.eclipse.jetty.server.Connector;
 import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
-import org.eclipse.jetty.util.Promise;
 import org.eclipse.jetty.util.SocketAddressResolver;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
 import org.junit.jupiter.api.Test;
@@ -89,6 +88,8 @@ class SandboxProxyServerTest {
   private static final int PART_OF_AN_UPLOAD_BYTES = 64 * 1024;
   private static final int UPLOAD_PART_BYTES = 16 * 1024;
   private static final long SLOW_PART_MILLIS = 100;
+  private static final long DRAIN_MARGIN_MILLIS = 2_000;
+  private static final int DRAIN_READ_BYTES = 16_384;
   private static final Pattern CONTENT_LENGTH = Pattern.compile("(?i)Content-Length: ([0-9]+)");
   private static final long POLL_MILLIS = 10L;
   private static final long USER_INFO_SETTLE_MILLIS = 300;
@@ -99,8 +100,8 @@ class SandboxProxyServerTest {
   private static final int OTHER_PORT = 9;
   private static final int REFUSAL_BODY_LENGTH = "host not allowed by sandbox network policy\n".length();
 
-  private static final SocketAddressResolver EVERY_HOST_ON_LOOPBACK = (host, port, context, promise) ->
-      promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)));
+  private static final ReportingResolver EVERY_HOST_ON_LOOPBACK = ReportedResolver.of((host, port, context, promise) ->
+      promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port))));
 
   private final List<String> diagnostics = new CopyOnWriteArrayList<>();
 
@@ -276,24 +277,13 @@ class SandboxProxyServerTest {
   @EnumSource(ProxyConnector.class)
   void closesTheConnectionAfterRefusingTunnelThatAskedForClose(ProxyConnector connector, @TempDir Path socketDirectory)
       throws Exception {
-    String response;
-    try (
-        SandboxProxyServer proxy = startedProxy(
-            connector,
-            List.of(NetworkRule.denyAll("nothing leaves")),
-            socketDirectory
-        )
-    ) {
-      response = connector.exchange(
-          proxy,
-          socketDirectory,
-          "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\nConnection: close\r\n\r\n"
-      );
-    }
+    RefusedTunnel refused = refusedTunnel(connector, List.of(NetworkRule.denyAll("nothing leaves")), socketDirectory,
+        new SandboxSocketAddressResolver(), "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\nConnection: close\r\n\r\n");
 
-    assertThat(HttpTester.parseResponse(response)
+    assertThat(HttpTester.parseResponse(refused.response())
         .getStatus())
         .isEqualTo(HttpStatus.FORBIDDEN_403);
+    assertEndedThroughTheDrain(refused);
   }
 
   @ParameterizedTest
@@ -302,24 +292,13 @@ class SandboxProxyServerTest {
       ProxyConnector connector,
       @TempDir Path socketDirectory
   ) throws Exception {
-    String response;
-    try (
-        SandboxProxyServer proxy = startedProxy(
-            connector,
-            List.of(NetworkRule.denyAll("nothing leaves")),
-            socketDirectory
-        )
-    ) {
-      response = connector.exchange(
-          proxy,
-          socketDirectory,
-          "CONNECT denied.example:443 HTTP/1.1\r\nHost: elsewhere.example\r\nConnection: close\r\n\r\n"
-      );
-    }
+    RefusedTunnel refused = refusedTunnel(connector, List.of(NetworkRule.denyAll("nothing leaves")), socketDirectory,
+        new SandboxSocketAddressResolver(), "CONNECT denied.example:443 HTTP/1.1\r\nHost: elsewhere.example\r\nConnection: close\r\n\r\n");
 
-    assertThat(HttpTester.parseResponse(response)
+    assertThat(HttpTester.parseResponse(refused.response())
         .getStatus())
         .isEqualTo(HttpStatus.BAD_REQUEST_400);
+    assertEndedThroughTheDrain(refused);
   }
 
   @ParameterizedTest
@@ -328,26 +307,15 @@ class SandboxProxyServerTest {
       ProxyConnector connector,
       @TempDir Path socketDirectory
   ) throws Exception {
-    String head;
-    String rest;
-    try (
-        SandboxProxyServer proxy = startedProxy(
-            connector,
-            List.of(NetworkRule.denyAll("nothing leaves")),
-            socketDirectory
-        );
-        ProxyConversation conversation = connector.open(proxy, socketDirectory)
-    ) {
-      conversation.send("CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n\r\n");
-      head = conversation.readHead();
-      rest = conversation.readToEnd();
-    }
+    RefusedTunnel refused = refusedTunnel(connector, List.of(NetworkRule.denyAll("nothing leaves")), socketDirectory,
+        new SandboxSocketAddressResolver(), "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n\r\n");
 
-    assertThat(head)
+    assertThat(refused.head())
         .startsWith("HTTP/1.1 403 ")
         .contains("\r\nConnection: close\r\n");
-    assertThat(rest)
+    assertThat(refused.rest())
         .isEqualTo("host not allowed by sandbox network policy\n");
+    assertEndedThroughTheDrain(refused);
   }
 
   @ParameterizedTest
@@ -356,26 +324,15 @@ class SandboxProxyServerTest {
       ProxyConnector connector,
       @TempDir Path socketDirectory
   ) throws Exception {
-    String head;
-    String rest;
-    try (
-        SandboxProxyServer proxy = startedProxy(
-            connector,
-            List.of(NetworkRule.denyAll("nothing leaves")),
-            socketDirectory
-        );
-        ProxyConversation conversation = connector.open(proxy, socketDirectory)
-    ) {
-      conversation.send("CONNECT denied.example:443 HTTP/1.1\r\nHost: elsewhere.example:443\r\n\r\n");
-      head = conversation.readHead();
-      rest = conversation.readToEnd();
-    }
+    RefusedTunnel refused = refusedTunnel(connector, List.of(NetworkRule.denyAll("nothing leaves")), socketDirectory,
+        new SandboxSocketAddressResolver(), "CONNECT denied.example:443 HTTP/1.1\r\nHost: elsewhere.example:443\r\n\r\n");
 
-    assertThat(head)
+    assertThat(refused.head())
         .startsWith("HTTP/1.1 400 ")
         .contains("\r\nConnection: close\r\n");
-    assertThat(rest)
+    assertThat(refused.rest())
         .isEqualTo("400 Bad Request\n");
+    assertEndedThroughTheDrain(refused);
   }
 
   @ParameterizedTest
@@ -2940,9 +2897,7 @@ class SandboxProxyServerTest {
             rules,
             Optional.empty(),
             diagnostics::add,
-            (host, port, context, promise) -> promise.succeeded(
-                List.of(new InetSocketAddress(InetAddress.ofLiteral("192.0.2.1"), port))
-            )
+            ReportedResolver.answeringOnThePortAsked(InetAddress.ofLiteral("192.0.2.1"))
         )
     ) {
       forward = connector.exchange(
@@ -3485,12 +3440,16 @@ class SandboxProxyServerTest {
   void stopsReadingTheRestOfAnUploadAfterItsByteBound(String kind, ProxyConnector connector, @TempDir Path socketDirectory)
       throws Exception {
     UploadAfterAnswer upload = uploadAfterAnswer(kind, connector, socketDirectory, 4 * InputDrain.DRAIN_BYTES, 0);
+    System.out.println("[upload byte bound] " + kind + " " + connector + " client wrote " + upload.written() + " bytes after the answer, "
+        + "the drain discarded " + upload.discarded() + " and ended by " + upload.drainEndedBy());
 
     assertThat(upload.failure())
         .isNotNull();
-    assertThat(upload.written() + PART_OF_AN_UPLOAD_BYTES)
+    assertThat(upload.drainEndedBy())
+        .contains(DrainEnd.BYTE_BOUND);
+    assertThat(upload.discarded())
         .isGreaterThan(InputDrain.DRAIN_BYTES)
-        .isLessThanOrEqualTo(4 * InputDrain.DRAIN_BYTES);
+        .isLessThanOrEqualTo(InputDrain.DRAIN_BYTES + DRAIN_READ_BYTES);
     assertThat(upload.answer())
         .startsWith("HTTP/1.1 ");
   }
@@ -3505,6 +3464,8 @@ class SandboxProxyServerTest {
         .isNotNull();
     assertThat(upload.failedAfterRequestMillis())
         .isGreaterThanOrEqualTo(InputDrain.DRAIN_MILLIS);
+    assertThat(upload.drainEndedBy())
+        .contains(DrainEnd.TIME_BOUND);
     assertThat(upload.answer())
         .startsWith("HTTP/1.1 ");
   }
@@ -3590,7 +3551,7 @@ class SandboxProxyServerTest {
       try (
           SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(
               InetAddress.getLoopbackAddress(), List.of(NetworkRule.allowHost("*", "every host")), Optional.empty(), "tunnel",
-              diagnostics::add, (host, port, context, promise) -> promise.succeeded(
+              diagnostics::add, ReportedResolver.answering(
                   List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), origin.getLocalPort()))
               )
           );
@@ -3651,17 +3612,18 @@ class SandboxProxyServerTest {
       long pauseMillis
   ) throws Exception {
     boolean deny = "deny".equals(kind);
+    Server server = new Server();
     try (
         ResettingOrigin origin = ResettingOrigin.start(PART_OF_AN_UPLOAD_BYTES);
-        SandboxProxyServer proxy = startedProxy(
-            connector, List.of(deny ? NetworkRule.denyAll("nothing leaves") : NetworkRule.allowHost("*", "every host")), socketDirectory,
-            origin.resolver()
-        );
+        SandboxProxyServer proxy = connector.start(socketDirectory,
+            List.of(deny ? NetworkRule.denyAll("nothing leaves") : NetworkRule.allowHost("*", "every host")), Optional.empty(),
+            diagnostics::add, origin.resolver(), server);
         ProxyConversation client = connector.open(proxy, socketDirectory)
     ) {
       final long started = System.nanoTime();
       client.send("POST http://allowed.example/upload HTTP/1.1\r\nHost: allowed.example\r\nContent-Length: " + 8 * InputDrain.DRAIN_BYTES
           + "\r\n\r\n");
+      final Utf8HostEndPoint proxySide = ProxyConnections.proxySide(server);
       client.send(new byte[PART_OF_AN_UPLOAD_BYTES]);
       if (!deny) {
         origin.awaitRead();
@@ -3689,8 +3651,12 @@ class SandboxProxyServerTest {
         failure = ended;
         failedAt = System.nanoTime();
       }
+      Optional<InputDrain> drain = Optional.ofNullable(proxySide.draining());
+      awaitTrue(() -> drain.flatMap(InputDrain::endedBy)
+          .isPresent());
       return new UploadAfterAnswer(answer + new String(body, StandardCharsets.ISO_8859_1), endedBeforeWrites, written, failure,
-          failure == null ? -1 : TimeUnit.NANOSECONDS.toMillis(failedAt - started));
+          failure == null ? -1 : TimeUnit.NANOSECONDS.toMillis(failedAt - started), drain.map(InputDrain::discarded)
+          .orElse(-1L), drain.flatMap(InputDrain::endedBy));
     }
   }
 
@@ -3876,7 +3842,7 @@ class SandboxProxyServerTest {
         try (ServerSocket another = new ServerSocket(proxy.port(), 1, loopback)) {
           boundByAnother.add(loopback.getHostAddress());
         } catch (IOException taken) {
-          Thread.onSpinWait();
+          NoOp.ignore(taken);
         }
         if (!loopback.equals(primary) && connectsWithin(loopback, proxy.port())) {
           connected.add(loopback.getHostAddress());
@@ -4266,7 +4232,7 @@ class SandboxProxyServerTest {
     Optional<NetworkAskHandler> ask = missing.equals("askHandler") ? null : Optional.empty();
     String hint = missing.equals("attributionHint") ? null : "proxy-test";
     Consumer<String> lines = missing.equals("diagnostics") ? null : diagnostics::add;
-    SocketAddressResolver resolver = missing.equals("upstreamResolver") ? null : EVERY_HOST_ON_LOOPBACK;
+    ReportingResolver resolver = missing.equals("upstreamResolver") ? null : EVERY_HOST_ON_LOOPBACK;
     long before = openDescriptors();
 
     assertThatThrownBy(() -> SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), rules, ask, hint, lines, resolver))
@@ -4283,7 +4249,7 @@ class SandboxProxyServerTest {
     Optional<NetworkAskHandler> ask = missing.equals("askHandler") ? null : Optional.empty();
     String hint = missing.equals("attributionHint") ? null : "proxy-test";
     Consumer<String> lines = missing.equals("diagnostics") ? null : diagnostics::add;
-    SocketAddressResolver resolver = missing.equals("upstreamResolver") ? null : EVERY_HOST_ON_LOOPBACK;
+    ReportingResolver resolver = missing.equals("upstreamResolver") ? null : EVERY_HOST_ON_LOOPBACK;
     Path socket = socketDirectory.resolve("proxy.sock");
 
     assertThatThrownBy(() -> SandboxProxyServer.startOnUnixSocket(socket, rules, ask, hint, lines, resolver))
@@ -4799,10 +4765,7 @@ class SandboxProxyServerTest {
   @EnumSource(ProxyConnector.class)
   void tunnelsToTheFirstAddressTheResolverHandsOn(ProxyConnector connector, @TempDir Path socketDirectory)
       throws Exception {
-    int closedPort;
-    try (ServerSocket unused = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      closedPort = unused.getLocalPort();
-    }
+    NowhereResolver.requireNothingListens();
     String established;
     try (
         RecordingUpstream upstream = RecordingUpstream.start();
@@ -4812,7 +4775,7 @@ class SandboxProxyServerTest {
             socketDirectory,
             (host, port, context, promise) -> promise.succeeded(List.of(
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), upstream.port()),
-                new InetSocketAddress(InetAddress.getLoopbackAddress(), closedPort)
+                NowhereResolver.address()
             ))
         );
         ProxyConversation conversation = connector.open(proxy, socketDirectory)
@@ -4867,32 +4830,23 @@ class SandboxProxyServerTest {
       ProxyConnector connector,
       @TempDir Path socketDirectory
   ) throws Exception {
-    String head;
-    String rest;
-    try (
-        SandboxProxyServer proxy = startedProxy(
-            connector,
-            List.of(
-                new NetworkRule("192.0.2.1", Optional.empty(), Decision.DENY, "the denied address"),
-                NetworkRule.allowHost("*", "every other host")
-            ),
-            socketDirectory,
-            (host, port, context, promise) -> promise.succeeded(
-                List.of(new InetSocketAddress(InetAddress.ofLiteral("192.0.2.1"), port))
-            )
-        );
-        ProxyConversation conversation = connector.open(proxy, socketDirectory)
-    ) {
-      conversation.send("CONNECT named.example:443 HTTP/1.1\r\nHost: named.example:443\r\n\r\n");
-      head = conversation.readHead();
-      rest = conversation.readToEnd();
-    }
+    RefusedTunnel refused = refusedTunnel(
+        connector,
+        List.of(
+            new NetworkRule("192.0.2.1", Optional.empty(), Decision.DENY, "the denied address"),
+            NetworkRule.allowHost("*", "every other host")
+        ),
+        socketDirectory,
+        ReportedResolver.answeringOnThePortAsked(InetAddress.ofLiteral("192.0.2.1")),
+        "CONNECT named.example:443 HTTP/1.1\r\nHost: named.example:443\r\n\r\n"
+    );
 
-    assertThat(head)
+    assertThat(refused.head())
         .startsWith("HTTP/1.1 403 ")
         .contains("\r\nConnection: close\r\n");
-    assertThat(rest)
+    assertThat(refused.rest())
         .isEqualTo("host not allowed by sandbox network policy\n");
+    assertEndedThroughTheDrain(refused);
     assertThat(diagnostics)
         .contains("CONNECT named.example:443 refused=address-rule 192.0.2.1");
   }
@@ -4957,7 +4911,7 @@ class SandboxProxyServerTest {
     try (
         SandboxProxyServer proxy = startedProxy(
             connector, rules, socketDirectory,
-            (host, port, context, promise) -> promise.succeeded(List.of(new InetSocketAddress(address, port)))
+            ReportedResolver.answeringOnThePortAsked(address)
         )
     ) {
       forward = connector.exchange(
@@ -5629,6 +5583,33 @@ class SandboxProxyServerTest {
             .map(request -> Arguments.of(connector, request)));
   }
 
+  private RefusedTunnel refusedTunnel(
+      ProxyConnector connector,
+      List<NetworkRule> rules,
+      Path socketDirectory,
+      SocketAddressResolver upstreamResolver,
+      String request
+  ) throws Exception {
+    Server server = new Server();
+    try (
+        SandboxProxyServer proxy = connector.start(socketDirectory, rules, Optional.empty(), diagnostics::add, upstreamResolver, server);
+        ProxyConversation conversation = connector.open(proxy, socketDirectory)
+    ) {
+      conversation.send(request);
+      String head = conversation.readHead();
+      String rest = conversation.readToEnd();
+      long endedAfter = ProxyConnections.millisUntilNoneOpen(server, InputDrain.DRAIN_MILLIS + DRAIN_MARGIN_MILLIS);
+      return new RefusedTunnel(head, rest, endedAfter, ProxyConnections.open(server));
+    }
+  }
+
+  private static void assertEndedThroughTheDrain(RefusedTunnel refused) {
+    assertThat(refused.stillOpen())
+        .isZero();
+    assertThat(refused.endedAfterMillis())
+        .isBetween(InputDrain.DRAIN_MILLIS - 200, InputDrain.DRAIN_MILLIS + DRAIN_MARGIN_MILLIS - 1);
+  }
+
   private SandboxProxyServer startedProxy(ProxyConnector connector, List<NetworkRule> rules, Path socketDirectory) {
     return connector.start(socketDirectory, rules, Optional.empty(), diagnostics::add, new SandboxSocketAddressResolver());
   }
@@ -5642,31 +5623,21 @@ class SandboxProxyServerTest {
     return connector.start(socketDirectory, rules, Optional.empty(), diagnostics::add, upstreamResolver);
   }
 
-  private static SocketAddressResolver productionResolutionThenNoConnection(List<String> resolved) {
-    SandboxSocketAddressResolver production = new SandboxSocketAddressResolver();
-    return (host, port, context, promise) -> {
-      Promise.Completable<List<InetSocketAddress>> inner = new Promise.Completable<>();
-      production.resolve(host, port, context, inner);
-      inner.whenComplete((addresses, failure) -> {
-        if (failure == null) {
-          addresses.forEach(address -> resolved.add(address.getAddress()
-              .getHostAddress() + ":" + port));
-        }
-        promise.failed(new UnknownHostException("resolved, never connected"));
-      });
-    };
+  private static ReportingResolver productionResolutionThenNoConnection(List<String> resolved) {
+    return ReportedResolver.selectingNothingAfter(new SandboxSocketAddressResolver(), selected -> selected.forEach(
+        socket -> resolved.add(socket.getAddress()
+            .getHostAddress() + ":" + socket.getPort())));
   }
 
   private static SocketAddressResolver everyHostOn(int port) {
-    return (host, requestedPort, context, promise) ->
-        promise.succeeded(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)));
+    return ReportedResolver.answering(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)));
   }
 
-  private static SocketAddressResolver recordingAndFailing(List<String> connected) {
-    return (host, port, context, promise) -> {
+  private static ReportingResolver recordingAndFailing(List<String> connected) {
+    return ReportedResolver.of((host, port, context, promise) -> {
       connected.add(host + ":" + port);
       promise.failed(new UnknownHostException("recorded only"));
-    };
+    });
   }
 
   private static NetworkAskHandler recordingAllow(List<String> asked) {

@@ -108,8 +108,7 @@ final class TestProcesses {
   }
 
   static SandboxExecResult run(List<String> command, String standardInput) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(COMMAND_TIMEOUT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(COMMAND_TIMEOUT);
     Path input = Files.createFile(inputFile(UUID.randomUUID()), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(
         "rw-------")));
     try {
@@ -128,15 +127,14 @@ final class TestProcesses {
   }
 
   static SandboxExecResult completed(Process process, Duration limit, List<String> command) {
-    Instant deadline = Instant.now()
-        .plus(limit);
+    MonotonicDeadline deadline = MonotonicDeadline.after(limit);
     return completed(process, outputOf(process), deadline, command);
   }
 
   private static SandboxExecResult completed(
       Process process,
       CompletableFuture<String> output,
-      Instant deadline,
+      MonotonicDeadline deadline,
       List<String> command
   ) {
     boolean exited = exitsBy(process, deadline);
@@ -153,8 +151,7 @@ final class TestProcesses {
   }
 
   static int awaitExit(Process process, Duration limit, List<String> command) {
-    Instant deadline = Instant.now()
-        .plus(limit);
+    MonotonicDeadline deadline = MonotonicDeadline.after(limit);
     boolean finished = exitsBy(process, deadline);
     if (!finished) {
       killProcessGroup(process);
@@ -164,7 +161,7 @@ final class TestProcesses {
     return process.exitValue();
   }
 
-  private static Optional<String> readBy(CompletableFuture<String> output, Instant deadline) {
+  private static Optional<String> readBy(CompletableFuture<String> output, MonotonicDeadline deadline) {
     try {
       return Optional.of(output.get(remaining(deadline), TimeUnit.MILLISECONDS));
     } catch (TimeoutException _) {
@@ -178,7 +175,7 @@ final class TestProcesses {
     }
   }
 
-  private static boolean exitsBy(Process process, Instant deadline) {
+  private static boolean exitsBy(Process process, MonotonicDeadline deadline) {
     try {
       return process.waitFor(remaining(deadline), TimeUnit.MILLISECONDS);
     } catch (InterruptedException _) {
@@ -188,9 +185,9 @@ final class TestProcesses {
     }
   }
 
-  private static long remaining(Instant deadline) {
-    return Math.max(0, Duration.between(Instant.now(), deadline)
-        .toMillis());
+  private static long remaining(MonotonicDeadline deadline) {
+    return deadline.remaining()
+        .toMillis();
   }
 
   static long startCount() {
@@ -233,7 +230,7 @@ final class TestProcesses {
         .isEmpty();
   }
 
-  private static void killGroupOf(Process process) {
+  static void killGroupOf(Process process) {
     if (!holdsItsOwnPid(process)) {
       return;
     }
@@ -329,8 +326,7 @@ final class TestProcesses {
   }
 
   private static void awaitExec(Process process, String cannotRun) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(EXEC_WAIT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(EXEC_WAIT);
     Optional<String> status = uninterruptiblyBy(CompletableFuture.supplyAsync(() -> drain(process.getErrorStream()),
         OUTPUT_READER), deadline);
     if (status.isEmpty()) {
@@ -351,7 +347,7 @@ final class TestProcesses {
     }
   }
 
-  private static Optional<String> uninterruptiblyBy(CompletableFuture<String> status, Instant deadline) {
+  private static Optional<String> uninterruptiblyBy(CompletableFuture<String> status, MonotonicDeadline deadline) {
     boolean interrupted = false;
     try {
       while (true) {

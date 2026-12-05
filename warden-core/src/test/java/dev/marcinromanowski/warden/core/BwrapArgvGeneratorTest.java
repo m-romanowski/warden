@@ -8,6 +8,7 @@ import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -170,12 +171,9 @@ class BwrapArgvGeneratorTest {
   }
 
   private static int rootTmpfsIndex(List<String> argv) {
-    for (int index = 0; index < argv.size() - 1; index++) {
-      if ("--tmpfs".equals(argv.get(index)) && "/".equals(argv.get(index + 1))) {
-        return index;
-      }
-    }
-    throw new AssertionError("no tmpfs over \"/\" in " + argv);
+    assertThat(argv)
+        .containsSequence("--tmpfs", "/");
+    return Collections.indexOfSubList(argv, List.of("--tmpfs", "/"));
   }
 
   @ParameterizedTest

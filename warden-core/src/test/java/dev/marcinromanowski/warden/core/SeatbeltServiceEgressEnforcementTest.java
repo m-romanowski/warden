@@ -71,7 +71,9 @@ class SeatbeltServiceEgressEnforcementTest {
                       + "; echo tls=$?"));
 
       assertThat(outcome.output())
-          .contains("status=502", "CONNECT tunnel failed, response 500", "tls=56");
+          .contains("status=502", "CONNECT tunnel failed, response 502", "tls=56");
+      assertThat(List.of("HTTP GET " + listener.url(marker), "CONNECT " + listener.host() + ":" + listener.port()))
+          .allMatch(outcome::proxyRefusedThePrivateTarget);
       assertThat(listener.receivedAfterLateArrivals())
           .noneMatch(request -> request.contains(marker));
     }

@@ -29,7 +29,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -482,7 +481,7 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageStartingWith("Failed to start");
     assertThat(diagnostics)
-        .anyMatch(message -> message.startsWith("proxy stopped port="));
+        .anyMatch(message -> message.startsWith("proxy stopped unixDomainSocket="));
     assertThat(LinuxSessionState.sessionEntries())
         .isEqualTo(sessionsBefore);
     assertThat(LinuxSessionState.wardenProfiles())
@@ -513,7 +512,7 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
           .isTrue();
     }
     assertThat(diagnostics)
-        .anyMatch(message -> message.startsWith("proxy stopped port="));
+        .anyMatch(message -> message.startsWith("proxy stopped unixDomainSocket="));
     assertThat(LinuxSessionState.sessionEntries())
         .isEqualTo(sessionsBefore);
     assertThat(LinuxSessionState.wardenProfiles())
@@ -761,11 +760,9 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
   }
 
   private static boolean policyHelpersEndWithin(Duration limit) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(limit);
+    MonotonicDeadline deadline = MonotonicDeadline.after(limit);
     while (policyHelperRunning()) {
-      if (!Instant.now()
-          .isBefore(deadline)) {
+      if (!deadline.ahead()) {
         return false;
       }
       sleep();

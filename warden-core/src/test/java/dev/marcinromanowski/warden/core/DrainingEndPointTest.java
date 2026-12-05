@@ -387,7 +387,7 @@ class DrainingEndPointTest {
         server,
         List.of(new NetworkRule("denied.example", Optional.empty(), Decision.DENY, "denied"), NetworkRule.allowHost("*", "every other")),
         Optional.empty(), "readers", line -> {
-        }, (host, port, context, promise) -> promise.failed(new UnknownHostException(host))
+        }, ReportedResolver.of((host, port, context, promise) -> promise.failed(new UnknownHostException(host)))
     ));
     server.start();
     int port = listening instanceof ServerConnector tcp ? tcp.getLocalPort() : -1;
@@ -437,7 +437,7 @@ class DrainingEndPointTest {
       }
       conversation.readToEnd();
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 

@@ -345,8 +345,9 @@ and `(allow signal (target same-sandbox))`. A service runs outside the profile, 
 to whatever that service does for its caller, and each one needs a payload that fails without it and
 a test showing it reaches nothing outside the grants. The list is a value the launcher is built with,
 so a test grants one more service by building a different value, never by changing the default. It
-is not the caller's to widen: `SeatbeltServiceGrants` and the launcher constructor that takes it are
-package-private, while every file and network grant is the caller's to make.
+is not in the public API: `SeatbeltServiceGrants` and the launcher constructor that takes it are
+package-private, which keeps them out of the public types but not out of reach of code in warden's
+package or of reflection, while every file and network grant is the caller's to make.
 
 - **libinfo is granted** because user and group lookups go through it: Python's `pwd`, Node's
   `os.userInfo`, Go's `user.Current` and Java's `user.name`. Of the six services the prototype
@@ -371,7 +372,9 @@ package-private, while every file and network grant is the caller's to make.
   parent watch is what decides.
 - **com.apple.trustd.agent is not granted.** With it, verifying a certificate makes trustd fetch the
   AIA issuer or the OCSP responder itself, outside the proxy, for a native probe, for Python
-  truststore and for Go, each on its own.
+  truststore and for Go, each on its own. The Python and Go rows evaluate the chain with no socket of
+  their own, and the same evaluation of a certificate that names no URL sends nothing to the row's
+  listener.
 - **com.apple.SecurityServer is not granted**, and its lookup is refused.
 - **com.apple.system.opendirectoryd.membership is not granted.** It hands the payload the user's
   UUID. Without it the payload still gets a UUID, one synthesized from its uid instead of the user's
@@ -581,7 +584,17 @@ test JVM started refuse it, and both receive it once the profile allows every si
 ### What a payload loses
 
 Each is asserted as a line the payload printed under the unrestricted grant and the line that
-replaced it under the list, so a change to either is a decision and not a drift.
+replaced it under the list, so a change to either is a decision and not a drift. Each payload reaches
+the row's TLS server through warden's own proxy, the way a payload reaches an HTTPS server: a CONNECT
+to `tls-probe.test`, a name only that row's launch resolves, to the server on IPv6 loopback. Every
+other launch connects through the default resolver, which refuses every loopback address. Each
+language uses its own proxy client from the environment: Go's `ProxyFromEnvironment`, Python's
+`set_tunnel` from `HTTPS_PROXY`, Java a proxy the probe builds from `HTTPS_PROXY` on the IPv4 stack,
+Node and Bun through `NODE_USE_ENV_PROXY`, curl and git their own. The Rust probe writes its CONNECT
+itself, which is test code and not rustls.
+
+> The row's resolver: `TlsProbeResolverTest`. Every main construction of the launch settings builds
+> the default resolver for its argument: `ProxyLaunchSettingsResolverGuardTest`.
 
 - **System certificate verifiers.** Go's darwin verifier reported an unknown authority for the test
   CA and now fails with `x509: OSStatus -26276`, while the run with `SSL_CERT_FILE` naming a bundle
@@ -601,8 +614,8 @@ replaced it under the list, so a change to either is a decision and not a drift.
 
 > `goRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
 > `pythonRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
-> `rustRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
-> `javaRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `rustOverItsOwnTunnelRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
+> `javaOnTheIpv4StackRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
 > `gitRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
 > `curlRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
 > `nodeRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences`,
@@ -623,6 +636,16 @@ is in the last section.
 > `pinsNetworkOutboundToTheLocalProxyPortOnly`,
 > `pinsNetworkBindToTheExactGivenPortWithNoAddressWildcard`,
 > `omitsNetworkBindClauseWhenNoListenPortIsGiven`
+
+A JVM on its default dual stack does not reach the proxy. The profile refuses its connect to the
+proxy's port, and the payload sees `SocketException: Operation not permitted`. A JVM payload reaches
+the proxy when it prefers IPv4, with `JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true` in the
+environment the caller passes. The first row asserts the refusal and the sandbox's denial of the
+proxy's port, so it fails once a default JVM reaches the proxy. The second holds the route. The gap is
+in [limits.md](limits.md).
+
+> `DefaultStackJvmProxyRouteTest`: `defaultStackJvmIsRefusedItsConnectToWardensProxyOnMacOs`,
+> `jvmPreferringIpv4ThroughJavaToolOptionsReachesWardensProxyOnMacOs`, both in tart
 
 Since the clause cannot pin the interface, a guard reads the socket table through `/usr/sbin/netstat`
 every half second and kills the payload and its descendants on the first answer that lists that port
@@ -760,6 +783,27 @@ landed after a concurrent forced kill in 1000 or more of 3000 races on the host,
 > `SignalGateTest.termAskedWhileTheKillWaitsForTheTermBeingSentNeverRunsNorWaits`.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest.termRacingForcedDestroyOnMacIsHandledByNoPayloadProcessOnceTheForcedCallReturned`.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest`: `closeEndsChildIgnoringTermInsideTheSandbox`
+
+A close whose stop throws keeps what protects the host until the JVM exits: the proxy with its holds
+on the other loopback addresses and the wildcards, the budget reservation that counts them, and a
+bind guard on the control-plane port. This holds for any throw from the stop. The guard closes
+before the stop, so a kill it has begun ends before any TERM, and a new one starts on the same port
+when the stop throws. That new guard reaches only the tree it can walk, so a child macOS reparented
+away from that tree is outside it, an open gap held by no test that needs the tree read through
+libproc. A proxy that fails to stop keeps its holds and the reservation too. A launch that fails
+after its process started, and whose end of that process throws, keeps the proxy and the reservation
+the same way. When that end does not throw it has only sent a forced kill, and the proxy and the
+reservation are released without waiting for the tree to end, an open gap held by no test that also
+needs the tree read through libproc. On a close, only a stop that succeeds releases them, once. The
+profile file is removed either way.
+
+> `OsSandboxedProcessStopFailureTest`: `closeWhoseStopOfaLivePayloadThrowsKeepsTheProxysHoldsAndItsReservation`,
+> `closeWhoseStopThrowsAfterTheDirectChildEndedKeepsTheHoldsWhileaDescendantLives`,
+> `closeWhoseServerStopThrowsKeepsTheHoldsAndTheReservation`, `closeWhoseStopThrowsLeavesTheBindGuardRunning`,
+> `launchWhoseProcessCannotBeHandedOverAndWhoseTreeDestroyThrowsKeepsTheProxysHolds`, and the controls
+> `closeWhoseStopEndsThePayloadReleasesTheProxysHoldsAndItsReservation`, `closeWhoseStopEndsThePayloadStopsTheBindGuard`,
+> `launchWhoseProcessCannotBeHandedOverAndWhoseTreeEndsReleasesTheProxysHolds`.
+> `OsSandboxedProcessLauncherReleaseTest.releaseWhoseProcessDestroyFailsRemovesTheProfileAndKeepsTheProxy`.
 
 ## The regex alphabet
 

@@ -37,17 +37,15 @@ final class ProxyEpisodeLaunch {
     ProxyConnector connector = ProxyConnector.valueOf(arguments[0]);
     Path directory = Path.of(arguments[1]);
     UnixOperatingSystemMXBean os = (UnixOperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
-    int deadPort;
-    try (ServerSocket dead = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      deadPort = dead.getLocalPort();
-    }
+    NowhereResolver.requireNothingListens();
+    int deadPort = NowhereResolver.DISCARD_PORT;
     try (ServerSocket origin = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
       Thread.ofPlatform()
           .daemon()
           .start(() -> serve(origin));
       SocketAddressResolver resolver = (host, port, context, promise) -> {
         if (host.startsWith("error")) {
-          throw new AssertionError("the lookup failed");
+          throw new StubError();
         }
         promise.succeeded(List.of(
             new InetSocketAddress(InetAddress.getLoopbackAddress(), host.startsWith("dead") ? deadPort : origin.getLocalPort())
@@ -64,7 +62,7 @@ final class ProxyEpisodeLaunch {
       Path boundedDirectory = Files.createDirectories(directory.resolve("bounded"));
       try (SandboxProxyServer proxy = connector.start(directory, rules, Optional.of(ask), ProxyEpisodeLaunch::print, resolver);
           SandboxProxyServer bounded = connector.start(boundedDirectory, rules, Optional.empty(), ProxyEpisodeLaunch::print,
-              ProxyAssembly.of(resolver, new Server())
+              ProxyAssembly.of(ReportedResolver.of(resolver), new Server())
                   .withProxyConnections(1))) {
         System.out.println("started " + at(connector, proxy, directory) + " " + at(connector, bounded, boundedDirectory) + " "
             + os.getOpenFileDescriptorCount());
@@ -140,7 +138,7 @@ final class ProxyEpisodeLaunch {
         }
       }
     } catch (IOException ended) {
-      Thread.onSpinWait();
+      NoOp.ignore(ended);
     }
   }
 }

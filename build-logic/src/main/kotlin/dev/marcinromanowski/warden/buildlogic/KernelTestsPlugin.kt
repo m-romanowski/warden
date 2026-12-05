@@ -12,6 +12,7 @@ import org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter
 import org.gradle.api.internal.tasks.testing.filter.TestSelectionMatcher
 import org.gradle.api.plugins.jvm.JvmTestSuite
 import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.ClasspathNormalizer
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.SourceSet
 import org.gradle.api.tasks.SourceSetContainer
@@ -27,6 +28,7 @@ class KernelTestsPlugin : Plugin<Project> {
   override fun apply(project: Project) {
     val extension = project.extensions.create("kernelTests", KernelTestsExtension::class.java)
     project.pluginManager.withPlugin("java-base") {
+      refuseAssertionDescriptions(project)
       val guard = guardLibrary()
       val gate = project.tasks.register(GATE) {
         group = "verification"
@@ -40,7 +42,7 @@ class KernelTestsPlugin : Plugin<Project> {
             .all { registerSuite(project, this, guard, gate) }
       }
       project.tasks.withType(Test::class.java).configureEach {
-        dependsOn(processStartPoliciesOf(project, this))
+        dependsOn(unmatchedProcessStartPoliciesOf(project, this))
         doFirst(RequireTheKernelGuard(guard))
         if (this !is EnforcementGate) {
           systemProperty(KernelEnvironment.ENFORCEMENT_GATE_PROPERTY, KernelEnvironment.OUTSIDE_ENFORCEMENT_GATE)
@@ -53,6 +55,47 @@ class KernelTestsPlugin : Plugin<Project> {
           .matching { sourceSet -> sourceSet.name != SourceSet.MAIN_SOURCE_SET_NAME }
           .all { registerProcessStartPolicy(project, this, extension) }
     }
+  }
+
+  private fun refuseAssertionDescriptions(project: Project) {
+    val root = project.isolated.rootProject.projectDirectory.asFile
+    val scanner = project.files(AssertionDescriptionCheck.classpath())
+    val sourceSets = project.extensions.getByType(SourceSetContainer::class.java)
+    sourceSets.all {
+      val sourceSet = this
+      val main = name == SourceSet.MAIN_SOURCE_SET_NAME
+      val testCode = if (main) project.provider { true } else testCodeOf(project, this)
+      val compileTasks = setOf(compileJavaTaskName, getCompileTaskName("kotlin"))
+      val check = RefuseAssertionDescriptions(
+          root,
+          output.classesDirs,
+          project.files(project.provider { compileClasspath }, output.classesDirs),
+          project.files(project.provider { allSource.srcDirs }),
+          project.files(project.provider { sourceSets.filter { other -> other != sourceSet }.map { other -> other.output.classesDirs } }),
+          testCode,
+          main,
+      )
+      project.tasks.matching { task -> task.name in compileTasks }.configureEach {
+        inputs.files(scanner).withPropertyName("assertionDescriptionScanner").withNormalizer(ClasspathNormalizer::class.java)
+        inputs.property("assertionDescriptionTestCode", testCode)
+        doLast(check)
+      }
+      if (!main) {
+        UNREADABLE_LANGUAGES.forEach { (language, reason) ->
+          project.tasks.matching { task -> task.name == getCompileTaskName(language.lowercase()) }.configureEach {
+            inputs.property("assertionDescriptionTestCode", testCode)
+            doFirst(RefuseUnreadableTestSources(language, reason, testCode))
+          }
+        }
+      }
+    }
+  }
+
+  private fun testCodeOf(project: Project, sourceSet: SourceSet) = project.provider {
+    val built = sourceSet.output.classesDirs.files +
+        project.tasks.findByName(sourceSet.jarTaskName)?.outputs?.files?.files.orEmpty()
+    val tests = project.tasks.withType(Test::class.java).toList()
+    tests.any { test -> test.testClassesDirs.files.any(built::contains) } || tests.any { test -> test.classpath.files.any(built::contains) }
   }
 
   private fun registerSuite(project: Project, suite: JvmTestSuite, guard: File, gate: TaskProvider<Task>) {
@@ -75,8 +118,14 @@ class KernelTestsPlugin : Plugin<Project> {
     val kernelGate = project.tasks.register(gateName(suite, KERNEL_GATE), KernelGate::class.java) {
       description = "Runs every other real-kernel test of the ${suite.name} suite for this host's platform."
       configureGate(this, sourceSet, KERNEL)
-      useJUnitPlatform { excludeTags(SESSION_SWEEP) }
+      useJUnitPlatform { excludeTags(SESSION_SWEEP, OWN_ADDRESS_SETUP) }
       mustRunAfter(project.tasks.withType(SessionSweepGate::class.java))
+    }
+    project.tasks.register(gateName(suite, OWN_ADDRESS_GATE), OwnAddressGate::class.java) {
+      description = "Runs the ${suite.name} suite's real-kernel tests that need the own-address setup of" +
+          " scripts/own-address-setup.sh, so no other gate runs them."
+      configureGate(this, sourceSet, "$KERNEL & $OWN_ADDRESS_SETUP")
+      mustRunAfter(project.tasks.withType(SessionSweepGate::class.java), project.tasks.withType(KernelGate::class.java))
     }
     gate.configure { dependsOn(sweepGate, kernelGate) }
   }
@@ -97,7 +146,7 @@ class KernelTestsPlugin : Plugin<Project> {
     gate.useJUnitPlatform { includeTags(tagExpression) }
     gate.doNotTrackState("A gate's verdict belongs to the kernel it ran on, never to an earlier run or another machine")
     gate.filter.isFailOnNoMatchingTests = false
-    gate.doFirst(RequireTheFilterToSelectADueClass(sourceSet.output.classesDirs, gate.classpath, gate is SessionSweepGate))
+    gate.doFirst(RequireTheFilterToSelectADueClass(sourceSet.output.classesDirs, gate.classpath, gateTagOf(gate)))
     gate.doFirst(RefuseOutsideAKernelEnvironment())
     gate.systemProperty(KernelEnvironment.ENFORCEMENT_GATE_PROPERTY, KernelEnvironment.IN_ENFORCEMENT_GATE)
     val markerReports = gate.project.layout.buildDirectory
@@ -113,13 +162,18 @@ class KernelTestsPlugin : Plugin<Project> {
             sourceSet.output.classesDirs,
             gate.classpath,
             gate.reports.junitXml.outputLocation.get().asFile,
-            gate is SessionSweepGate,
+            gateTagOf(gate),
         ),
     )
   }
 
+  private fun gateTagOf(gate: EnforcementGate): String = when (gate) {
+    is SessionSweepGate -> SESSION_SWEEP
+    is OwnAddressGate -> OWN_ADDRESS_SETUP
+    else -> GateVerdict.THE_KERNEL_GATE
+  }
+
   private fun registerProcessStartPolicy(project: Project, sourceSet: SourceSet, extension: KernelTestsExtension) {
-    val compileTaskName = sourceSet.compileJavaTaskName
     val policy = project.tasks.register(
         processStartPolicyName(sourceSet),
         ProcessStartPolicyCheckTask::class.java,
@@ -128,26 +182,34 @@ class KernelTestsPlugin : Plugin<Project> {
       description = "Refuses a process start in the ${sourceSet.name} sources anywhere but the declared helper."
       javaDirectories.from(sourceSet.java.sourceDirectories)
       helpers.from(extension.processStartHelpers)
-      sourceEncoding.set(
-          project.provider { project.tasks.named(compileTaskName, JavaCompile::class.java).get() }
-              .map { task -> task.options.encoding },
-      )
-      projectRoot.set(project.rootProject.layout.projectDirectory)
+      sourceEncoding.set(javaEncodingOf(project, sourceSet))
+      projectRoot.set(project.isolated.rootProject.projectDirectory)
+      verdict.set(project.layout.buildDirectory.file("process-start-policy/${processStartPolicyName(sourceSet)}.txt"))
     }
     project.tasks.named("check") { dependsOn(policy) }
+    val compileTaskName = sourceSet.compileJavaTaskName
+    project.tasks.withType(JavaCompile::class.java)
+        .matching { task -> task.name == compileTaskName }
+        .configureEach { dependsOn(policy) }
   }
+
+  private fun javaEncodingOf(project: Project, sourceSet: SourceSet) =
+      project.provider { project.tasks.named(sourceSet.compileJavaTaskName, JavaCompile::class.java).get() }
+          .map { task -> task.options.encoding }
 
   private fun processStartPolicyName(sourceSet: SourceSet): String =
       "processStartPolicy${sourceSet.name.replaceFirstChar { first -> first.uppercase() }}"
 
-  private fun processStartPoliciesOf(project: Project, test: Test) = project.provider {
+  private fun unmatchedProcessStartPoliciesOf(project: Project, test: Test) = project.provider {
     val testClasses = test.testClassesDirs.files
-    val policies = project.extensions
+    val own = project.extensions
         .getByType(SourceSetContainer::class.java)
         .filter { sourceSet -> sourceSet.name != SourceSet.MAIN_SOURCE_SET_NAME }
-        .filter { sourceSet -> sourceSet.output.classesDirs.files.any { directory -> directory in testClasses } }
-        .map { sourceSet -> processStartPolicyName(sourceSet) }
-    policies.ifEmpty { project.tasks.withType(ProcessStartPolicyCheckTask::class.java).names.toList() }
+    if (own.any { sourceSet -> sourceSet.output.classesDirs.files.any { directory -> directory in testClasses } }) {
+      emptyList()
+    } else {
+      own.map(::processStartPolicyName)
+    }
   }
 
   private fun recordProcessStarts(project: Project, test: Test) {
@@ -223,7 +285,7 @@ class KernelTestsPlugin : Plugin<Project> {
   internal class RequireTheFilterToSelectADueClass(
       @get:Internal val classesDirectories: FileCollection,
       @get:Internal val classpath: FileCollection,
-      @get:Internal val sweep: Boolean,
+      @get:Internal val gateTag: String,
   ) : Action<Task> {
 
     override fun execute(task: Task) {
@@ -238,7 +300,7 @@ class KernelTestsPlugin : Plugin<Project> {
           classesDirectories.files.map { file -> file.toPath() },
           classpath.files.map { file -> file.toPath() },
           platform,
-          sweep,
+          gateTag,
           selectionOf(test),
       )
       if (due.isEmpty()) {
@@ -269,7 +331,7 @@ class KernelTestsPlugin : Plugin<Project> {
       @get:Internal val classesDirectories: FileCollection,
       @get:Internal val classpath: FileCollection,
       @get:Internal val results: File,
-      @get:Internal val sweep: Boolean,
+      @get:Internal val gateTag: String,
   ) : Action<Task> {
 
     override fun execute(task: Task) {
@@ -279,13 +341,55 @@ class KernelTestsPlugin : Plugin<Project> {
           classpath.files.map { file -> file.toPath() },
           results.toPath(),
           platform,
-          sweep,
+          gateTag,
           selectionOf(task as Test),
       )
       if (idle.isNotEmpty()) {
         throw GradleException(
             "${task.path} ran nothing of ${idle.joinToString(", ")}, which ${if (idle.size == 1) "is" else "are"} due on " +
                 "$platform, so it proved nothing of ${if (idle.size == 1) "it" else "them"}.",
+        )
+      }
+    }
+  }
+
+  internal class RefuseAssertionDescriptions(
+      private val root: File,
+      private val classes: FileCollection,
+      private val classpath: FileCollection,
+      private val sources: FileCollection,
+      private val otherClasses: FileCollection,
+      private val testCode: Provider<Boolean>,
+      private val main: Boolean,
+  ) : Action<Task> {
+
+    override fun execute(task: Task) {
+      if (!testCode.get()) {
+        return
+      }
+      val compiled = task.outputs.files.files
+      AssertionDescriptionCheck.failureFor(
+          task.path,
+          classes.files.filter { directory -> directory in compiled },
+          classpath.files,
+          root,
+          sources.files,
+          otherClasses.files,
+          onlyClassesDeclaringTests = main,
+      )?.let { failure -> throw GradleException(failure) }
+    }
+  }
+
+  internal class RefuseUnreadableTestSources(
+      private val language: String,
+      private val reason: String,
+      private val testCode: Provider<Boolean>,
+  ) : Action<Task> {
+
+    override fun execute(task: Task) {
+      if (testCode.get()) {
+        throw GradleException(
+            "${task.path} compiles $language test sources, which the assertion description rule cannot read$reason. Write the test in Java or Kotlin.",
         )
       }
     }
@@ -335,8 +439,10 @@ class KernelTestsPlugin : Plugin<Project> {
     const val GATE = "enforcementGate"
     const val SWEEP_GATE = "sessionSweepEnforcementGate"
     const val KERNEL_GATE = "kernelEnforcementGate"
+    const val OWN_ADDRESS_GATE = "ownAddressEnforcementGate"
     const val KERNEL = "kernel"
-    const val SESSION_SWEEP = "session-sweep"
+    const val SESSION_SWEEP = GateVerdict.SESSION_SWEEP
+    const val OWN_ADDRESS_SETUP = GateVerdict.OWN_ADDRESS_SETUP
     const val DEFAULT_SUITE = "test"
     private const val GATE_MARKER = "-D${KernelEnvironment.ENFORCEMENT_GATE_PROPERTY}=${KernelEnvironment.IN_ENFORCEMENT_GATE}"
     private val JVM_OPTION_VARIABLES = listOf("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
@@ -354,5 +460,9 @@ class KernelTestsPlugin : Plugin<Project> {
         override fun selectsMethod(className: String, methodName: String) = matcher.matchesTest(className, methodName)
       }
     }
+    val UNREADABLE_LANGUAGES = listOf(
+        "Groovy" to ", because a Groovy call names its target only when it runs",
+        "Scala" to "",
+    )
   }
 }

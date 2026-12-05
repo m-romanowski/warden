@@ -18,7 +18,7 @@ class SandboxDnsResolutionTest {
   void readsNumericSpellingAsTheAddressTheCanonicalSpellingNames(String spelling, String address) {
     CanonicalHost host = CanonicalHost.of(spelling);
 
-    assertThat(SandboxDnsResolution.resolveAndValidate(host, InetAddress::getAllByName)
+    assertThat(SandboxDnsResolution.classChecked(host, InetAddress::getAllByName)
         .getFirst()
         .getHostAddress())
         .isEqualTo(address)
@@ -35,7 +35,7 @@ class SandboxDnsResolutionTest {
   void refusesIpv6AddressThatEmbedsPrivateOrLocalIpv4Address(String spelling) {
     CanonicalHost host = CanonicalHost.of(spelling);
 
-    assertThatThrownBy(() -> SandboxDnsResolution.resolveAndValidate(host, InetAddress::getAllByName))
+    assertThatThrownBy(() -> SandboxDnsResolution.classChecked(host, InetAddress::getAllByName))
         .isInstanceOf(SecurityException.class);
   }
 
@@ -47,7 +47,7 @@ class SandboxDnsResolutionTest {
   void resolvesAnIpv6AddressThatEmbedsNoPrivateOrLocalIpv4Address(String spelling) {
     CanonicalHost host = CanonicalHost.of(spelling);
 
-    assertThat(SandboxDnsResolution.resolveAndValidate(host, InetAddress::getAllByName)
+    assertThat(SandboxDnsResolution.classChecked(host, InetAddress::getAllByName)
         .getFirst()
         .getHostAddress())
         .isEqualTo(host.text());
@@ -61,7 +61,7 @@ class SandboxDnsResolutionTest {
   void refusesEveryAddressUnderTheLocalUseNat64Prefix(String spelling) {
     CanonicalHost host = CanonicalHost.of(spelling);
 
-    assertThatThrownBy(() -> SandboxDnsResolution.resolveAndValidate(host, InetAddress::getAllByName))
+    assertThatThrownBy(() -> SandboxDnsResolution.classChecked(host, InetAddress::getAllByName))
         .isInstanceOf(SecurityException.class);
   }
 

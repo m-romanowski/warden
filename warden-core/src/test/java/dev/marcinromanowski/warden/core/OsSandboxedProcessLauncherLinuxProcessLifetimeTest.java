@@ -11,7 +11,6 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -138,21 +137,13 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
   }
 
   private static String awaitSessionNamespace(SandboxedProcess process, Path logFile) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(BRIDGE_TIMEOUT);
-    while (Instant.now()
-        .isBefore(deadline)) {
-      if (Files.readString(logFile)
-          .contains(PAYLOAD_MARKER)) {
-        Optional<String> namespace = sessionNamespaceOf(process);
-        if (namespace.isPresent()) {
-          return namespace.get();
-        }
-      }
-      sleep();
-    }
-    String output = Files.readString(logFile);
-    throw new AssertionError("the session's network namespace never became observable, payload output: " + output);
+    return PayloadLogs.awaitMarked(
+        logFile,
+        PAYLOAD_MARKER,
+        BRIDGE_TIMEOUT,
+        OsSandboxedProcessLauncherLinuxProcessLifetimeTest::sleep,
+        () -> sessionNamespaceOf(process)
+    );
   }
 
   private static Optional<String> sessionNamespaceOf(SandboxedProcess process) {
@@ -177,11 +168,9 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
   }
 
   private static List<NetworkNamespaceMember> remainingMembersOf(String namespace) {
-    Instant deadline = Instant.now()
-        .plus(TEARDOWN_GRACE);
+    MonotonicDeadline deadline = MonotonicDeadline.after(TEARDOWN_GRACE);
     List<NetworkNamespaceMember> members = LinuxNetworkNamespaces.membersOf(namespace);
-    while (!members.isEmpty() && Instant.now()
-        .isBefore(deadline)) {
+    while (!members.isEmpty() && deadline.ahead()) {
       sleep();
       members = LinuxNetworkNamespaces.membersOf(namespace);
     }

@@ -47,7 +47,7 @@ class SandboxProxyErrorLineTest {
     List<String> lines = new CopyOnWriteArrayList<>();
     try (CapOrigin origin = CapOrigin.answering();
         SandboxProxyServer proxy = connector.start(directory, EVERY_HOST, Optional.empty(), lines::add,
-            throwingFor("error.example", new AssertionError("the lookup failed"), origin))) {
+            throwingFor("error.example", new StubError(), origin))) {
       String failed = connector.exchange(proxy, directory, forward("error.example"));
       awaitThat(() -> lined(lines, "HTTP GET http://error.example/"));
 
@@ -154,7 +154,7 @@ class SandboxProxyErrorLineTest {
             .write(request.getBytes(StandardCharsets.US_ASCII));
         statusLine(client.getInputStream());
       } catch (IOException ended) {
-        Thread.onSpinWait();
+        NoOp.ignore(ended);
       }
       awaitThat(() -> lined(lines, "HTTP GET http://overflow.example/") && !uncaught.isEmpty());
 
@@ -174,7 +174,7 @@ class SandboxProxyErrorLineTest {
       throws Exception {
     List<String> lines = new CopyOnWriteArrayList<>();
     NetworkAskHandler throwing = request -> {
-      throw new AssertionError("the ask handler failed");
+      throw new StubError();
     };
     try (SandboxProxyServer proxy = connector.start(directory, List.of(), Optional.of(throwing), lines::add,
         NowhereResolver.resolver())) {
@@ -253,7 +253,7 @@ class SandboxProxyErrorLineTest {
 
   private static void failingTheErrorTunnel(String subject) {
     if (subject.startsWith("CONNECT error.example")) {
-      throw new AssertionError("the connect failed");
+      throw new StubError();
     }
   }
 
@@ -265,7 +265,7 @@ class SandboxProxyErrorLineTest {
       }
       answering.resolve(host, port, context, promise);
     };
-    return ProxyAssembly.of(resolver, new Server());
+    return ProxyAssembly.of(ReportedResolver.of(resolver), new Server());
   }
 
   private static boolean lined(List<String> lines, String subject) {

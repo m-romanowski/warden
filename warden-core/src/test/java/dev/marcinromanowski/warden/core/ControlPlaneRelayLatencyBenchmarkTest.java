@@ -6,10 +6,8 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -33,29 +31,23 @@ class ControlPlaneRelayLatencyBenchmarkTest {
   private static final Duration MAX_ACCEPTABLE_MEAN = Duration.ofSeconds(1);
 
   private Path udsPath;
-  private ServerSocketChannel udsServer;
   private ControlPlaneRelay relay;
 
   @BeforeEach
-  void startUdsServerAndRelay() throws IOException {
+  void startRelayAndSandboxSide() throws IOException {
     long currentPid = ProcessHandle.current()
         .pid();
     Path benchDirectory = Path.of("/tmp", "warden-bench-" + currentPid);
     Files.createDirectories(benchDirectory);
     udsPath = benchDirectory.resolve("cp.sock");
-    udsServer = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        .bind(UnixDomainSocketAddress.of(udsPath));
-    Thread udsServerThread = SandboxThreads.namedDaemonThread(
-        "warden-benchmark-uds-server", this::acceptAndEchoLoop
-    );
-    udsServerThread.start();
     relay = ControlPlaneRelay.start(udsPath, _ -> {}, SandboxTimeouts.DEFAULT_CONTROL_PLANE_RELAY_DRAIN);
+    SandboxThreads.namedDaemonThread("warden-benchmark-sandbox-side", this::answerEachRelayedRequest)
+        .start();
   }
 
   @AfterEach
-  void stopRelayAndUdsServer() throws IOException {
+  void stopRelay() throws IOException {
     relay.close();
-    udsServer.close();
     Files.deleteIfExists(udsPath);
     Files.deleteIfExists(udsPath.getParent());
   }
@@ -94,19 +86,19 @@ class ControlPlaneRelayLatencyBenchmarkTest {
 
   private static void readFully(Socket connection, byte[] buffer) throws IOException {
     int totalRead = 0;
-    while (totalRead < buffer.length) {
-      int read = connection.getInputStream()
+    int read = 0;
+    while (totalRead < buffer.length && read >= 0) {
+      read = connection.getInputStream()
           .read(buffer, totalRead, buffer.length - totalRead);
-      if (read < 0) {
-        throw new IOException("Connection closed before the full response was read");
-      }
-      totalRead += read;
+      totalRead += Math.max(read, 0);
     }
+    assertThat(totalRead)
+        .isEqualTo(buffer.length);
   }
 
-  private void acceptAndEchoLoop() {
+  private void answerEachRelayedRequest() {
     while (true) {
-      try (SocketChannel connection = udsServer.accept()) {
+      try (SocketChannel connection = SocketChannel.open(UnixDomainSocketAddress.of(udsPath))) {
         ByteBuffer requestBuffer = ByteBuffer.allocate(REQUEST_PAYLOAD.length);
         while (requestBuffer.hasRemaining()) {
           if (connection.read(requestBuffer) < 0) {

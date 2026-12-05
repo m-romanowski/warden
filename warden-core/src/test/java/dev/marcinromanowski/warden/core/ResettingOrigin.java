@@ -9,7 +9,6 @@ import java.net.Socket;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
 final class ResettingOrigin implements AutoCloseable {
 
@@ -32,10 +31,10 @@ final class ResettingOrigin implements AutoCloseable {
     return origin;
   }
 
-  SocketAddressResolver resolver() {
-    return (host, port, context, promise) -> promise.succeeded(
+  ReportingResolver resolver() {
+    return ReportedResolver.of((host, port, context, promise) -> promise.succeeded(
         List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), listener.getLocalPort()))
-    );
+    ));
   }
 
   void awaitRead() throws InterruptedException {

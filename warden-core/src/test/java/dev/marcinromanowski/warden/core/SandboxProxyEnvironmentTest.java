@@ -1,13 +1,18 @@
 package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.entry;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class SandboxProxyEnvironmentTest {
@@ -109,5 +114,51 @@ class SandboxProxyEnvironmentTest {
   void leavesAnIpv4LoopbackUnbracketedInTheProxyUrl() throws UnknownHostException {
     assertThat(SandboxProxyEnvironment.proxyUrl(InetAddress.getByName("127.0.0.1"), 50332))
         .isEqualTo("http://127.0.0.1:50332");
+  }
+
+  @ParameterizedTest
+  @MethodSource("nullEntries")
+  void refusesAnInheritedVariableWithNoNameOrNoValue(String platform, Map<String, String> entry, String refusal) {
+    assertThatThrownBy(() -> childEnvironment(platform, entry, Map.of()))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage(refusal);
+  }
+
+  @ParameterizedTest
+  @MethodSource("nullEntries")
+  void refusesVariableTheCallerPassesWithNoNameOrNoValue(String platform, Map<String, String> entry, String refusal) {
+    assertThatThrownBy(() -> childEnvironment(platform, Map.of(), entry))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage(refusal);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"linux", "macOS"})
+  void givesChildEnvironmentNoCallerCanChange(String platform) {
+    Map<String, String> environment = childEnvironment(platform, Map.of("PATH", "/usr/bin:/bin"), Map.of("CALLER", "x"));
+
+    assertThatThrownBy(() -> environment.put("CALLER", "changed"))
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  private static Stream<Arguments> nullEntries() {
+    return Stream.of("linux", "macOS")
+        .flatMap(platform -> Stream.of(
+            Arguments.of(platform, entryOf(null, "x"), "environment variable name must not be null"),
+            Arguments.of(platform, entryOf("NAME", null), "environment variable value must not be null")
+        ));
+  }
+
+  private static Map<String, String> childEnvironment(String platform, Map<String, String> inherited, Map<String, String> caller) {
+    if (platform.equals("linux")) {
+      return SandboxProxyEnvironment.linuxChildEnvironment(inherited, caller, PROXY_URL);
+    }
+    return SandboxProxyEnvironment.macOsChildEnvironment(inherited, caller, PROXY_URL);
+  }
+
+  private static Map<String, String> entryOf(String name, String value) {
+    Map<String, String> entry = new HashMap<>();
+    entry.put(name, value);
+    return entry;
   }
 }

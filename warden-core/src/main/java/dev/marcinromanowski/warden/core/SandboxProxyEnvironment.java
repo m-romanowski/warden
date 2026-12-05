@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.core;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,7 +28,7 @@ final class SandboxProxyEnvironment {
   ) {
     Map<String, String> environment = proxiedEnvironment(inheritedEnvironment, callerEnvironment, proxyUrl);
     NO_PROXY_VARIABLES.forEach(name -> environment.put(name, LOOPBACK_NAMES));
-    return Map.copyOf(environment);
+    return Collections.unmodifiableMap(environment);
   }
 
   static Map<String, String> macOsChildEnvironment(
@@ -35,7 +36,7 @@ final class SandboxProxyEnvironment {
       Map<String, String> callerEnvironment,
       String proxyUrl
   ) {
-    return Map.copyOf(proxiedEnvironment(inheritedEnvironment, callerEnvironment, proxyUrl));
+    return Collections.unmodifiableMap(proxiedEnvironment(inheritedEnvironment, callerEnvironment, proxyUrl));
   }
 
   static String proxyUrl(InetAddress address, int port) {
@@ -56,6 +57,8 @@ final class SandboxProxyEnvironment {
     sources.add(Preconditions.nonNull(callerEnvironment, "callerEnvironment"));
     for (Map<String, String> source : sources) {
       source.forEach((name, value) -> {
+        Preconditions.nonNull(name, "environment variable name");
+        Preconditions.nonNull(value, "environment variable value");
         if (!isProxySetting(name)) {
           environment.put(name, value);
         }

@@ -1643,10 +1643,12 @@ class SeatbeltProfileGeneratorEnforcementTest {
 
   private static SandboxExecResult drained(Process process) throws IOException {
     boolean finished = awaitTermination(process);
+    Optional<ProcessHandle.Info> unfinished = finished ? Optional.empty() : Optional.of(process.info());
     if (!finished) {
       process.destroyForcibly();
-      throw new AssertionError("sandbox-exec did not complete in time");
     }
+    assertThat(unfinished)
+        .isEmpty();
     String output = new String(
         process.getInputStream()
             .readAllBytes(),

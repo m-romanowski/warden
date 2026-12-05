@@ -5,33 +5,53 @@ import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.Map;
+import java.util.function.Predicate;
 import org.eclipse.jetty.util.Promise;
-import org.eclipse.jetty.util.SocketAddressResolver;
 
-final class SandboxSocketAddressResolver implements SocketAddressResolver {
+final class SandboxSocketAddressResolver extends ReportingResolver {
 
   private final HostLookup lookup;
+  private final OwnAddressCheck ownAddresses;
 
   SandboxSocketAddressResolver() {
     this(InetAddress::getAllByName);
   }
 
   SandboxSocketAddressResolver(HostLookup lookup) {
+    this(lookup, OwnAddressSources.ofThisMachine());
+  }
+
+  SandboxSocketAddressResolver(HostLookup lookup, OwnAddressSources ownAddressSources) {
     this.lookup = Preconditions.nonNull(lookup, "lookup");
+    this.ownAddresses = new OwnAddressCheck(ownAddressSources);
+  }
+
+  void requireWorkingBeforeTheProxyStarts() {
+    ownAddresses.requireWorkingBeforeTheProxyStarts();
   }
 
   @Override
-  public void resolve(String host, int port, Map<String, Object> context, Promise<List<InetSocketAddress>> promise) {
+  void candidates(String host, int port, Promise<ReportedCandidates> found) {
+    ReportedCandidates classChecked;
     try {
-      List<InetSocketAddress> resolved = SandboxDnsResolution.resolveAndValidate(decidedSpelling(host), lookup)
-          .stream()
-          .map(address -> new InetSocketAddress(address, port))
-          .toList();
-      promise.succeeded(resolved);
+      CanonicalHost decided = decidedSpelling(host);
+      classChecked = new ReportedCandidates(decided.text(), sockets(SandboxDnsResolution.classChecked(decided, lookup), port));
     } catch (UncheckedIOException | SecurityException | IllegalArgumentException e) {
-      promise.failed(e);
+      found.failed(e);
+      return;
     }
+    found.succeeded(classChecked);
+  }
+
+  @Override
+  Predicate<InetAddress> routed(String host, int port, List<InetAddress> judged, CandidateReport report) {
+    return ownAddresses.routedCandidates(host, judged, port, report)::contains;
+  }
+
+  private static List<InetSocketAddress> sockets(List<InetAddress> addresses, int port) {
+    return addresses.stream()
+        .map(address -> new InetSocketAddress(address, port))
+        .toList();
   }
 
   private static CanonicalHost decidedSpelling(String host) {

@@ -140,7 +140,7 @@ class SandboxProxyThreadPoolTest {
   void forwardsOnTheSessionPoolWithNoClientPoolOfItsOwn(ProxyConnector connector, @TempDir Path directory) throws Exception {
     Set<Long> before = threadIds();
     try (CapOrigin held = CapOrigin.silent();
-        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, RULES, line -> Thread.onSpinWait(), held.resolver());
+        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, RULES, NoOp::ignore, held.resolver());
         Held clients = new Held()) {
       for (int each = 0; each < HELD_UPLOADS; each++) {
         clients.add(connector.open(proxy, directory))
@@ -167,7 +167,7 @@ class SandboxProxyThreadPoolTest {
       throws Exception {
     try (CapOrigin answering = CapOrigin.answering();
         CapOrigin silent = CapOrigin.silent();
-        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, RULES, line -> Thread.onSpinWait(),
+        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, RULES, NoOp::ignore,
             routed(answering.resolver(), silent.resolver()));
         Held clients = new Held()) {
       for (int each = 0; each < HELD_UPLOADS; each++) {

@@ -61,7 +61,7 @@ class HeldAddressConnectOutcomeTest {
     String closedOutcome;
     int heldAddresses;
     try (SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(primary, EVERY_HOST, Optional.empty(), "held-connect",
-        line -> Thread.onSpinWait(), NowhereResolver.resolver(), SandboxProxyServer.newServer())) {
+        NoOp::ignore, NowhereResolver.resolver(), SandboxProxyServer.newServer())) {
       heldAddresses = proxy.heldAddresses();
       closedOutcome = connect(primary, closedPortOn(primary));
       List<InetSocketAddress> targets = new ArrayList<>(List.of(new InetSocketAddress(primary, proxy.port())));

@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -60,11 +59,9 @@ record ProcessInfoTarget(Process process, String ready) implements AutoCloseable
   }
 
   static String readyLineIn(Path log) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(READY_WAIT);
+    MonotonicDeadline deadline = MonotonicDeadline.after(READY_WAIT);
     Optional<String> ready = Optional.empty();
-    while (ready.isEmpty() && Instant.now()
-        .isBefore(deadline)) {
+    while (ready.isEmpty() && deadline.ahead()) {
       ServiceRoutes.sleep(Duration.ofMillis(20));
       ready = Files.readAllLines(log)
           .stream()

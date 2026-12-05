@@ -5,11 +5,13 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
@@ -31,6 +33,9 @@ abstract class ProcessStartPolicyCheckTask : DefaultTask() {
 
   @get:Internal
   abstract val projectRoot: DirectoryProperty
+
+  @get:OutputFile
+  abstract val verdict: RegularFileProperty
 
   @TaskAction
   fun enforcePolicy() {
@@ -60,6 +65,8 @@ abstract class ProcessStartPolicyCheckTask : DefaultTask() {
               " ${KernelTools.NAMES.joinToString(", ")} outside a provisioned guest or a GitHub-hosted runner.",
       )
     }
-    logger.lifecycle("$name: no process start outside $outside.")
+    val passed = "$name: no process start outside $outside."
+    verdict.get().asFile.apply { parentFile.mkdirs() }.writeText(passed + "\n")
+    logger.lifecycle(passed)
   }
 }

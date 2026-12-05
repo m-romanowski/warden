@@ -72,7 +72,7 @@ class ProxyIdleShareTest {
   }
 
   private static SandboxProxyServer start(InetAddress primary) {
-    return SandboxProxyServer.startOnLoopback(primary, EVERY_HOST, Optional.empty(), "idle-share", line -> Thread.onSpinWait(),
+    return SandboxProxyServer.startOnLoopback(primary, EVERY_HOST, Optional.empty(), "idle-share", NoOp::ignore,
         NowhereResolver.resolver(), SandboxProxyServer.newServer());
   }
 

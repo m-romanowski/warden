@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -33,6 +34,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class AppArmorProfileGeneratorTest {
 
   private static final String PROFILE_NAME = "warden-test-profile";
+  private static final String ABSENT = "absent";
   private static final String WORKSPACE_ROOT_PATTERN = "/workspace/**";
   private static final String LINK_PROBE_PATH = "/workspace/target";
   private static final String SOMEWHERE_NO_CLAUSE_GRANTS = "/srv/warden-root";
@@ -1676,17 +1678,27 @@ class AppArmorProfileGeneratorTest {
   }
 
   private static Path theFirstBootstrapPathInSortedOrderThisHostDoesNotHave() {
-    return BwrapArgvGenerator.pathsThisBootstrapMountsOver()
+    Map<Path, String> mountPoints = new TreeMap<>();
+    for (Path mountPoint : BwrapArgvGenerator.pathsThisBootstrapMountsOver()) {
+      mountPoints.put(mountPoint, stateOf(mountPoint));
+    }
+    assertThat(mountPoints)
+        .containsValue(ABSENT);
+    return mountPoints.entrySet()
         .stream()
-        .filter(mountPoint -> !BwrapArgvGenerator.pathsTheKernelFills()
-            .contains(mountPoint))
-        .filter(mountPoint -> !Files.exists(mountPoint))
-        .sorted()
+        .filter(entry -> entry.getValue()
+            .equals(ABSENT))
+        .map(Map.Entry::getKey)
         .findFirst()
-        .orElseThrow(() -> new AssertionError(
-            "every path of " + BwrapArgvGenerator.pathsThisBootstrapMountsOver()
-                + " exists on this host or is in " + BwrapArgvGenerator.pathsTheKernelFills()
-        ));
+        .orElseThrow();
+  }
+
+  private static String stateOf(Path mountPoint) {
+    if (BwrapArgvGenerator.pathsTheKernelFills()
+        .contains(mountPoint)) {
+      return "filled by the kernel";
+    }
+    return Files.exists(mountPoint) ? "present" : ABSENT;
   }
 
   private static String bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List<FilesystemRule> rules) {

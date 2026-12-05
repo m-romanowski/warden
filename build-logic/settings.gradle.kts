@@ -11,4 +11,4 @@ dependencyResolutionManagement {
   }
 }
 
-include("kernel-guard")
+include("kernel-guard", "assertion-check")

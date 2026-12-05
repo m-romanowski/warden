@@ -1,5 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -22,9 +24,8 @@ final class LoadedAppArmorProfile implements AutoCloseable {
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     );
     SandboxExecResult loaded = TestProcesses.run(policyHelperCommand("load", names.sessionId()), body);
-    if (loaded.exitCode() != 0) {
-      throw new AssertionError("failed to load AppArmor test profile: " + loaded.output());
-    }
+    assertThat(loaded)
+        .isEqualTo(new SandboxExecResult(0, loaded.output()));
     return new LoadedAppArmorProfile(names);
   }
 
@@ -47,7 +48,7 @@ final class LoadedAppArmorProfile implements AutoCloseable {
     try {
       TestProcesses.run(policyHelperCommand("unload", names.sessionId()));
     } catch (IOException e) {
-      throw new UncheckedIOException("failed to unload AppArmor test profile " + names.sessionProfile(), e);
+      throw new UncheckedIOException(names.sessionProfile(), e);
     }
   }
 }

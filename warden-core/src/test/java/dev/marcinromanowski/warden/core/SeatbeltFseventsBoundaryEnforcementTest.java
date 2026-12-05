@@ -14,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -240,11 +239,9 @@ class SeatbeltFseventsBoundaryEnforcementTest {
   }
 
   private static String awaitText(Supplier<String> text, String marker) {
-    Instant deadline = Instant.now()
-        .plus(WATCHER_START);
+    MonotonicDeadline deadline = MonotonicDeadline.after(WATCHER_START);
     String seen = text.get();
-    while (!seen.contains(marker) && Instant.now()
-        .isBefore(deadline)) {
+    while (!seen.contains(marker) && deadline.ahead()) {
       ServiceRoutes.sleep(Duration.ofMillis(50));
       seen = text.get();
     }

@@ -20,7 +20,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.eclipse.jetty.server.Server;
-import org.eclipse.jetty.util.SocketAddressResolver;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -32,9 +31,9 @@ class ProxyClassPreloadTest {
   private static final String DENIED = "GET http://denied.example/ HTTP/1.1\r\nHost: denied.example\r\nConnection: close\r\n\r\n";
   private static final String FAILING_ONCE = Utf8HostEndPoint.class.getName();
   private static final List<NetworkRule> RULES = List.of(new NetworkRule("denied.example", Optional.empty(), Decision.DENY, "denied"));
-  private static final SocketAddressResolver NOWHERE = (host, port, context, promise) -> promise.succeeded(
+  private static final ReportingResolver NOWHERE = ReportedResolver.of((host, port, context, promise) -> promise.succeeded(
       List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), 9))
-  );
+  ));
 
   static Stream<Arguments> everyIndexOnEveryConnector() {
     return Stream.of(ProxyConnector.values())
@@ -53,7 +52,7 @@ class ProxyClassPreloadTest {
     List<String> diagnostics = new CopyOnWriteArrayList<>();
     Server server = new Server();
     ProxyClassPreload preload = new ProxyClassPreload(
-        new IndexHidingLoader(index, missing), ProxyClassPreload.INDEXES, (name, loader) -> Thread.onSpinWait()
+        new IndexHidingLoader(index, missing), ProxyClassPreload.INDEXES, NoOp::ignore
     );
 
     assertThatThrownBy(() -> connector.start(socketDirectory, RULES, Optional.empty(), diagnostics::add, NOWHERE, server, preload))
@@ -84,12 +83,12 @@ class ProxyClassPreloadTest {
         }
     );
 
-    assertThatThrownBy(() -> connector.start(socketDirectory, RULES, Optional.empty(), line -> Thread.onSpinWait(), NOWHERE, new Server(),
+    assertThatThrownBy(() -> connector.start(socketDirectory, RULES, Optional.empty(), NoOp::ignore, NOWHERE, new Server(),
         preload))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining(FAILING_ONCE);
     loaded.clear();
-    try (SandboxProxyServer proxy = connector.start(socketDirectory, RULES, Optional.empty(), line -> Thread.onSpinWait(), NOWHERE,
+    try (SandboxProxyServer proxy = connector.start(socketDirectory, RULES, Optional.empty(), NoOp::ignore, NOWHERE,
         new Server(), preload)) {
       assertThat(loaded)
           .containsExactlyElementsOf(everyListedClass());

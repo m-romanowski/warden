@@ -29,11 +29,15 @@ tar -cz --exclude build --exclude .git --exclude .gradle -C "${SOURCE_TREE}" . \
       tar -xz -C '${GUEST_TREE}'
     "
 
+gates_arguments=""
+if [[ "$#" -gt 0 ]]; then
+  gates_arguments="$(printf ' %q' "$@")"
+fi
 set +e
 tart exec "${VM}" bash -c "
   export JAVA_HOME='${GUEST_JDK}'
   export PATH=\"\${JAVA_HOME}/bin:\${PATH}\"
-  bash '${GUEST_TREE}/scripts/run-gates.sh'
+  bash '${GUEST_TREE}/scripts/run-gates.sh'${gates_arguments}
 "
 verdict=$?
 set -e

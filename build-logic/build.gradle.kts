@@ -8,8 +8,21 @@ val fixtureTestLibraries: Configuration by configurations.creating {
   isCanBeConsumed = false
 }
 
+val fixtureKotlinCompiler: Configuration by configurations.creating {
+  isCanBeConsumed = false
+}
+
+val fixtureKotlinLibraries: Configuration by configurations.creating {
+  isCanBeConsumed = false
+}
+
+val fixtureGroovyLibraries: Configuration by configurations.creating {
+  isCanBeConsumed = false
+}
+
 dependencies {
   implementation(project(":kernel-guard"))
+  implementation(project(":assertion-check"))
 
   testImplementation(platform(libs.junit.bom))
   testImplementation(libs.junit.jupiter)
@@ -19,15 +32,25 @@ dependencies {
   fixtureTestLibraries(platform(libs.junit.bom))
   fixtureTestLibraries(libs.junit.jupiter)
   fixtureTestLibraries(libs.junit.platform.launcher)
+  fixtureTestLibraries(libs.assertj.core)
+
+  fixtureKotlinCompiler(kotlin("compiler-embeddable", embeddedKotlinVersion))
+  fixtureKotlinLibraries(kotlin("stdlib", embeddedKotlinVersion))
+  fixtureGroovyLibraries("org.apache.groovy:groovy:${groovy.lang.GroovySystem.getVersion()}")
 }
 
-abstract class FixtureTestLibraries : CommandLineArgumentProvider {
+abstract class FixtureLibraries : CommandLineArgumentProvider {
+
+  @get:Input
+  abstract val property: Property<String>
 
   @get:Classpath
   abstract val libraries: ConfigurableFileCollection
 
-  override fun asArguments(): List<String> = listOf("-Dfixture.test.libraries=${libraries.asPath}")
+  override fun asArguments(): List<String> = listOf("-D${property.get()}=${libraries.asPath}")
 }
+
+apply(from = "gradle/assertion-descriptions.gradle.kts")
 
 tasks.named<Test>("test") {
   useJUnitPlatform()
@@ -36,14 +59,29 @@ tasks.named<Test>("test") {
       "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
       "--add-opens=java.base/java.util=ALL-UNNAMED",
   )
+  mapOf(
+      "fixture.test.libraries" to fixtureTestLibraries,
+      "fixture.kotlin.compiler" to fixtureKotlinCompiler,
+      "fixture.kotlin.libraries" to fixtureKotlinLibraries,
+      "fixture.groovy.libraries" to fixtureGroovyLibraries,
+  ).forEach { (name, configuration) ->
+    jvmArgumentProviders.add(
+        objects.newInstance<FixtureLibraries>().apply {
+          property.set(name)
+          libraries.from(configuration)
+        },
+    )
+  }
   jvmArgumentProviders.add(
-      objects.newInstance<FixtureTestLibraries>()
-          .apply { libraries.from(fixtureTestLibraries) }
+      objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.assertion.script")
+        libraries.from(layout.projectDirectory.file("gradle/assertion-descriptions.gradle.kts"))
+      },
   )
 }
 
 tasks.named("check") {
-  dependsOn(":kernel-guard:check")
+  dependsOn(":kernel-guard:check", ":assertion-check:check")
 }
 
 gradlePlugin {

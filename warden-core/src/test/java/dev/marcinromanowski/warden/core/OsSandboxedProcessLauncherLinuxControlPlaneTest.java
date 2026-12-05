@@ -19,7 +19,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -112,17 +111,7 @@ class OsSandboxedProcessLauncherLinuxControlPlaneTest {
   }
 
   private static void awaitListener(Path logFile) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(READY_TIMEOUT);
-    while (Instant.now()
-        .isBefore(deadline)) {
-      if (Files.readString(logFile)
-          .contains(LISTENER_MARKER)) {
-        return;
-      }
-      sleep();
-    }
-    throw new AssertionError("the payload never reported its listener, log: " + Files.readString(logFile));
+    PayloadLogs.awaitMarker(logFile, LISTENER_MARKER, READY_TIMEOUT, OsSandboxedProcessLauncherLinuxControlPlaneTest::sleep);
   }
 
   private static void sleep() {

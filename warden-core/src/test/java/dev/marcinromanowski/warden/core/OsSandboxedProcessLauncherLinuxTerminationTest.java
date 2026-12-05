@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -130,17 +129,7 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
   }
 
   private static void awaitReady(Path logFile) throws IOException {
-    Instant deadline = Instant.now()
-        .plus(READY_TIMEOUT);
-    while (Instant.now()
-        .isBefore(deadline)) {
-      if (Files.readString(logFile)
-          .contains(READY_MARKER)) {
-        return;
-      }
-      sleep();
-    }
-    throw new AssertionError("the payload never reported itself ready, output: " + Files.readString(logFile));
+    PayloadLogs.awaitMarker(logFile, READY_MARKER, READY_TIMEOUT, OsSandboxedProcessLauncherLinuxTerminationTest::sleep);
   }
 
   private static void sleep() {

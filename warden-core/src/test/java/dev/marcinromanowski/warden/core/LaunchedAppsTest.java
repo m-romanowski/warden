@@ -9,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -136,14 +135,14 @@ class LaunchedAppsTest {
   @Test
   void admissionNamesTheAttemptTheBoundCutsOff(@TempDir Path scratch) throws IOException {
     Path sleeps = ServiceRoutes.compile(scratch, "sleeps-past-the-bound", SLEEPS_PAST_THE_BOUND);
-    Instant start = Instant.now();
+    long start = System.nanoTime();
 
     Throwable refused = catchThrowable(() -> admitted(sleeps, SHORT_BOUND));
 
     assertThat(refused)
         .isInstanceOf(AssertionError.class)
         .hasMessageContaining("\"still running at the bound\"");
-    assertThat(Duration.between(start, Instant.now()))
+    assertThat(Duration.ofNanos(System.nanoTime() - start))
         .isLessThan(SHORT_BOUND.plusSeconds(2));
   }
 
@@ -402,19 +401,17 @@ class LaunchedAppsTest {
   }
 
   private static Path admitted(Path binary, Duration limit) {
-    Instant deadline = Instant.now()
-        .plus(limit);
+    MonotonicDeadline deadline = MonotonicDeadline.after(limit);
     String admittedOutcome = "exit " + EXIT_WITHOUT_ARGUMENTS;
     List<String> outcomes = new ArrayList<>();
     while ((outcomes.isEmpty() || !outcomes.getLast()
-        .equals(admittedOutcome)) && Instant.now()
-        .isBefore(deadline)) {
-      outcomes.add(firstRun(binary, Duration.between(Instant.now(), deadline)));
+        .equals(admittedOutcome)) && deadline.ahead()) {
+      outcomes.add(firstRun(binary, deadline.remaining()));
       if (!outcomes.getLast()
           .equals(admittedOutcome)) {
         System.out.println("admission of " + binary + " refused, attempt " + outcomes.size() + ": " + outcomes.getLast());
-        Duration left = Duration.between(Instant.now(), deadline);
-        ServiceRoutes.sleep(left.isNegative() ? Duration.ZERO : Collections.min(List.of(Duration.ofMillis(100), left)));
+        Duration left = deadline.remaining();
+        ServiceRoutes.sleep(Collections.min(List.of(Duration.ofMillis(100), left)));
       }
     }
     assertThat(outcomes)
@@ -449,10 +446,8 @@ class LaunchedAppsTest {
   }
 
   private void awaitReady(Path executable, int count) throws IOException {
-    Instant deadline = Instant.now()
-        .plusSeconds(10);
-    while (readyCount(executable) < count && Instant.now()
-        .isBefore(deadline)) {
+    MonotonicDeadline deadline = MonotonicDeadline.after(Duration.ofSeconds(10));
+    while (readyCount(executable) < count && deadline.ahead()) {
       ServiceRoutes.sleep(Duration.ofMillis(20));
     }
     assertThat(readinessOf(executable, count))

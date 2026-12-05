@@ -19,8 +19,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -33,6 +35,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 class AppArmorExceptionContainmentEnforcementTest {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
+  private static final String ABSENT = "absent";
   private static final String SEP = "---SEP---";
   private static final String DECOY = "FAKE-DECOY-NOT-REAL-aaaa";
   private static final String RAN = "PAYLOAD-RAN";
@@ -139,17 +142,27 @@ class AppArmorExceptionContainmentEnforcementTest {
   }
 
   private static Path theFirstBootstrapPathInSortedOrderThisHostDoesNotHave() {
-    return BwrapArgvGenerator.pathsThisBootstrapMountsOver()
+    Map<Path, String> mountPoints = new TreeMap<>();
+    for (Path mountPoint : BwrapArgvGenerator.pathsThisBootstrapMountsOver()) {
+      mountPoints.put(mountPoint, stateOf(mountPoint));
+    }
+    assertThat(mountPoints)
+        .containsValue(ABSENT);
+    return mountPoints.entrySet()
         .stream()
-        .filter(mountPoint -> !BwrapArgvGenerator.pathsTheKernelFills()
-            .contains(mountPoint))
-        .filter(mountPoint -> !Files.exists(mountPoint))
-        .sorted()
+        .filter(entry -> entry.getValue()
+            .equals(ABSENT))
+        .map(Map.Entry::getKey)
         .findFirst()
-        .orElseThrow(() -> new AssertionError(
-            "every path of " + BwrapArgvGenerator.pathsThisBootstrapMountsOver()
-                + " exists on this host or is in " + BwrapArgvGenerator.pathsTheKernelFills()
-        ));
+        .orElseThrow();
+  }
+
+  private static String stateOf(Path mountPoint) {
+    if (BwrapArgvGenerator.pathsTheKernelFills()
+        .contains(mountPoint)) {
+      return "filled by the kernel";
+    }
+    return Files.exists(mountPoint) ? "present" : ABSENT;
   }
 
   @Test

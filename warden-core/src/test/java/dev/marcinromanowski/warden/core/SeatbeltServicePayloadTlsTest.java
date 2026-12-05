@@ -69,12 +69,12 @@ class SeatbeltServicePayloadTlsTest {
   }
 
   @Test
-  void rustRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
+  void rustOverItsOwnTunnelRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.rust(), scratch);
   }
 
   @Test
-  void javaRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
+  void javaOnTheIpv4StackRunsUnderTheDecidedGrantsWithOnlyTheDocumentedDifferences(@TempDir Path scratch) throws IOException {
     sameOutputUnderBothProfiles(TlsPayloads.java(), scratch);
   }
 

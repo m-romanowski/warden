@@ -15,11 +15,13 @@ final class ClientStream extends HttpStream.Wrapper {
 
   private final ClientExchange exchange;
   private final BooleanSupplier persistent;
+  private final Runnable answerEnded;
 
-  ClientStream(HttpStream wrapped, ClientExchange exchange, BooleanSupplier persistent) {
+  ClientStream(HttpStream wrapped, ClientExchange exchange, BooleanSupplier persistent, Runnable answerEnded) {
     super(wrapped);
     this.exchange = exchange;
     this.persistent = persistent;
+    this.answerEnded = answerEnded;
   }
 
   @Override
@@ -65,11 +67,13 @@ final class ClientStream extends HttpStream.Wrapper {
   public void succeeded() {
     exchange.ended();
     super.succeeded();
+    answerEnded.run();
   }
 
   @Override
   public void failed(Throwable failure) {
     exchange.ended();
     super.failed(failure);
+    answerEnded.run();
   }
 }
