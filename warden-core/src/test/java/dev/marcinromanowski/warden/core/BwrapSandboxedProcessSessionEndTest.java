@@ -206,7 +206,7 @@ class BwrapSandboxedProcessSessionEndTest {
   }
 
   private BwrapSession session() {
-    return new BwrapSession(scratch.resolve("absent"), null, SandboxTimeouts.defaults(), () -> {},
+    return new BwrapSession(scratch.resolve("absent"), null, SandboxTimeouts.defaults(), BwrapSessions.REMOVED,
         sessionId -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(message -> {}));
   }
 }

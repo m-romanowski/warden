@@ -20,19 +20,15 @@ final class PrivilegedProcesses {
   private static final LongSupplier MONOTONIC = System::nanoTime;
 
   static void run(Path sudo, List<String> command, String standardInput, SandboxTimeouts timeouts) {
-    runPrivileged(sudo, command, standardInput, timeouts, false, PrivilegedProcesses::start);
+    run(sudo, command, standardInput, timeouts, PrivilegedProcesses::start);
   }
 
   static void run(Path sudo, List<String> command, String standardInput, SandboxTimeouts timeouts,
       Function<List<String>, Process> starter) {
-    runPrivileged(sudo, command, standardInput, timeouts, false, starter);
+    requireSuccess(runPrivileged(sudo, command, standardInput, timeouts, false, starter));
   }
 
-  static void runThroughInterrupts(Path sudo, List<String> command, String standardInput, SandboxTimeouts timeouts) {
-    runThroughInterrupts(sudo, command, standardInput, timeouts, PrivilegedProcesses::start);
-  }
-
-  static void runThroughInterrupts(
+  static PrivilegedExit exitThroughInterrupts(
       Path sudo,
       List<String> command,
       String standardInput,
@@ -41,7 +37,7 @@ final class PrivilegedProcesses {
   ) {
     boolean interrupted = Thread.interrupted();
     try {
-      runPrivileged(sudo, command, standardInput, timeouts, true, starter);
+      return runPrivileged(sudo, command, standardInput, timeouts, true, starter);
     } finally {
       if (interrupted || Thread.interrupted()) {
         Thread.currentThread()
@@ -50,7 +46,7 @@ final class PrivilegedProcesses {
     }
   }
 
-  private static void runPrivileged(
+  private static PrivilegedExit runPrivileged(
       Path sudo,
       List<String> command,
       String standardInput,
@@ -69,10 +65,12 @@ final class PrivilegedProcesses {
     int exitCode = throughInterrupts ? awaitExitThroughInterrupts(process, withSudo, timeouts.privilegedCommand())
         : awaitExit(process, withSudo, timeouts.privilegedCommand());
     String output = drain.await(timeouts.privilegedOutputDrain());
-    if (exitCode != 0) {
-      throw new SandboxEstablishmentException(
-          "Privileged command failed (exit=" + exitCode + "): " + withSudo + " output: " + output
-      );
+    return new PrivilegedExit(withSudo, exitCode, output);
+  }
+
+  static void requireSuccess(PrivilegedExit exit) {
+    if (exit.code() != 0) {
+      throw exit.failure();
     }
   }
 

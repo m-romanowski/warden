@@ -366,6 +366,24 @@ class OwnAddressRowScriptTest {
   }
 
   @Test
+  void refusesaWarmUpBesideaReadOnlyDependencyCacheWhoseSharedHomeDoesNotResolveYetSayingSo() throws Exception {
+    Path absent = base.resolve("absent-home");
+    environment.put("GRADLE_USER_HOME", absent.toString());
+    environment.put("GRADLE_RO_DEP_CACHE", absent.resolve("caches")
+        .toString());
+
+    SandboxExecResult result = row("linux", tree.toString(), "--warm");
+    boolean created = Files.exists(tree.resolve("build")) || Files.exists(base.resolve("cache")) || Files.exists(absent);
+
+    assertThat(result)
+        .matches(ran -> ran.exitCode() == 2 && ran.output()
+            .contains(absent.resolve("caches") + " does not resolve yet. Create it, or run without --warm.")
+            && !ran.output()
+            .contains("names another one"))
+        .matches(ran -> !created && stubSilent());
+  }
+
+  @Test
   void refusesaWarmUpBesideaReadOnlyDependencyCacheBeforeItCreatesAnything() throws Exception {
     Path readOnly = Files.createDirectories(base.resolve("ro/modules-2"))
         .getParent();

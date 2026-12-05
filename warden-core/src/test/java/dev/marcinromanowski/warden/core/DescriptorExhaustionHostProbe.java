@@ -58,7 +58,7 @@ final class DescriptorExhaustionHostProbe {
     exited.waitFor();
     SessionEnd end = NoNamespace.endOf(new FakeInitPidfd());
     CloseDiagnostics quiet = CloseDiagnostics.over(message -> {});
-    BwrapSession absent = new BwrapSession(scratch.resolve("absent"), null, SandboxTimeouts.defaults(), () -> {},
+    BwrapSession absent = new BwrapSession(scratch.resolve("absent"), null, SandboxTimeouts.defaults(), BwrapSessions.REMOVED,
         sessionId -> SandboxEndScanOutcome.empty(), quiet);
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "probe", message -> {});
@@ -89,7 +89,7 @@ final class DescriptorExhaustionHostProbe {
     SandboxTimeouts timeouts = SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofMillis(10));
     CloseDiagnostics quiet = CloseDiagnostics.over(message -> {});
-    BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, () -> {},
+    BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, BwrapSessions.REMOVED,
         sessionId -> SandboxEndScanOutcome.empty(), quiet));
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "probe", message -> {});

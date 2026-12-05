@@ -43,20 +43,20 @@ class LaunchHostToolsTest {
     List<List<String>> started = new ArrayList<>();
     Path sudo = Path.of("/opt/root-only/sudo");
 
-    PrivilegedProcesses.run(sudo, List.of("/usr/local/sbin/warden-apparmor-policy", "load", SESSION), "body",
+    PrivilegedProcesses.run(sudo, AppArmorSessionPolicy.loadCommand(SESSION, SandboxTimeouts.defaults()), "body",
         SandboxTimeouts.defaults(), argv -> {
           started.add(argv);
           return endsOnItsInput();
         });
-    PrivilegedProcesses.runThroughInterrupts(sudo, List.of("/usr/local/sbin/warden-apparmor-policy", "unload", SESSION), "",
+    PrivilegedProcesses.exitThroughInterrupts(sudo, AppArmorSessionPolicy.unloadCommand(SESSION, 4000), "",
         SandboxTimeouts.defaults(), argv -> {
           started.add(argv);
           return endsOnItsInput();
         });
 
     assertThat(started)
-        .containsExactly(List.of("/opt/root-only/sudo", "-n", "/usr/local/sbin/warden-apparmor-policy", "load", SESSION),
-            List.of("/opt/root-only/sudo", "-n", "/usr/local/sbin/warden-apparmor-policy", "unload", SESSION));
+        .containsExactly(List.of("/opt/root-only/sudo", "-n", "/usr/local/sbin/warden-apparmor-policy", "load", SESSION, "178000"),
+            List.of("/opt/root-only/sudo", "-n", "/usr/local/sbin/warden-apparmor-policy", "unload", SESSION, "4000"));
   }
 
   @Test

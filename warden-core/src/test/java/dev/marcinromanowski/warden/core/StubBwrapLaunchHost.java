@@ -6,6 +6,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -15,7 +16,7 @@ import java.util.function.Supplier;
 final class StubBwrapLaunchHost implements BwrapLaunchHost {
 
   private final Path sessionsDirectory;
-  private final Runnable unload;
+  private final Supplier<Optional<String>> unload;
   private final Runnable policy;
   private final Supplier<Process> process;
   private final SessionScan scan;
@@ -40,6 +41,11 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
 
   private StubBwrapLaunchHost(Path sessionsDirectory, Runnable unload, Runnable policy, Supplier<Process> process, SessionScan scan,
       ProcessView view, BiFunction<Process, Consumer<String>, SessionEnd> capture) {
+    this(sessionsDirectory, BwrapSessions.removed(unload), policy, process, scan, view, capture);
+  }
+
+  private StubBwrapLaunchHost(Path sessionsDirectory, Supplier<Optional<String>> unload, Runnable policy, Supplier<Process> process,
+      SessionScan scan, ProcessView view, BiFunction<Process, Consumer<String>, SessionEnd> capture) {
     this.view = view;
     this.capture = capture;
     this.sessionsDirectory = sessionsDirectory;
@@ -47,6 +53,11 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
     this.policy = policy;
     this.process = process;
     this.scan = scan;
+  }
+
+  static StubBwrapLaunchHost keptByTheHelper(Path sessionsDirectory, String reason, Runnable policy) {
+    return new StubBwrapLaunchHost(sessionsDirectory, () -> Optional.of(reason), policy, () -> null, _ -> SandboxEndScanOutcome.empty(),
+        ProcFsView.onThisHost(), (_, _) -> NoNamespace.end());
   }
 
   static StubBwrapLaunchHost capturingThrough(Path sessionsDirectory, Runnable unload, Supplier<Process> process,

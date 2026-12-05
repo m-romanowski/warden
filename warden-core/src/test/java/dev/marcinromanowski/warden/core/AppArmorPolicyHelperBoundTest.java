@@ -5,8 +5,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +30,27 @@ class AppArmorPolicyHelperBoundTest {
   private static final String WELL_FORMED_BODY = "  #include <abstractions/base>\n  /** r,\n";
   private static final String TRUST_STORE_BODY =
       "  #include <abstractions/base>\n  #include <abstractions/ssl_certs>\n  /** r,\n";
+
+  @Test
+  void installedHelperIsByteForByteTheOneThisTreesInstallStepWritesForThisUser() throws IOException {
+    Map<String, String> baked = new LinkedHashMap<>();
+    baked.put("SESSIONS_DIRECTORY", BwrapSessionStore.SESSIONS_DIRECTORY.toString());
+    baked.put("POLICY_DIRECTORY", AppArmorSessionPolicy.POLICY_DIRECTORY.toString());
+    baked.put("HELPER_PATH", AppArmorSessionPolicy.POLICY_HELPER.toString());
+    baked.put("PARSER", GeneratedPolicyHelper.INSTALLED_PARSER.toString());
+    baked.put("LOADED_PROFILES", GeneratedPolicyHelper.INSTALLED_PROFILES.toString());
+    baked.put("SYSTEMD_RUN", Files.isExecutable(GeneratedPolicyHelper.INSTALLED_SYSTEMD_RUN)
+        ? GeneratedPolicyHelper.INSTALLED_SYSTEMD_RUN.toString() : "");
+    baked.put("DAEMON_UID", GeneratedPolicyHelper.id("-u"));
+    baked.put("DAEMON_GID", GeneratedPolicyHelper.id("-g"));
+    byte[] rendered = GeneratedPolicyHelper.rendered(GeneratedPolicyHelper.installScript(), baked, Map.of())
+        .getBytes(StandardCharsets.UTF_8);
+
+    byte[] installed = Files.readAllBytes(AppArmorSessionPolicy.POLICY_HELPER);
+
+    assertThat(sha256(installed))
+        .isEqualTo(sha256(rendered));
+  }
 
   @Test
   void loadsAndRemovesExactlyTheThreeProfilesTheSessionIdNames() throws IOException {
@@ -80,9 +106,19 @@ class AppArmorPolicyHelperBoundTest {
   void refusesAnAbstractionOtherThanTheOnesWardenEmits() throws IOException {
     String sessionId = newSessionId();
 
-    SandboxExecResult refused = helper("load", sessionId, "  include <abstractions/snap_browsers>\n  /** r,\n");
-    SandboxExecResult permitted = helper("load", sessionId, WELL_FORMED_BODY);
-    SandboxExecResult trustStore = helper("load", sessionId, TRUST_STORE_BODY);
+    String trustStoreSessionId = newSessionId();
+
+    SandboxExecResult refused;
+    SandboxExecResult permitted;
+    SandboxExecResult trustStore;
+    try {
+      refused = helper("load", sessionId, "  include <abstractions/snap_browsers>\n  /** r,\n");
+      permitted = helper("load", sessionId, WELL_FORMED_BODY);
+      trustStore = helper("load", trustStoreSessionId, TRUST_STORE_BODY);
+    } finally {
+      helper("unload", sessionId, "");
+      helper("unload", trustStoreSessionId, "");
+    }
 
     assertThat(refused)
         .matches(outcome -> outcome.exitCode() != 0);
@@ -90,7 +126,6 @@ class AppArmorPolicyHelperBoundTest {
         .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(trustStore)
         .hasFieldOrPropertyWithValue("exitCode", 0);
-    helper("unload", sessionId, "");
   }
 
   @Test
@@ -144,6 +179,16 @@ class AppArmorPolicyHelperBoundTest {
         });
     assertThat(helper("reload", newSessionId(), WELL_FORMED_BODY).exitCode())
         .isNotZero();
+  }
+
+  private static String sha256(byte[] content) {
+    try {
+      return HexFormat.of()
+          .formatHex(MessageDigest.getInstance("SHA-256")
+              .digest(content));
+    } catch (NoSuchAlgorithmException absent) {
+      throw new IllegalStateException(absent);
+    }
   }
 
   private static String newSessionId() {

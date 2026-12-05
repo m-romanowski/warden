@@ -40,6 +40,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -53,6 +58,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 @Tag("session-sweep")
 class BwrapSessionReleaseEnforcementTest {
 
+  private static final Pattern SESSION_ID = Pattern.compile("[0-9a-f]{32}");
   private static final int LOOPS = 30;
   private static final long RELISTING_CPU_PER_LISTING_LIMIT_MS = 55;
   private static final List<Long> LAUNCH_FAILURE_PAUSES_MICROS = List.of(0L, 100L, 300L, 1000L, 3000L, 10000L, 30000L);
@@ -97,6 +103,18 @@ class BwrapSessionReleaseEnforcementTest {
 
   @TempDir
   private Path scratch;
+
+  private LeftSessions left;
+
+  @BeforeEach
+  void recordTheSessionsLoadedBeforeTheRow() throws IOException {
+    left = LeftSessions.now();
+  }
+
+  @AfterEach
+  void failTheRowThatLeftaSessionOnceItIsReclaimed() throws IOException {
+    left.requireNothingLeft(true);
+  }
 
   @Test
   void failedLaunchLeavesNoLiveTaskCarryingTheSession() throws IOException {
@@ -479,17 +497,49 @@ class BwrapSessionReleaseEnforcementTest {
   }
 
   @Test
-  void payloadThatOutlivesTheUnloadReadsWhatItsRulesDenied() throws Exception {
+  void unloadOfaLiveSessionAnswersCarryingAndItsDenyHolds() throws Exception {
     CapturingLaunchHost host = new CapturingLaunchHost();
-    Path root = Files.createDirectories(scratch.resolve("outlives"));
-    Path decoy = root.resolve("decoy.txt");
-    Files.writeString(decoy, DECOY);
-    Files.writeString(root.resolve("allowed.txt"), "allowed");
-    SandboxLaunchRequest request = SandboxedPayloadRows.request(scratch, "outlives", List.of("/bin/sh", "-c",
-        "while :; do if /bin/cat decoy.txt; then echo; echo decoy-read; else echo decoy-denied; fi;"
-            + " /bin/cat allowed.txt >/dev/null 2>&1 && echo allowed-read; /bin/sleep 0.05; done"), 0,
-        List.of(FilesystemRule.allow(RulePath.tree(root), "markers", AccessKind.READ), FilesystemRule.deny(RulePath.literal(decoy), "decoy",
-            AccessKind.READ)));
+    SandboxLaunchRequest request = decoyRequest("carrying");
+    SandboxedProcess process = launcher(host, _ -> {})
+        .launch(request);
+    Optional<String> kept;
+    List<String> before;
+    List<String> after;
+    List<String> loaded;
+    try {
+      awaitLine(request.logFile()
+          .toPath(), "decoy-denied");
+      before = Files.readAllLines(request.logFile()
+          .toPath());
+
+      kept = AppArmorSessionPolicy.unload(host.sessionId(), SandboxTimeouts.defaults(), TestHostTools.SUDO);
+      SandboxedPayloadRows.pause(Duration.ofSeconds(2));
+      after = Files.readAllLines(request.logFile()
+          .toPath());
+      loaded = LinuxSessionState.wardenProfiles()
+          .stream()
+          .filter(profile -> profile.contains(host.sessionId()))
+          .toList();
+    } finally {
+      process.close();
+    }
+
+    String decider = "warden-unload-decider: " + (initialPidNamespace() ? "D1" : "D");
+
+    assertThat(kept)
+        .hasValueSatisfying(why -> assertThat(why)
+            .contains("exit 75", decider));
+    assertThat(after.subList(before.size(), after.size()))
+        .contains("decoy-denied")
+        .doesNotContain("decoy-read", DECOY);
+    assertThat(loaded)
+        .hasSize(3);
+  }
+
+  @Test
+  void rootRemovalUnderaLiveSessionLiftsItsDenies() throws Exception {
+    CapturingLaunchHost host = new CapturingLaunchHost();
+    SandboxLaunchRequest request = decoyRequest("lifted");
     SandboxedProcess process = launcher(host, _ -> {})
         .launch(request);
     List<String> before;
@@ -498,12 +548,16 @@ class BwrapSessionReleaseEnforcementTest {
     try {
       awaitLine(request.logFile()
           .toPath(), "decoy-denied");
-      awaitLine(request.logFile()
-          .toPath(), "allowed-read");
       before = Files.readAllLines(request.logFile()
           .toPath());
+      AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(host.sessionId());
+      Path stubs = Files.writeString(scratch.resolve("stubs"), Stream.of(names.bwrapProfile(), names.unprivilegedProfile(),
+              names.sessionProfile())
+          .map(name -> "profile " + name + " {\n}\n")
+          .reduce("", String::concat));
 
-      AppArmorSessionPolicy.unload(host.sessionId(), SandboxTimeouts.defaults(), TestHostTools.SUDO);
+      DescriptorExhaustionProbe.requireZero(TestProcesses.run(List.of("/usr/bin/sudo", "-n", "/usr/sbin/apparmor_parser", "-R",
+          stubs.toString())));
       awaitLine(request.logFile()
           .toPath(), "decoy-read");
       after = Files.readAllLines(request.logFile()
@@ -529,6 +583,24 @@ class BwrapSessionReleaseEnforcementTest {
     assertThat(labels)
         .anyMatch(label -> label.startsWith("unconfined"))
         .allMatch(label -> label.isEmpty() || label.startsWith("unconfined"));
+  }
+
+  private SandboxLaunchRequest decoyRequest(String name) throws IOException {
+    Path root = Files.createDirectories(scratch.resolve(name));
+    Path decoy = root.resolve("decoy.txt");
+    Files.writeString(decoy, DECOY);
+    Files.writeString(root.resolve("allowed.txt"), "allowed");
+    return SandboxedPayloadRows.request(scratch, name, List.of("/bin/sh", "-c",
+        "while :; do if /bin/cat decoy.txt; then echo; echo decoy-read; else echo decoy-denied; fi;"
+            + " /bin/cat allowed.txt >/dev/null 2>&1 && echo allowed-read; /bin/sleep 0.05; done"), 0,
+        List.of(FilesystemRule.allow(RulePath.tree(root), "markers", AccessKind.READ), FilesystemRule.deny(RulePath.literal(decoy), "decoy",
+            AccessKind.READ)));
+  }
+
+  private static boolean initialPidNamespace() throws IOException {
+    return Files.readSymbolicLink(Path.of("/proc/self/ns/pid"))
+        .toString()
+        .equals("pid:[4026531836]");
   }
 
   @Test
@@ -703,20 +775,37 @@ class BwrapSessionReleaseEnforcementTest {
 
   @Test
   void closeInJvmThatIsPidOneUnloadsPastTheInitItNeverReaps() throws IOException {
-    String output = probe(List.of("/usr/bin/sudo", "-n", "/usr/bin/unshare", "--pid", "--fork", "--mount-proc", "--kill-child"),
-        "launch-kill-close", Files.createDirectories(scratch.resolve("pid-one"))
-            .toString());
+    String output = "";
+    try {
+      output = probe(List.of("/usr/bin/sudo", "-n", "/usr/bin/unshare", "--pid", "--fork", "--mount-proc", "--kill-child"),
+          "launch-kill-close", Files.createDirectories(scratch.resolve("pid-one"))
+              .toString());
 
-    assertThat(output)
-        .contains("waited true", "closed ")
-        .doesNotContain("kept sandbox session");
-    String sessionId = output.lines()
-        .filter(line -> line.startsWith("closed "))
-        .findFirst()
-        .orElseThrow()
-        .substring("closed ".length());
-    assertThat(LinuxSessionState.wardenProfiles())
-        .noneMatch(profile -> profile.contains(sessionId));
+      assertThat(output)
+          .contains("waited true", "closed ")
+          .doesNotContain("kept sandbox session");
+      String sessionId = output.lines()
+          .filter(line -> line.startsWith("closed "))
+          .findFirst()
+          .orElseThrow()
+          .substring("closed ".length());
+      assertThat(LinuxSessionState.wardenProfiles())
+          .noneMatch(profile -> profile.contains(sessionId));
+    } finally {
+      Optional<String> named = firstSessionNamedIn(output);
+      if (named.isPresent()) {
+        LeftSessions.end(named.get());
+      }
+    }
+  }
+
+  private static Optional<String> firstSessionNamedIn(String output) {
+    return output.lines()
+        .filter(line -> line.startsWith("report ") || line.startsWith("closed "))
+        .map(SESSION_ID::matcher)
+        .filter(Matcher::find)
+        .map(Matcher::group)
+        .findFirst();
   }
 
   @Test

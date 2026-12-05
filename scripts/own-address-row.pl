@@ -46,6 +46,10 @@ my $shared = $ENV{GRADLE_USER_HOME} // "$ENV{HOME}/.gradle";
 my $rocache = $ENV{GRADLE_RO_DEP_CACHE} // "$shared/caches";
 if ($warm && defined $ENV{GRADLE_RO_DEP_CACHE}) {
   my ($ro, $filled) = (Cwd::abs_path($rocache), Cwd::abs_path("$shared/caches"));
+  for ([$rocache, $ro], ["$shared/caches", $filled]) {
+    refuse("--warm beside GRADLE_RO_DEP_CACHE compares $rocache with $shared/caches, and $_->[0] does not resolve yet."
+      . " Create it, or run without --warm.") unless defined $_->[1];
+  }
   refuse("--warm fills the dependency cache $shared/caches, which the calls do not read while GRADLE_RO_DEP_CACHE names"
     . " another one. They still read the wrapper, JDKs, gradle.properties and init scripts from $shared. The row"
     . " refuses the two together.")

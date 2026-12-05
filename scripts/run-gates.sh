@@ -53,6 +53,21 @@ list_session_entries() {
   sudo find /var/lib/warden/sessions -mindepth 1 -maxdepth 1 -printf '%f\0' | quote_each
 }
 
+list_policy_leftovers() {
+  sudo find /var/lib/warden/policy -mindepth 1 -maxdepth 1 \( -name 'session.*' -o -name '*.origin' \) -printf '%f\0' | quote_each
+}
+
+orphans_of() {
+  local entry
+  while read -r entry; do
+    if [[ "${entry}" == session.* ]]; then
+      echo "${entry}"
+    elif [[ "${entry}" =~ ^([0-9a-f]{32})\.origin$ ]] && ! grep -q -- "-${BASH_REMATCH[1]}\$" <<< "$2"; then
+      echo "${entry}"
+    fi
+  done <<< "$1"
+}
+
 count_lines() {
   if [[ -z "$1" ]]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi
 }
@@ -69,14 +84,24 @@ if [[ "$(uname -s)" == "Linux" ]]; then
     echo "leftover. No gate ran."
     exit 2
   fi
-  if [[ -n "${leftover_profiles}" || -n "${leftover_sessions}" ]]; then
+  if ! policy_entries="$(list_policy_leftovers)"; then
+    echo "/var/lib/warden/policy could not be listed, so this run could not tell a leak of its own from a"
+    echo "leftover. No gate ran."
+    exit 2
+  fi
+  leftover_policy="$(orphans_of "${policy_entries}" "${leftover_profiles}")"
+  if [[ -n "${leftover_profiles}" || -n "${leftover_sessions}" || -n "${leftover_policy}" ]]; then
     echo "this guest holds warden state from an earlier run, so a count after a gate could not tell a leak"
     echo "of this run from it. No gate ran."
     while read -r profile; do [[ -z "${profile}" ]] || printf '  profile %q\n' "${profile}"; done <<< "${leftover_profiles}"
     while read -r entry; do
       [[ -z "${entry}" ]] || echo "  session /var/lib/warden/sessions/${entry}"
     done <<< "${leftover_sessions}"
-    echo "Reclaim each through the policy helper, which unloads a session's profiles, then run this again:"
+    while read -r entry; do
+      [[ -z "${entry}" ]] || echo "  policy /var/lib/warden/policy/${entry}"
+    done <<< "${leftover_policy}"
+    echo "Reclaim each through the policy helper, which unloads a session's profiles, then run this again."
+    echo "An unload that answers 75 found a live task of that session: end the carrier first, then run it again:"
     while read -r entry; do
       if [[ -z "${entry}" ]]; then
         continue
@@ -86,10 +111,14 @@ if [[ "$(uname -s)" == "Linux" ]]; then
         echo "  sudo rm -rf /var/lib/warden/sessions/${entry}"
       fi
     done <<< "${leftover_sessions}"
-    grep -oE '^warden-(bwrap|unpriv|sandbox)-[0-9a-f]{32}' <<< "${leftover_profiles}" | grep -oE '[0-9a-f]{32}$' | sort -u \
+    { grep -oE '^warden-(bwrap|unpriv|sandbox)-[0-9a-f]{32}' <<< "${leftover_profiles}" | grep -oE '[0-9a-f]{32}$'
+      grep -oE '^[0-9a-f]{32}\.origin$' <<< "${leftover_policy}" | grep -oE '^[0-9a-f]{32}'; } | sort -u \
       | while read -r id; do
         grep -qx "${id}" <<< "${leftover_sessions}" || echo "  sudo /usr/local/sbin/warden-apparmor-policy unload ${id}"
       done
+    while read -r entry; do
+      [[ "${entry}" != session.* ]] || echo "  sudo rm -rf /var/lib/warden/policy/${entry}"
+    done <<< "${leftover_policy}"
     exit 2
   fi
 fi
@@ -121,8 +150,15 @@ count_after() {
     else
       sessions=unreadable
     fi
-    line="${line} leaked-profiles=${profiles} sessions=${sessions}"
-    [[ "${profiles}" == "0" && "${sessions}" == "0" ]] || leaked=1
+    if entries="$(list_policy_leftovers)"; then
+      work_directories="$(count_lines "$(grep '^session\.' <<< "${entries}")")"
+      origins="$(count_lines "$(grep '\.origin$' <<< "${entries}")")"
+    else
+      work_directories=unreadable
+      origins=unreadable
+    fi
+    line="${line} leaked-profiles=${profiles} sessions=${sessions} work-directories=${work_directories} origins=${origins}"
+    [[ "${profiles}" == "0" && "${sessions}" == "0" && "${work_directories}" == "0" && "${origins}" == "0" ]] || leaked=1
   fi
   echo "${line}"
 }

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -92,4 +93,25 @@ class AppArmorSessionPolicyContractTest {
         );
   }
 
+  @Test
+  void rejectsTheContractThatUnloadedWithoutAskingWhetherTheSessionStillRuns(@TempDir Path tempDirParameter) throws IOException {
+    Path helper = Files.writeString(tempDirParameter.toRealPath()
+        .resolve("helper"), "#!/bin/sh\n# warden-policy-helper-contract: 4\n");
+
+    assertThat(AppArmorSessionPolicy.contractMismatch(helper))
+        .hasValueSatisfying(problem -> assertThat(problem)
+            .contains("declares contract 4", "for contract [5]")
+        );
+  }
+
+  @Test
+  void acceptsTheHelperTheInstallScriptOfThisReleaseWrites(@TempDir Path tempDirParameter) throws IOException {
+    Path helper = Files.writeString(tempDirParameter.toRealPath()
+        .resolve("helper"), GeneratedPolicyHelper.rendered(GeneratedPolicyHelper.installScript(), Map.of("SESSIONS_DIRECTORY", "/s",
+        "POLICY_DIRECTORY", "/p", "HELPER_PATH", "/h", "PARSER", "/a", "LOADED_PROFILES", "/l", "SYSTEMD_RUN", "", "DAEMON_UID", "1",
+        "DAEMON_GID", "1"), Map.of()));
+
+    assertThat(AppArmorSessionPolicy.contractMismatch(helper))
+        .isEmpty();
+  }
 }

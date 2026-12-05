@@ -24,7 +24,7 @@ final class VerdictRig {
   private Process outer = new ScriptedProcess(() -> false, Stream::of);
   private Function<CloseDiagnostics, InitPidfd> pidfd;
   private SessionScan scan = sessionId -> SandboxEndScanOutcome.empty();
-  private Runnable unload = () -> {};
+  private Supplier<Optional<String>> unload = BwrapSessions.REMOVED;
   private Consumer<String> consumer = line -> {};
   private Duration graceful = Duration.ofMillis(100);
   private boolean relay;
@@ -66,7 +66,12 @@ final class VerdictRig {
   }
 
   VerdictRig unload(Runnable given) {
-    unload = given;
+    unload = BwrapSessions.removed(given);
+    return this;
+  }
+
+  VerdictRig keptByTheHelper(String reason) {
+    unload = () -> Optional.of(reason);
     return this;
   }
 

@@ -483,7 +483,7 @@ class BwrapSessionStoreReleaseTest {
     List<String> reported = new ArrayList<>();
 
     BwrapSessionStore.sweep(sessions, (root, lock) -> new BwrapSession(root, lock, SandboxTimeouts.defaults(),
-        () -> unloaded.add(String.valueOf(root.getFileName())),
+        BwrapSessions.removed(() -> unloaded.add(String.valueOf(root.getFileName()))),
         id -> id.equals(kept) ? SandboxEndScanOutcome.carrying(List.of(7001L), "a process would not die") : SandboxEndScanOutcome.empty(),
         CloseDiagnostics.over(reported::add)), reported::add);
 
@@ -514,13 +514,13 @@ class BwrapSessionStoreReleaseTest {
 
     BwrapSessionStore.sweep(sessions, (root, lock) -> {
       if (root.equals(abandoned)) {
-        new BwrapSession(released, releasedLock, SandboxTimeouts.defaults(), () -> {}, _ -> SandboxEndScanOutcome.empty(),
+        new BwrapSession(released, releasedLock, SandboxTimeouts.defaults(), BwrapSessions.REMOVED, _ -> SandboxEndScanOutcome.empty(),
             CloseDiagnostics.over(_ -> {}))
             .close();
       } else {
         acquiredDuringTheSweep.add(String.valueOf(root.getFileName()));
       }
-      return new BwrapSession(root, lock, SandboxTimeouts.defaults(), () -> {}, _ -> SandboxEndScanOutcome.empty(),
+      return new BwrapSession(root, lock, SandboxTimeouts.defaults(), BwrapSessions.REMOVED, _ -> SandboxEndScanOutcome.empty(),
           CloseDiagnostics.over(reported::add));
     }, reported::add, Duration.ofSeconds(5), Set.of(released));
 
@@ -540,7 +540,7 @@ class BwrapSessionStoreReleaseTest {
     IllegalStateException failure = new IllegalStateException("scan failed");
     BwrapSessionLock lock = BwrapSessionLock.tryAcquire(root)
         .orElseThrow();
-    BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), unloads::incrementAndGet, _ -> {
+    BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), BwrapSessions.removed(unloads::incrementAndGet), _ -> {
       throw failure;
     }, CloseDiagnostics.over(_ -> {}));
 
@@ -561,7 +561,7 @@ class BwrapSessionStoreReleaseTest {
     BwrapSessionLock lock = BwrapSessionLock.tryAcquire(root)
         .orElseThrow();
 
-    BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), unloads::incrementAndGet,
+    BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), BwrapSessions.removed(unloads::incrementAndGet),
         _ -> SandboxEndScanOutcome.unreadable("the scan refused"), CloseDiagnostics.over(reported::add));
     session.close();
 
@@ -590,7 +590,7 @@ class BwrapSessionStoreReleaseTest {
       return id.equals(wontDie) ? SandboxEndScanOutcome.carrying(List.of(7001L), "it would not die") : SandboxEndScanOutcome.empty();
     };
     BiFunction<Path, BwrapSessionLock, BwrapSession> holding = (root, lock) -> new BwrapSession(root, lock, SandboxTimeouts.defaults(),
-        () -> {}, scan, CloseDiagnostics.over(reported::add));
+        BwrapSessions.REMOVED, scan, CloseDiagnostics.over(reported::add));
 
     BwrapSessionStore.sweep(sessions, holding, reported::add, Duration.ofMillis(1), Set.of(roots.getFirst()));
 
@@ -623,7 +623,7 @@ class BwrapSessionStoreReleaseTest {
     AtomicInteger scans = new AtomicInteger();
     List<String> reported = new ArrayList<>();
     BiFunction<Path, BwrapSessionLock, BwrapSession> holding = (swept, lock) -> new BwrapSession(swept, lock, SandboxTimeouts.defaults(),
-        () -> {}, _ -> scans.incrementAndGet() == 1 ? SandboxEndScanOutcome.carrying(List.of(7001L), "it would not die")
+        BwrapSessions.REMOVED, _ -> scans.incrementAndGet() == 1 ? SandboxEndScanOutcome.carrying(List.of(7001L), "it would not die")
             : SandboxEndScanOutcome.empty(), CloseDiagnostics.over(reported::add));
 
     BwrapSessionStore.sweep(sessions, holding, reported::add, Duration.ofSeconds(30), kept);
@@ -648,7 +648,7 @@ class BwrapSessionStoreReleaseTest {
 
     BwrapSessionStore.sweep(sessions, (root, lock) -> {
       held.add(String.valueOf(root.getFileName()));
-      return new BwrapSession(root, lock, SandboxTimeouts.defaults(), () -> {}, _ -> SandboxEndScanOutcome.empty(),
+      return new BwrapSession(root, lock, SandboxTimeouts.defaults(), BwrapSessions.REMOVED, _ -> SandboxEndScanOutcome.empty(),
           CloseDiagnostics.over(reported::add));
     }, reported::add);
 

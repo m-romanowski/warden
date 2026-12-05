@@ -10,8 +10,10 @@ the embedder names in `LinuxHostTools`, with `-n` and an empty environment, and 
 helper's word for a load: it reads each session profile's `name` and `mode` from the kernel after
 every load, unload and sweep.
 
-The helper's actions are `load`, `unload` and `dump`, which prints the policy it would load and loads
-nothing, so a test can read the clauses the helper writes. Loading and removing a profile is the whole
+The helper's actions are `load`, `unload`, `unload-initial`, which a transient unit runs for an
+`unload` (below), and `dump`, which prints the policy it would load and loads nothing, so a test can
+read the clauses the helper writes. `load` and `unload` take an optional deadline in milliseconds after
+the session id. Loading and removing a profile is the whole
 of what warden needs privilege for: it needs `CAP_MAC_ADMIN`, while running **under** a loaded
 profile needs none.
 
@@ -57,7 +59,159 @@ whose bytes a machine is pinned to.
 
 > `acceptsTheInstalledHelperThisReleaseGeneratesPolicyFor`,
 > `refusesTheHelperAnOlderReleaseInstalled`,
-> `rejectsTheContractThatStackedTheCallersProfileOverWardensOwnPlumbing`
+> `rejectsTheContractThatStackedTheCallersProfileOverWardensOwnPlumbing`,
+> `rejectsTheContractThatUnloadedWithoutAskingWhetherTheSessionStillRuns`,
+> `acceptsTheHelperTheInstallScriptOfThisReleaseWrites`
+
+## When an unload removes a session's profiles
+
+Removing a session's profiles under a live payload lifts its denies for the rest of its life
+(`rootRemovalUnderaLiveSessionLiftsItsDenies`). So `unload` removes them only when no task carrying one
+of the session's labels is alive, not counting a task in state `Z` or `X`, whichever pid namespace asks,
+and `load` never replaces a loaded name.
+
+| exit | meaning |
+|------|---------|
+| 0    | `unload`: the three profiles are gone, removed by this call or already absent. `load`: loaded and its origin published |
+| 75   | `unload`: a live task carries the session's label, or the session's lock is held by a process that is not the caller |
+| 77   | `unload`: this caller cannot tell. `load` or `unload`: the per-session lock stayed taken until the deadline |
+| 73   | `load` refused, with one stderr line `warden-load-refused: <reason>` (below) |
+| 64   | invalid input (`refusesEveryArgumentThatIsNotShapedLikeItsOwnSessionId`) |
+| other | `load`: the parser's own exit when it fails for any reason but a loaded name. Held by no test |
+| 129, 130, 141, 143 | the helper ended on `HUP`, `INT`, `PIPE` or `TERM`. Once its phase's handlers are in place, its work directory is removed, which the work-directory row below holds for `HUP`, `PIPE` and `TERM` in both phases and no test holds for `INT`. A signal after `mktemp` and before the shell's traps, or after the shell hands over to perl and before perl installs its handlers, ends the helper by the signal and leaves the directory, and the caller sees the same 128 plus the signal, which is held by no test. The helper itself stops where it was, but a parser it started (`-a` or `-R`) and a `systemd-run` unit it handed an unload to keep running after it exits, so they can still load or remove profiles, and the unit decides with its own scan. A load can therefore leave its profiles loaded without an origin, and an unload leaves them as its last finished step or that parser or unit left them. Held by no test |
+
+The reasons of a 73 are:
+
+- `/proc` does not belong to the pid namespace of the caller (`loadFromaPidNamespaceThatKeptTheHostsProcIsRefusedNamingWhy`)
+- the pid namespace of the caller cannot be read, held by no test
+- a profile of this session is already loaded, which `apparmor_parser -a` answers with 239
+  (`loadOveraLiveSessionRacingAnUnloadInItsNamespaceIsRefusedAndTheUnloadKeeps`)
+- the origin could not be published, and what this load loaded is removed
+  (`loadOveraDanglingOriginLinkIsRefusedLeavingNothingLoadedAndTheLinkUnchanged`)
+
+warden keeps the session on 75 and 77, on its close, its sweep, a failed launch and its end verdict
+alike: the profiles stay loaded, the directory stays, and the report says it was kept, never reclaimed
+(`SessionKeptByTheHelperTest`). A live session answers 75 when a step that can see one of its tasks
+decides, and its deny holds:
+
+- D1 in the initial pid namespace (`unloadOfaLiveSessionAnswersCarryingAndItsDenyHolds`,
+  `handUnloadFromTheHostOfaLiveSessionAnswersCarryingFromTheInitialNamespace`)
+- a unit, from any other pid namespace (`handUnloadFromaFreshPidNamespaceKeepsaLiveSessionWithAndWithoutaUnit`)
+- D3 in the pid namespace that loaded the session, which is held by no row
+- step 1 while the session's launcher holds its lock
+  (`unloadWhileaSeparateLauncherHoldsTheSessionLockBetweenItsLoadAndItsStartAnswersFromStepOne`)
+
+It answers 77 when no step can decide, for example from another pid namespace without a unit
+(`handUnloadFromaFreshPidNamespaceKeepsaLiveSessionWithAndWithoutaUnit`) or where its canary is hidden
+(`canaryHiddenByHidepidKeepsaLiveSessionInsteadOfAnsweringFromaScanThatSeesTooLittle`).
+
+Every answer of `unload` ends with a stderr line `warden-unload-decider: <step>`, naming the step that
+decided. The steps run in this order, and a step that cannot decide hands the question to the next:
+
+- **step0.** The kernel's profile list is readable and lists none of the three names: 0, and an origin
+  left behind is removed (`unloadOfAnOriginWhoseProfilesAreGoneAnswersFromStepZeroAndRemovesTheOriginAndTheLock`).
+  An unreadable list counts as loaded. No row holds the unreadable list.
+- **step1.** The session's `<id>.lock` in the store is held by a process that is not an ancestor of the
+  helper: 75 (`unloadWhileaSeparateLauncherHoldsTheSessionLockBetweenItsLoadAndItsStartAnswersFromStepOne`).
+  It is opened without following a link and without blocking
+  (`stepOneOveraFifoaSymlinkaDirectoryOraRootFileReturnsAtOnceAsNoLock`). Only a regular file the
+  daemon user owns counts, which is held by no test: no row holds a lock on a file of another type or
+  owner.
+- **D1.** In the initial pid namespace the helper decides itself, by a scan of every task's label
+  (`handUnloadFromTheHostOfaLiveSessionAnswersCarryingFromTheInitialNamespace`,
+  `forkChainPayloadAnswersCarryingToEveryHandUnloadAndStaysDenied`). It needs its own label to read
+  `unconfined` (`confinedCallerHandsTheDecisionToTheUnitForaDeadSessionAndaLiveOne`), `/proc` to be its
+  own, which is held by no test, and a canary to be visible: a child it forks, closes its lock in, drops
+  to the daemon user and makes non-dumpable, which the scan must list with a readable label
+  (`canaryHiddenByHidepidKeepsaLiveSessionInsteadOfAnsweringFromaScanThatSeesTooLittle`). `hidepid`
+  hides a task by its owner's uid, the mount's `gid=` and the reader's capabilities, and the canary has
+  the payload's uid and is not dumpable, so a `hidepid` that hides the payload from the helper hides the
+  canary too. That holds for `hidepid` alone. A `/proc` whose visibility a security module decides is
+  covered by no test.
+- **D2.** Anywhere else it asks a transient unit, `systemd-run --wait --pipe`, to run `unload-initial`,
+  which is D1 alone in the host's initial pid namespace
+  (`sweepFromaFreshPidNamespaceKeepsaLiveSessionWhoseLockWasAbandoned`,
+  `sessionOfaKilledJvmInAnEndedNamespaceIsReclaimedFromaFreshNamespaceFromTheHostAndFromTheHostWithoutaUnit`).
+  Only the exact last stdout line `warden-unload-verdict: <code>`, read before the caller's own kill at
+  the deadline less 500 ms, counts (`verdictTheUnitPrintsAfterTheCallersKillIsNeverTaken`,
+  `everyNonAnswerFromTheUnitReachesTheOriginAndaVerdictThatIsNotLastIsNotTaken`,
+  `unitThatIgnoresTermIsKilledBeforeTheDeadlineAndTheCallGoesOnToTheOrigin`). A unit's 0 counts only once
+  the caller's own list shows the names gone (`unitAnsweringZeroWhileaNameIsStillListedFallsThroughAndNeverAnswersZero`).
+  The unit is bounded with `RuntimeMaxSec` and stopped with `SIGKILL`, because a helper that traps `TERM`
+  would otherwise decide past its bound (`unitWhoseHelperTrapsTermEndsAtItsBoundBySigkillAndFreesTheLock`).
+  With less than 3 s left no unit starts (`callWithLessThanTheMinimumBudgetLeftStartsNoUnit`).
+- **D3.** The caller's pid namespace is the one `load` recorded in `<id>.origin`, by the namespace id
+  where both have one, else by the inode: the helper then sees every task of the session, which live at
+  or below that namespace (`secondJvmInTheSameNamespaceWithoutaUnitReclaimsTheSessionTheFirstAbandoned`,
+  `launchAndCloseInsideaFreshNamespaceUnloadWithAndWithoutaUnit`).
+- **last.** 77 (`handUnloadFromaFreshPidNamespaceKeepsaLiveSessionWithAndWithoutaUnit`,
+  `twoMoreSweepsFromaFreshPidNamespaceWithoutaUnitKeepTheLiveSession`).
+
+The initial namespace is the one whose `NS_GET_ID` is 4. A kernel without that ioctl answers `ENOTTY`, and
+the helper then compares the namespace's inode with 4026531836 instead
+(`kernelWithoutTheNamespaceIdIoctlIsReadByTheInodeAndDecidesInTheInitialNamespace`).
+
+**The per-session lock.** Every `load`, `unload` and `unload-initial` of one id takes
+`<policy>/locks/<id>`, a root-only file, and `dump` takes none. So no `unload` sees a `load` half done (`unloadDuringaPendingLoadWaitsForItAndDecidesInTheInitialNamespace`,
+`unloadWhileaLoadHoldsTheLockTimesOutAtItsDeadlineAndaLongerOneDecidesAfterTheLoad`). `load` takes it
+after reading the body, loads with `apparmor_parser -a`, which refuses a loaded name, and publishes
+the origin only after that succeeds (`originIsAbsentWhileTheParserLoadsAndPresentOnceTheLoadSucceeded`,
+`loadOveraLiveSessionRacingAnUnloadInItsNamespaceIsRefusedAndTheUnloadKeeps`). An origin it cannot
+publish makes it remove what it loaded (`loadOveraDanglingOriginLinkIsRefusedLeavingNothingLoadedAndTheLinkUnchanged`).
+An `unload` releases the lock around its unit, which takes the same lock. A helper killed while its
+canary lives frees the lock at once (`helperKilledDuringItsScanFreesTheLockAtOnceWhileItsCanaryLives`).
+
+**The deadline.** warden passes the privileged command timeout less 2 s, and the sweep its remaining
+bound, each clamped to 1000 to 600000 ms
+(`helperDeadlineIsThePrivilegedCommandLessTwoSecondsClampedAndTheSweepsIsItsRemainingBoundClamped`).
+The helper reads a value outside that range as its nearer end, and refuses only one that is not a whole
+number (`deadlineAboveTheRangeIsReadAsItsMaximumAndOneBelowAsItsMinimum`).
+
+**The work directory.** The helper removes its `session.*` directory on its end and on `HUP`, `INT`,
+`PIPE` and `TERM`, in its shell phase and in its perl phase, and then exits with 128 plus the signal
+(`workDirectoryIsRemovedOnaNormalEndAndOnTermHupAndPipeInEitherPhaseAndLeftBySigkill`, which sends all
+but `INT`). A signal after `mktemp` and before the shell's traps, or after the hand-over to perl and
+before perl's handlers, ends the helper by the signal and leaves the directory, held by no test. A `HUP`
+its caller ignored stays ignored, and the helper finishes its action
+(`helperWhoseParentIgnoresHupFinishesItsActionWhenaHupArrives`, which sets the ignore after `sudo`).
+sudo-rs 0.2.13 passes that ignore on to the helper and resets a `PIPE` its caller ignored, measured on
+a Linux guest and held by no test, so the helper handles `PIPE` either way. `SIGKILL` leaves the
+directory, and so does every other signal whose default action ends a process and that neither phase
+handles, for example `QUIT`, `ALRM`, `USR1` and `USR2`. No row sends any of them but `SIGKILL`.
+`run-gates.sh` counts what is left.
+
+What will bite you:
+
+- **The helper must run in its caller's pid namespace.** A `LinuxHostTools.sudo` wrapper that runs it
+  elsewhere makes every recorded origin name the wrong namespace, and D3 can then answer 0 while the
+  session lives. No row holds this.
+- **The helper must descend from the JVM that holds the session's lock.** Step 1 takes a held lock for
+  the caller's only when its holder is an ancestor of the helper, so a `LinuxHostTools.sudo` wrapper
+  that starts the helper elsewhere makes every close of warden's own answer 75 and keep. No row holds
+  this. It fails toward a kept session, never a removal.
+- **The caller must be unconfined.** A launcher whose `sudo` inherits its AppArmor profile fails D1's
+  label check and decides only through a unit
+  (`confinedCallerHandsTheDecisionToTheUnitForaDeadSessionAndaLiveOne`). Without a unit every unload
+  keeps, which no row holds.
+- **Every holder of a warden helper grant on the host is trusted like the daemon uid.** An unload by
+  such a holder whose scan completes before the outer bwrap's exec removes the profiles of a session
+  that then runs unconfined for its whole life. The payload cannot do this: sudo refuses inside its user
+  namespace, and the store is not bound into the sandbox. No row holds the window, and a root holder per
+  session would close it.
+- **Without the host's systemd a session is kept, never released.** That covers containers that cannot
+  reach the host's systemd and hosts without `/usr/bin/systemd-run`, where the install step still
+  installs the helper and D2 is never tried. A session such a caller did not launch in its own
+  namespace stays loaded until an unload from the host reclaims it, and a container's private store is
+  listed by no host sweep at all. No row holds the container case.
+- **Every unload scans every task.** No row bounds the cost.
+- **A distribution reload of AppArmor.** On Ubuntu 26.04 a `systemctl reload` and a `systemctl restart`
+  of `apparmor.service` kept a profile loaded the way the helper loads a session's, outside
+  `/etc/apparmor.d`, and its read denied. That was measured once and is held by no row.
+- **Upgrading.** Once the install step of a contract 5 release has run, an older warden release refuses
+  to launch, and a contract 5 release refuses until that install step has run (`rejectsTheContractThatUnloadedWithoutAskingWhetherTheSessionStillRuns`,
+  `acceptsTheHelperTheInstallScriptOfThisReleaseWrites`). A session still live from an older release
+  has no origin, so only an unload from the host's initial pid namespace reclaims it. Upgrade with no
+  live session.
 
 ## The privileged call's output and timeout
 

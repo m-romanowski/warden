@@ -6,12 +6,14 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 record BwrapSession(
     Path root,
     BwrapSessionLock lock,
     SandboxTimeouts timeouts,
-    Runnable unload,
+    Supplier<Optional<String>> unload,
     SessionScan scan,
     CloseDiagnostics diagnostics
 ) implements AutoCloseable {
@@ -20,10 +22,16 @@ record BwrapSession(
   private static final String TOOLS_SUBDIRECTORY = "tools";
 
   BwrapSession(Path root, BwrapSessionLock lock, SandboxTimeouts timeouts, Consumer<String> diagnostics, Path sudo) {
+    this(root, lock, timeouts, diagnostics, sudo, () -> AppArmorSessionPolicy.helperDeadlineMillis(timeouts));
+  }
+
+  BwrapSession(Path root, BwrapSessionLock lock, SandboxTimeouts timeouts, Consumer<String> diagnostics, Path sudo,
+      LongSupplier deadlineMillis) {
     this(root, lock, timeouts, () -> AppArmorSessionPolicy.unload(
         root.getFileName()
             .toString(),
         timeouts,
+        deadlineMillis.getAsLong(),
         sudo
     ), SessionProcesses.onThisHost(), CloseDiagnostics.over(diagnostics));
   }
@@ -76,11 +84,16 @@ record BwrapSession(
       lock.close();
       return keptThoughEmpty;
     }
+    Optional<String> keptByTheHelper;
     try {
-      unload.run();
+      keptByTheHelper = unload.get();
     } catch (RuntimeException | Error unloadFailure) {
       LaunchCleanup.releaseOnto(unloadFailure, lock::close);
       throw unloadFailure;
+    }
+    if (keptByTheHelper.isPresent()) {
+      lock.close();
+      return keptByTheHelper;
     }
     LaunchCleanup.runEach(() -> SandboxSessionDirectories.deleteQuietly(root), lock::close);
     return Optional.empty();

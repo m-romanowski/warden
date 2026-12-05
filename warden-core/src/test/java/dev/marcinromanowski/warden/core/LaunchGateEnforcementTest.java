@@ -22,6 +22,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -48,6 +50,18 @@ class LaunchGateEnforcementTest {
   @TempDir
   private Path scratch;
 
+  private LeftSessions left;
+
+  @BeforeEach
+  void recordTheSessionsLoadedBeforeTheRow() throws IOException {
+    left = LeftSessions.now();
+  }
+
+  @AfterEach
+  void failTheRowThatLeftaSessionOnceItIsReclaimed() throws IOException {
+    left.requireNothingLeft(false);
+  }
+
   @Test
   void launcherKilledWhileItsStartIsHeldRunsNoPayloadThroughTheUnloadOfItsPolicy() throws Exception {
     List<String> ran = new ArrayList<>();
@@ -62,14 +76,24 @@ class LaunchGateEnforcementTest {
       BwrapSession seamed = new BwrapSession(swept.root(), swept.lock(), swept.timeouts(), () -> {
         resumeUntilThePayloadRunsOrTheOuterEnded(held);
         atTheUnload.addAll(labels(root));
-        swept.unload()
-            .run();
+        return swept.unload()
+            .get();
       }, swept.scan(), swept.diagnostics());
       Optional<String> kept = seamed.release();
-      SandboxedPayloadRows.pause(SETTLE);
-      List<String> labels = labels(root);
-      List<Long> left = held.left();
-      held.endWhatIsLeft();
+      List<String> labels;
+      List<Long> left;
+      try {
+        SandboxedPayloadRows.pause(SETTLE);
+        labels = labels(root);
+        left = held.left();
+      } finally {
+        held.endWhatIsLeft();
+        if (kept.isPresent()) {
+          held.outerEndsWithin(END_LIMIT);
+          swept(held.sessionId())
+              .release();
+        }
+      }
       System.out.println("OBSERVED kept " + kept + " at the unload " + distinct(atTheUnload) + " labels " + labels.size() + " "
           + distinct(labels) + " left " + left.size() + " log " + logOf(root));
       if (!labels.isEmpty()) {

@@ -64,11 +64,11 @@ class PrivilegedProcessesTest {
         .interrupt();
     long cpuBefore = threads.getCurrentThreadCpuTime();
 
-    Throwable thrown = catchThrowable(() -> PrivilegedProcesses.runThroughInterrupts(TestHostTools.SUDO, List.of("release"), "",
-        SandboxTimeouts.defaults(), command -> {
+    Throwable thrown = catchThrowable(() -> PrivilegedProcesses.requireSuccess(PrivilegedProcesses.exitThroughInterrupts(TestHostTools.SUDO,
+        List.of("release"), "", SandboxTimeouts.defaults(), command -> {
           started.add(command);
           return quickRelease();
-        }));
+        })));
     Duration cpu = Duration.ofNanos(threads.getCurrentThreadCpuTime() - cpuBefore);
     boolean kept = Thread.interrupted();
 

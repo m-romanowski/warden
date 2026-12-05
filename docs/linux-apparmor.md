@@ -762,10 +762,14 @@ holds the session lock, because a payload that outlives the unload runs unconfin
 shows. That is a statement about payloads and about warden's own events. warden's own init and socat can be left
 unconfined when the launcher dies while the sandbox starts, and a process of the same user can write to the started
 process's input, so it holds against neither. A lock taken by the starting program would make it true of every
-process, and is not taken. One helper call removes all three profiles, after which its tasks read `unconfined` or
+process, and is not taken. Removing all three profiles leaves its tasks reading `unconfined` or
 `unconfined//&warden-unpriv-<id>`, and `warden-unpriv` grants every file, so the payload reads what its rules denied.
-`payloadThatOutlivesTheUnloadReadsWhatItsRulesDenied` holds this by unloading under a live payload, which only a test
-does. So only `BwrapSession.close` unloads, the sweep and a failed launch included. A failed or abandoned launch that
+`rootRemovalUnderaLiveSessionLiftsItsDenies` holds this through a root `apparmor_parser -R`, which only a test does.
+The helper's own `unload` removes nothing while a task of the session lives, whichever pid namespace asks.
+It answers 75 when a step that can see one of its tasks decides (`unloadOfaLiveSessionAnswersCarryingAndItsDenyHolds`),
+and 77 when no step can decide, as from another pid namespace without a unit
+(`handUnloadFromaFreshPidNamespaceKeepsaLiveSessionWithAndWithoutaUnit`).
+[linux-apparmor-policy.md](linux-apparmor-policy.md) names the steps. So only `BwrapSession.close` unloads, the sweep and a failed launch included. A failed or abandoned launch that
 finds no carrier keeps the session while the process it started has not ended, because that process carries no label
 until it is bwrap and could become it after the unload. `BwrapSession.close` first finds the session's processes
 through `/proc`, kills the pid-namespace init first, and waits until no live task carries the id. The namespace is the
@@ -790,7 +794,8 @@ What bites in that scan:
   A JVM in a new pid namespace that kept the old `/proc` would otherwise land its kills on other numbers.
 
 A session that cannot be proved empty is kept: profile and directory stay and a report of its own says the profile stays
-loaded and why. `reclaimed` is reported only after a clean scan and a successful unload. A kept session costs about 584 KB
+loaded and why. `reclaimed` is reported only after a clean scan and a successful unload. An unload the helper answers
+with 75 or 77 keeps the session the same way (`SessionKeptByTheHelperTest`). A kept session costs about 584 KB
 and 0.1 us per exec. A launcher in an AppArmor profile of its own needs a `signal` send rule for the session's labels and
 read on `/proc/*/attr/apparmor/current` and `/proc/*/task/*/attr/apparmor/current`. Without the send it takes the 2 s and
 keeps every session it closes, and without the read it refuses at once and keeps every session it closes. warden gives such

@@ -21,6 +21,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -36,6 +38,18 @@ class LoadedProfilesEnforcementTest {
 
   @TempDir
   private Path scratch;
+
+  private LeftSessions left;
+
+  @BeforeEach
+  void recordTheSessionsLoadedBeforeTheRow() throws IOException {
+    left = LeftSessions.now();
+  }
+
+  @AfterEach
+  void failTheRowThatLeftaSessionOnceItIsReclaimed() throws IOException {
+    left.requireNothingLeft(false);
+  }
 
   @Test
   void twoLaunchersOfOneJvmLaunchingAndClosingFiveHundredRoundsEachNeverFindTheProfileListUnreadable() throws Exception {
@@ -65,10 +79,11 @@ class LoadedProfilesEnforcementTest {
   @Test
   void loadTheKernelDoesNotListIsRefusedWhereTheSameLoadReadAgainstTheKernelPasses() throws IOException {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
+    AppArmorSessionProfileNames same = AppArmorSessionProfileNames.forNewSession();
     Path listsNothing = Files.createDirectories(scratch.resolve("lists-nothing"));
     try {
       Throwable refused = catchThrowable(() -> load(names, listsNothing));
-      Throwable passed = catchThrowable(() -> load(names, LoadedProfiles.ON_THIS_HOST));
+      Throwable passed = catchThrowable(() -> load(same, LoadedProfiles.ON_THIS_HOST));
 
       assertThat(refused)
           .isInstanceOf(SandboxEstablishmentException.class)
@@ -77,6 +92,7 @@ class LoadedProfilesEnforcementTest {
           .isNull();
     } finally {
       AppArmorSessionPolicy.unload(names.sessionId(), SandboxTimeouts.defaults(), TestHostTools.SUDO);
+      AppArmorSessionPolicy.unload(same.sessionId(), SandboxTimeouts.defaults(), TestHostTools.SUDO);
     }
   }
 
@@ -93,7 +109,8 @@ class LoadedProfilesEnforcementTest {
     load(names, LoadedProfiles.ON_THIS_HOST);
     try {
       Throwable refused = catchThrowable(() -> AppArmorSessionPolicy.unload(names.sessionId(), SandboxTimeouts.defaults(),
-          TestHostTools.SUDO, stillLists));
+          AppArmorSessionPolicy.helperDeadlineMillis(SandboxTimeouts.defaults()), TestHostTools.SUDO, stillLists,
+          PrivilegedProcesses::start));
 
       assertThat(refused)
           .isInstanceOf(SandboxEstablishmentException.class)

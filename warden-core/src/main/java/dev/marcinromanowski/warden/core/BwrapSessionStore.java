@@ -74,7 +74,9 @@ final class BwrapSessionStore {
   }
 
   static void sweep(Consumer<String> diagnostics, Path sudo) {
-    sweep(SESSIONS_DIRECTORY, (root, lock) -> new BwrapSession(root, lock, SandboxTimeouts.defaults(), diagnostics, sudo), diagnostics);
+    long deadline = System.nanoTime() + SWEEP_BOUND.toNanos();
+    sweep(SESSIONS_DIRECTORY, (root, lock) -> new BwrapSession(root, lock, SandboxTimeouts.defaults(), diagnostics, sudo,
+        () -> sweepDeadlineMillis(deadline, System.nanoTime())), diagnostics);
   }
 
   static void sweep(
@@ -123,6 +125,10 @@ final class BwrapSessionStore {
       }
     }
     LaunchCleanup.throwIfPresent(LaunchCleanup.carried(firstError, reports.failure()));
+  }
+
+  static long sweepDeadlineMillis(long deadline, long now) {
+    return AppArmorSessionPolicy.clampedDeadlineMillis(Duration.ofNanos(deadline - now));
   }
 
   private static void reclaim(

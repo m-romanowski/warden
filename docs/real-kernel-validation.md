@@ -879,8 +879,8 @@ passes anywhere, which is harmless because it has nothing to run:
 
 1. `<project>:sessionSweepEnforcementGate`, or `<suite>SessionSweepEnforcementGate` for another
    suite, the classes also tagged `session-sweep`, which are `BwrapSessionStoreTest`,
-   `BwrapSessionReleaseEnforcementTest`, `FastExitKernelEnforcementTest` and
-   `SessionEndKernelEnforcementTest`. They sweep abandoned sessions, so every sweep gate of a
+   `BwrapSessionReleaseEnforcementTest`, `FastExitKernelEnforcementTest`,
+   `SessionEndKernelEnforcementTest` and `SessionLivenessEnforcementTest`. They sweep abandoned sessions, so every sweep gate of a
    project runs before its other gates and in its own JVM
 2. `<project>:kernelEnforcementGate`, or `<suite>KernelEnforcementGate`, every other kernel class
    except those tagged `own-address-setup`
@@ -911,8 +911,9 @@ reaches only that namespace: `refusesToHoldaNamespaceItIsNotPid1Of`. It mounts a
 `/tmp`, `/var/crash` and `/var/lib/warden/sessions` before any step, runs every step as the caller,
 and ends the namespace with TERM, `OWN_ADDRESS_ROW_GRACE` seconds (30), then KILL.
 `OWN_ADDRESS_ROW_GRACE` and `OWN_ADDRESS_ROW_SETTLE` take whole seconds from 1 to 300, and
-`OWN_ADDRESS_ROW_LOCK_WAIT`, how long a row waits for the lock (60), from 0 to 3600, where 0 fails
-at once while another row holds it. Any other value is a usage error before the row creates
+`OWN_ADDRESS_ROW_LOCK_WAIT`, how long a row waits for the lock (60), from 0 to 3600. With 0 the
+chain's `flock -w 0` fails at once while another row holds the lock, which is held by no test: the rows
+below hold the value the chain is handed. Any other value is a usage error before the row creates
 anything: `refusesaRowSettingOutsideItsRangeBeforeItCreatesAnything`,
 `handsTheChainaRowSettingAtTheEndsOfItsRange`, `handsTheChainaRowSettingAtTheLowerEndsOfItsRange`.
 
@@ -958,7 +959,9 @@ the root check and before the chain: `warmsTheCacheAfterThePrecheckAndBeforeTheC
 `failsAndNamesaWarmUpThatFailedBeforeTheChain`. It fills the shared home's dependency cache, so the
 row refuses it as a usage error beside a `GRADLE_RO_DEP_CACHE` that does not resolve to that same
 `caches` directory: `refusesaWarmUpBesideaReadOnlyDependencyCacheBeforeItCreatesAnything`,
-`warmsBesideaReadOnlyDependencyCacheThatIsTheSharedHomesOwn`. A tree, home or cache under a path
+`warmsBesideaReadOnlyDependencyCacheThatIsTheSharedHomesOwn`. When either path does not resolve yet,
+as on a shared home that does not exist, the refusal names that path and asks to create it or run
+without `--warm`: `refusesaWarmUpBesideaReadOnlyDependencyCacheWhoseSharedHomeDoesNotResolveYetSayingSo`. A tree, home or cache under a path
 the holder mounts over is refused before anything is created, and an environment record that points
 there is named, never its value, because the calls would not see it:
 `refusesaPathUnderaDirectoryTheRowMountsOverBeforeItCreatesAnything`,
@@ -1143,14 +1146,14 @@ Exit codes:
 | code | meaning                                                                                  |
 |------|------------------------------------------------------------------------------------------|
 | 0    | every executed case passed and no gate leaked                                            |
-| 1    | a case failed, Gradle failed with no failing case recorded, or a gate left a warden profile or session behind |
-| 2    | a guest is absent, stopped or unprovisioned, its marker does not hold, the Linux guest holds warden profiles or sessions from an earlier run or cannot count them, the macOS test payloads could not be installed, the machine is no guest platform, the verdict is given no guest platform, or `WARDEN_GATE_NATIVE=1` off a GitHub-hosted runner |
+| 1    | a case failed, Gradle failed with no failing case recorded, or a gate left a warden profile, session, helper work directory or origin behind |
+| 2    | a guest is absent, stopped or unprovisioned, its marker does not hold, the Linux guest holds warden profiles, sessions, helper work directories or orphan origins from an earlier run or cannot count them, the macOS test payloads could not be installed, the machine is no guest platform, the verdict is given no guest platform, or `WARDEN_GATE_NATIVE=1` off a GitHub-hosted runner |
 | 3    | a kernel class was reported by no gate on that machine, a kernel class meant for that platform executed none of its tests, a kernel class is meant for no guest platform, or nothing executed at all |
 | 4    | `limactl` or `tart` is not installed                                                     |
 
 Both halves copy the tree into a wiped guest directory and run `scripts/run-gates.sh` there. It runs
-the gate tasks one at a time in the order Gradle lists them, and on Linux prints `leaked-profiles=` and
-`sessions=` after each, because a later gate's sweep reclaims what an earlier gate leaked and a single
+the gate tasks one at a time in the order Gradle lists them, and on Linux prints `leaked-profiles=`,
+`sessions=`, `work-directories=` and `origins=` after each, because a later gate's sweep reclaims what an earlier gate leaked and a single
 count at the end would hide it. Then `GateVerdict` prints `ran=`, `skipped=` and `failures=` for every
 project, the total, every failing case and every absent class.
 
@@ -1192,9 +1195,12 @@ reclaim, so a leak stays where the next run finds it.
   shell, so a name such as `x ~` or `$(id)` stays one literal path when pasted: for a session directory
   `sudo /usr/local/sbin/warden-apparmor-policy unload <id> && sudo rm -rf /var/lib/warden/sessions/<id>`,
   for its `<id>.lock` and any other entry a removal by name, and for a profile whose directory is gone
-  the helper's `unload <id>` alone. Run those inside the guest, `limactl shell warden-linux`. The
+  the helper's `unload <id>` alone. It lists the helper's leftover `session.*` work directories and
+  each `<id>.origin` whose profiles are not loaded too, with a removal by name for the first and the
+  helper's `unload <id>` for the second. Run those inside the guest, `limactl shell warden-linux`. The
   helper unloads the session's three profiles and succeeds when they are already gone, so a directory
-  goes only after its profiles.
+  goes only after its profiles. An unload that answers 75 found a live task of that session: end the
+  carrier first, then run it again.
 
 A new script's first direct exec on macOS is slow. On the development host it took 130 ms to 3 s, while the same
 file run again or read through `/bin/sh` took about 5 ms, on an idle JVM as much as

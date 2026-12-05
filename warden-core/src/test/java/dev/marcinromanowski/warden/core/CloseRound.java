@@ -42,7 +42,7 @@ final class CloseRound {
         .withGracefulShutdown(graceful);
     Path root = sessions.resolve(AppArmorSessionProfileNames.forNewSession()
         .sessionId());
-    BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, () -> {},
+    BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, BwrapSessions.REMOVED,
         _ -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(diagnostics)));
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", message -> {});

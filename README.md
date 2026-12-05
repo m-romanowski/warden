@@ -52,7 +52,14 @@ How it differs from the alternatives:
   and x86_64-linux, the build refuses any other archive and downloads nothing
 - on Linux, one root-owned install step per machine before any session can launch:
   `sudo ./scripts/install-apparmor-policy.sh "$(whoami)"` - see
-  [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md)
+  [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md). It needs `/usr/bin/perl`, and
+  `/usr/bin/systemd-run` for an unload from outside the host's initial pid namespace
+- upgrading to helper contract 5: an older release refuses to launch until it is upgraded too, and a session still
+  live from an older release is reclaimed only by an unload from the host's initial pid namespace, so upgrade with no
+  live session. Every holder of a warden helper grant on the host is trusted like the user warden runs as
+- a container that cannot reach the host's systemd keeps the sessions it did not launch until an unload from the host
+  reclaims them. A restarted container keeps the sessions of its previous pid namespace the same way, and no host sweep
+  lists a container's private store
 - on Linux and macOS, native access for warden: start the JVM with `--enable-native-access=ALL-UNNAMED`, or
   `--enable-native-access=dev.marcinromanowski.warden.core` with warden on the module path. warden ends a Linux
   sandbox through a pidfd of its init, and `OsSandboxedProcessLauncher` refuses at construction without it. On macOS

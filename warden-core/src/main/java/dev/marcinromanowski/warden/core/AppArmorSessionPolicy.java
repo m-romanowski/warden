@@ -7,9 +7,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 final class AppArmorSessionPolicy {
@@ -18,13 +20,18 @@ final class AppArmorSessionPolicy {
   static final Path POLICY_DIRECTORY = Path.of("/var/lib/warden/policy");
 
   private static final Path PROCESS_SELF = Path.of("/proc/self");
-  private static final List<String> POLICY_HELPER_CONTRACTS = List.of("4");
+  private static final List<String> POLICY_HELPER_CONTRACTS = List.of("5");
   private static final String CONTRACT_MARKER = "warden-policy-helper-contract:";
   private static final int CONTRACT_SEARCH_LINE_LIMIT = 64;
   private static final String LOAD_ACTION = "load";
   private static final String UNLOAD_ACTION = "unload";
   private static final int WORLD_WRITABLE_MODE_BITS = 0b000_010_010;
   private static final int GROUP_AND_WORLD_MODE_BITS = 0b000_111_111;
+  private static final Duration HELPER_DEADLINE_MARGIN = Duration.ofSeconds(2);
+  static final long MINIMUM_HELPER_DEADLINE_MILLIS = 1000;
+  static final long MAXIMUM_HELPER_DEADLINE_MILLIS = 600000;
+  static final int CARRIER_ALIVE = 75;
+  static final int UNDECIDED = 77;
 
   private AppArmorSessionPolicy() {
   }
@@ -56,17 +63,52 @@ final class AppArmorSessionPolicy {
         Optional.of(names.stackedLabel()),
         namespaceMountPoints
     );
-    PrivilegedProcesses.run(sudo, List.of(POLICY_HELPER.toString(), LOAD_ACTION, names.sessionId()), body, timeouts);
+    PrivilegedProcesses.run(sudo, loadCommand(names.sessionId(), timeouts), body, timeouts);
     LoadedProfiles.requireEnforced(loadedProfiles, names);
   }
 
-  static void unload(String sessionId, SandboxTimeouts timeouts, Path sudo) {
-    unload(sessionId, timeouts, sudo, LoadedProfiles.ON_THIS_HOST);
+  static List<String> loadCommand(String sessionId, SandboxTimeouts timeouts) {
+    return List.of(POLICY_HELPER.toString(), LOAD_ACTION, sessionId, String.valueOf(helperDeadlineMillis(timeouts)));
   }
 
-  static void unload(String sessionId, SandboxTimeouts timeouts, Path sudo, Path loadedProfiles) {
-    PrivilegedProcesses.runThroughInterrupts(sudo, List.of(POLICY_HELPER.toString(), UNLOAD_ACTION, sessionId), "", timeouts);
-    LoadedProfiles.requireAbsent(loadedProfiles, AppArmorSessionProfileNames.of(sessionId));
+  static List<String> unloadCommand(String sessionId, long deadlineMillis) {
+    return List.of(POLICY_HELPER.toString(), UNLOAD_ACTION, sessionId, String.valueOf(deadlineMillis));
+  }
+
+  static long helperDeadlineMillis(SandboxTimeouts timeouts) {
+    return clampedDeadlineMillis(timeouts.privilegedCommand()
+        .minus(HELPER_DEADLINE_MARGIN));
+  }
+
+  static long clampedDeadlineMillis(Duration budget) {
+    return Math.clamp(budget.toMillis(), MINIMUM_HELPER_DEADLINE_MILLIS, MAXIMUM_HELPER_DEADLINE_MILLIS);
+  }
+
+  static Optional<String> unload(String sessionId, SandboxTimeouts timeouts, Path sudo) {
+    return unload(sessionId, timeouts, helperDeadlineMillis(timeouts), sudo);
+  }
+
+  static Optional<String> unload(String sessionId, SandboxTimeouts timeouts, long deadlineMillis, Path sudo) {
+    return unload(sessionId, timeouts, deadlineMillis, sudo, LoadedProfiles.ON_THIS_HOST, PrivilegedProcesses::start);
+  }
+
+  static Optional<String> unload(String sessionId, SandboxTimeouts timeouts, long deadlineMillis, Path sudo, Path loadedProfiles,
+      Function<List<String>, Process> starter) {
+    PrivilegedExit exit = PrivilegedProcesses.exitThroughInterrupts(sudo, unloadCommand(sessionId, deadlineMillis), "", timeouts,
+        starter);
+    return switch (exit.code()) {
+      case 0 -> {
+        LoadedProfiles.requireAbsent(loadedProfiles, AppArmorSessionProfileNames.of(sessionId));
+        yield Optional.empty();
+      }
+      case CARRIER_ALIVE -> Optional.of("the policy helper found a task of the session still alive or its lock held (exit "
+          + CARRIER_ALIVE + "): " + exit.output()
+          .strip());
+      case UNDECIDED -> Optional.of("the policy helper could not tell from where it ran whether a task of the session is alive (exit "
+          + UNDECIDED + "): " + exit.output()
+          .strip());
+      default -> throw exit.failure();
+    };
   }
 
   static void requireInstalled() {
