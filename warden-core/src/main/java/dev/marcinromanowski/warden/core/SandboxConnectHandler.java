@@ -17,31 +17,6 @@ import org.eclipse.jetty.server.handler.ConnectHandler;
 import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.HostPort;
 
-// Gates HTTP CONNECT tunnels (the path a sandboxed process's HTTPS calls take) against the
-// resolved NetworkRule list. Jetty 12's ConnectHandler lives in jetty-server, not jetty-proxy -
-// the CONNECT tunnel mechanism and forward-proxying of plain HTTP requests
-// (SandboxForwardProxyHandler, the delegate handler passed to this class) are separate artifacts
-// in this Jetty version.
-//
-// handleConnect (not handle) is the override point: ConnectHandler.handle already does the
-// CONNECT-method/tunnelSupport dispatch checks before calling handleConnect, so overriding here
-// reuses that logic for free. The decision itself (NetworkDecisions.resolve) is asynchronous - an
-// unmatched host may become a live ask - so this class cannot simply override
-// validateDestination(host, port), whose boolean return has no way to represent "pending". Once a
-// decision is known, ALLOW re-invokes super.handleConnect(...) rather than hand-rolling
-// connectToServer's success path: ConnectHandler's actual tunnel setup (SelectorManager wiring)
-// lives behind a private field with no subclass accessor, so reusing Jetty's own handleConnect is
-// the only way to reach it. validateDestination is primed via a thread-confined flag immediately
-// before that re-entrant call (synchronous within the same call stack, cleared in a finally
-// block) so Jetty's own internal validateDestination call sees the already-resolved answer.
-//
-// Authorization is gated in validateDestination(host, port), not handleAuthentication - the real
-// connect target is computed once, via a single HostPort parse of serverAddress (default port
-// 80), and that exact (host, port) pair is what must be used for the decision, avoiding a
-// mismatch class of bug where
-// a second, differently-defaulted port parse could authorize the wrong port. Denying with a clean
-// 403 (Forbidden) rather than 407 (Proxy Authentication Required) is deliberate too - real HTTP
-// clients interpret 407 as "retry with credentials" rather than "blocked by policy".
 final class SandboxConnectHandler extends ConnectHandler {
 
   private final List<NetworkRule> networkRules;

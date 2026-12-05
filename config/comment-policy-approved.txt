@@ -1,0 +1,3 @@
+# Comments kept against the policy, one per line: <fingerprint>  <reason>
+# The fingerprint is printed by the commentPolicy tasks. Editing the comment changes it, so the
+# reason is asked for again. A claim about behaviour belongs in a test, prose in docs/.

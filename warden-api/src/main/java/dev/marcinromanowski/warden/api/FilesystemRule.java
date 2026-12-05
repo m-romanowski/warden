@@ -1,25 +1,15 @@
 package dev.marcinromanowski.warden.api;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 
 /**
- * An allow/deny rule for filesystem access, matched against a {@link RulePath}.
- * {@code decision=ASK} folds to {@code DENY} at enforcement time - filesystem access is mediated
- * in-kernel, with no synchronous channel to ask an operator mid-syscall.
- *
- * <p>{@link RulePath} carries whether the path is a glob or one exact path, and documents the
- * glob subset that is supported and the constructs that are refused.
- *
- * <p>Three consequences of the translation a caller has to know about, all measured rather than
- * assumed. A pattern ending in {@code "/"} names a directory on Linux, where AppArmor spells a
- * directory that way, and matches nothing at all on macOS, where a canonical path never ends in a
- * separator - so a trailing-slash pattern is a Linux-only rule. A {@code "**"} in the middle of a
- * pattern ({@code "<root>/**&#47;.config"}) does not match the zero-segment case
- * ({@code "<root>/.config"}) on Linux, because AppArmor's {@code "**"} does not match the empty
- * string between two separators - name that case in a rule of its own if it is meant. A leading
- * {@code "**"} needs no such care: the generator emits the zero-segment reading of it for a
- * {@code DENY}.
+ * An allow/deny rule for filesystem access, matched against a {@link RulePath}. A deny beats every
+ * allow it overlaps wherever either is written, and {@code ASK} folds to it. A deny enforceable
+ * only by freezing every directory below its prefix is refused.
  *
  * @param target the path or pattern this rule is matched against
  * @param accessKinds the kinds of access this rule covers, never empty
@@ -33,6 +23,8 @@ public record FilesystemRule(
     String reason
 ) {
 
+  private static final char SEPARATOR = '/';
+
   /** Validates the components above. */
   public FilesystemRule {
     target = Preconditions.nonNull(target, "target");
@@ -42,16 +34,172 @@ public record FilesystemRule(
     }
     decision = Preconditions.nonNull(decision, "decision");
     reason = Preconditions.nonBlank(reason, "reason");
+    requireRootedTarget(target);
+    if (decision.foldsIntoDeny()) {
+      requireDenyCoversWhatItsLastSegmentAbsorbs(target);
+      requireDenyLocksOnlyNamedDirectories(target);
+    }
+    if (decision == Decision.ALLOW_EXCEPTION) {
+      requireTargetNamesOneExactPath(target);
+      requireExceptionReadsTheSameOnBothPlatforms(accessKinds, target);
+    }
+  }
+
+  private static void requireDenyCoversWhatItsLastSegmentAbsorbs(RulePath target) {
+    List<List<GlobToken>> segments = segmentsOf(target.tokens());
+    List<GlobToken> last = segments.getLast();
+    if (!absorbsNamesItDoesNotCover(last) || !someSegmentPinsPosition(segments.subList(0, segments.size() - 1))) {
+      return;
+    }
+    String message = "Unsupported sandbox rule pattern: its last segment carries a \"**\" with a"
+        + " name after it, so the deny reaches every directory that \"**\" absorbs while covering"
+        + " none of them - measured on both platforms, moving one of those directories out of the"
+        + " prefix handed back the denied bytes. Holding it would mean locking every directory below"
+        + " the prefix. Anchor the deny on the filename instead, as \"**/<name>\", or name the"
+        + " subtree with RulePath.tree(<dir>). Pattern: " + target.pattern();
+    throw new SandboxRuleRejectedException(message, target.pattern());
+  }
+
+  private static boolean absorbsNamesItDoesNotCover(List<GlobToken> segment) {
+    int lastRecursiveGlob = segment.lastIndexOf(GlobWildcard.ANY_PATH);
+    return lastRecursiveGlob >= 0 && lastRecursiveGlob < segment.size() - 1;
+  }
+
+  private static boolean someSegmentPinsPosition(List<List<GlobToken>> segments) {
+    return segments.stream()
+        .anyMatch(segment -> !segment.isEmpty() && !spansEveryDepth(segment));
+  }
+
+  private static boolean spansEveryDepth(List<GlobToken> segment) {
+    return segment.size() == 1 && segment.getFirst() == GlobWildcard.ANY_PATH;
+  }
+
+  private static List<List<GlobToken>> segmentsOf(List<GlobToken> tokens) {
+    List<List<GlobToken>> segments = new ArrayList<>();
+    List<GlobToken> current = new ArrayList<>();
+    for (GlobToken token : tokens) {
+      if (isSeparator(token)) {
+        segments.add(List.copyOf(current));
+        current.clear();
+        continue;
+      }
+      current.add(token);
+    }
+    segments.add(List.copyOf(current));
+    return List.copyOf(segments);
+  }
+
+  private static void requireDenyLocksOnlyNamedDirectories(RulePath target) {
+    List<RulePath> written = new ArrayList<>(target.pinnedAncestorDirectories());
+    target.subtreeContainer()
+        .ifPresent(written::add);
+    for (RulePath lock : written) {
+      if (!spansUnboundedDirectories(lock)) {
+        continue;
+      }
+      String message = "Unsupported sandbox rule pattern: a DENY over it holds only while"
+          + " \"" + lock.pattern() + "\" keeps its name, and that name carries a wildcard, so"
+          + " warden would have to refuse writes on every directory it spans - on Linux that is"
+          + " rename, rmdir and mkdir, measured to leave a granted workspace unable to create a"
+          + " directory at all. Anchor the deny on the filename instead, as \"**/<name>\", which"
+          + " covers every depth and locks nothing, or name the directory itself with"
+          + " RulePath.tree(<dir>), whose only lock is that one name. Pattern: " + target.pattern();
+      throw new SandboxRuleRejectedException(message, target.pattern());
+    }
+  }
+
+  private static boolean spansUnboundedDirectories(RulePath lock) {
+    List<List<GlobToken>> segments = segmentsOf(lock.tokens());
+    return segments.getLast()
+        .contains(GlobWildcard.ANY_PATH)
+        || segments.stream()
+            .noneMatch(FilesystemRule::namesSomething);
+  }
+
+  private static boolean namesSomething(List<GlobToken> segment) {
+    return segment.stream()
+        .anyMatch(token -> token instanceof GlobLiteral literal && literal.codePoint() != SEPARATOR);
+  }
+
+  private static void requireTargetNamesOneExactPath(RulePath target) {
+    List<GlobToken> tokens = target.tokens();
+    boolean carriesWildcard = tokens.stream()
+        .anyMatch(GlobWildcard.class::isInstance);
+    boolean namesDirectory = isSeparator(tokens.get(tokens.size() - 1));
+    if (!carriesWildcard && !namesDirectory) {
+      return;
+    }
+    String message = "an ALLOW_EXCEPTION may not carry a wildcard or end in \"/\", because it"
+        + " out-ranks every deny it overlaps. A glob's breadth does not follow from its shape -"
+        + " \"**/*a*\" names one literal character and hands back every credential file whose name"
+        + " holds an \"a\" - so an exception names one exact path and a reviewer of the rule list"
+        + " sees what each one gives back. Write one exception per path:"
+        + " RulePath.literal(\"<dir>/.env.example\")";
+    throw new SandboxRuleRejectedException(message, target.pattern());
+  }
+
+  private static void requireRootedTarget(RulePath target) {
+    List<GlobToken> tokens = target.tokens();
+    if (tokens.getFirst() == GlobWildcard.ANY_PATH) {
+      return;
+    }
+    if (tokens.getFirst() instanceof GlobLiteral first && first.codePoint() == SEPARATOR) {
+      return;
+    }
+    String message = "Unsupported sandbox rule pattern: it does not start at the filesystem root."
+        + " A sandbox rule is matched against the absolute path a process opens, so a relative"
+        + " pattern names nothing on macOS and is silently absent there while Linux reads it as"
+        + " rooted anyway. A leading \"*\" or \"?\" is relative for the same reason - neither crosses"
+        + " the first separator. Write the absolute path, or open with \"**/\" if the rule is meant to"
+        + " match at any depth. Pattern: " + target.pattern();
+    throw new SandboxRuleRejectedException(message, target.pattern());
+  }
+
+  private static void requireExceptionReadsTheSameOnBothPlatforms(Set<AccessKind> kinds, RulePath target) {
+    if (!kinds.contains(AccessKind.EXTERNAL_DIRECTORY) || kinds.contains(AccessKind.READ)) {
+      return;
+    }
+    String message = "an ALLOW_EXCEPTION may not name EXTERNAL_DIRECTORY without READ. That kind"
+        + " means addressable rather than readable, and only macOS has a read operation that narrow"
+        + " - Linux folds it into the letter that reads contents. Since an exception out-ranks the"
+        + " deny it overlaps, the same rule would hand back a denied file's bytes on Linux and its"
+        + " metadata alone on macOS. Name READ if the bytes are meant, or use an ordinary ALLOW if"
+        + " only addressability is.";
+    throw new SandboxRuleRejectedException(message, target.pattern());
+  }
+
+  private static boolean isSeparator(GlobToken token) {
+    return token instanceof GlobLiteral literal && literal.codePoint() == SEPARATOR;
   }
 
   /** An {@code ALLOW} rule for the given access kinds. */
   public static FilesystemRule allow(RulePath target, String reason, AccessKind... kinds) {
-    return new FilesystemRule(target, EnumSet.copyOf(Set.of(kinds)), Decision.ALLOW, reason);
+    return new FilesystemRule(target, namedKinds(kinds), Decision.ALLOW, reason);
   }
 
   /** A {@code DENY} rule for the given access kinds. */
   public static FilesystemRule deny(RulePath target, String reason, AccessKind... kinds) {
-    return new FilesystemRule(target, EnumSet.copyOf(Set.of(kinds)), Decision.DENY, reason);
+    return new FilesystemRule(target, namedKinds(kinds), Decision.DENY, reason);
+  }
+
+  /**
+   * An {@code ALLOW_EXCEPTION} rule for the given access kinds - an allow that out-ranks the denies
+   * it overlaps. The target names one exact path: no wildcard anywhere in it, and no trailing
+   * {@code "/"}. Give back several paths with several rules.
+   *
+   * <p>An exception never reaches a directory, on either platform, whatever the path turns out to
+   * name - a directory's read is a disclosure of the paths inside it, which is what the overlapping
+   * deny is usually hiding. {@link AccessKind#EXTERNAL_DIRECTORY} is the exception to that and
+   * means what it always means, since addressing a directory is not listing it.
+   */
+  public static FilesystemRule exception(RulePath target, String reason, AccessKind... kinds) {
+    return new FilesystemRule(target, namedKinds(kinds), Decision.ALLOW_EXCEPTION, reason);
+  }
+
+  private static Set<AccessKind> namedKinds(AccessKind... kinds) {
+    EnumSet<AccessKind> named = EnumSet.noneOf(AccessKind.class);
+    named.addAll(Arrays.asList(Preconditions.nonNull(kinds, "kinds")));
+    return named;
   }
 
   /** An {@code ALLOW} rule for both {@link AccessKind#READ} and {@link AccessKind#WRITE}. */

@@ -47,8 +47,4 @@ record AppArmorSessionProfileNames(
         .sorted()
         .collect(Collectors.joining(STACK_SEPARATOR));
   }
-
-  String transitionTarget() {
-    return bwrapProfile + STACK_SEPARATOR + unprivilegedProfile + STACK_SEPARATOR + sessionProfile;
-  }
 }

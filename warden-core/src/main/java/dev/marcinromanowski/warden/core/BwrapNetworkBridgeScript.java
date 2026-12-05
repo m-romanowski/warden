@@ -3,40 +3,31 @@ package dev.marcinromanowski.warden.core;
 import java.nio.file.Path;
 import java.util.Optional;
 
-// Generates the in-sandbox shell entrypoint bwrap execs instead of the original command directly:
-// starts a background socat translating the isolated netns's own loopback egress port into the
-// bind-mounted UDS reaching SandboxProxyServer on the host (loopback TCP does not cross network
-// namespace boundaries), optionally a second socat exposing the sandboxed process's own
-// control-plane port back out the same way, waits for both to be ready, then execs the real
-// command. Pure string generation - no filesystem/process side effects here.
-//
-// Nothing here stops the backgrounded socats: the exec replaces the shell that owns them, and they
-// outlive the payload. Their lifetime is the sandbox's pid namespace instead - see
-// BwrapArgvGenerator.
-//
-// socat is named by the absolute path the caller's resolver produced, never by bare name. Inside the
-// sandbox PATH resolves against whatever the bootstrap binds happen to expose, so a bare name would
-// silently pick a different socat than the one the embedder resolved and vouched for, or find none
-// at all on a host that has no distribution socat installed.
 final class BwrapNetworkBridgeScript {
+
+  private static final int CONTROL_PLANE_CONNECTIONS = 4;
+  private static final int CONTROL_PLANE_CONNECT_RETRIES = 30;
+  private static final String CONTROL_PLANE_RECONNECT_DELAY_SECONDS = "0.2";
 
   static final int EGRESS_BRIDGE_PORT = 18080;
 
-  private static final String PROXY_SOCKET_FILE_NAME = BwrapSessionPaths.PROXY_SOCKET_FILE_NAME;
-  private static final String CONTROL_SOCKET_FILE_NAME = BwrapSessionPaths.CONTROL_SOCKET_FILE_NAME;
+  static final String BIT_BUCKET = "/dev/null";
+
   private static final int READINESS_POLL_ATTEMPTS = 40;
   private static final double READINESS_POLL_INTERVAL_SECONDS = 0.25;
 
   private BwrapNetworkBridgeScript() {
   }
 
-  static String generate(Path inSandboxBridgeDirectory, Path socatExecutable, Optional<Integer> controlPlanePort) {
+  static String generate(BwrapSessionPaths sessionPaths, Path socatExecutable, Optional<Integer> controlPlanePort) {
     String socat = shellQuoted(
         Preconditions.nonNull(socatExecutable, "socatExecutable")
             .toString()
     );
-    String proxySocketPath = shellQuoted(inSandboxBridgeDirectory.resolve(PROXY_SOCKET_FILE_NAME));
-    String controlSocketPath = shellQuoted(inSandboxBridgeDirectory.resolve(CONTROL_SOCKET_FILE_NAME));
+    String proxySocketPath = shellQuoted(sessionPaths.inSandboxProxySocket());
+    String controlSocketPath = sessionPaths.inSandboxControlSocket()
+        .map(BwrapNetworkBridgeScript::shellQuoted)
+        .orElse("");
     StringBuilder script = new StringBuilder();
     script.append("#!/bin/sh\n")
         .append("set -e\n\n")
@@ -47,12 +38,25 @@ final class BwrapNetworkBridgeScript {
         .append(proxySocketPath)
         .append(" &\n");
     controlPlanePort.ifPresent(
-        port -> script.append(socat)
-            .append(" UNIX-LISTEN:")
-            .append(controlSocketPath)
-            .append(",fork TCP:127.0.0.1:")
-            .append(port)
-            .append(" &\n")
+        port -> {
+          for (int connection = 0; connection < CONTROL_PLANE_CONNECTIONS; connection++) {
+            script.append("while :; do ")
+                .append(socat)
+                .append(" UNIX-CONNECT:")
+                .append(controlSocketPath)
+                .append(" TCP:127.0.0.1:")
+                .append(port)
+                .append(",retry=")
+                .append(CONTROL_PLANE_CONNECT_RETRIES)
+                .append(",interval=")
+                .append(CONTROL_PLANE_RECONNECT_DELAY_SECONDS)
+                .append(",forever 2>")
+                .append(BIT_BUCKET)
+                .append(" || true; sleep ")
+                .append(CONTROL_PLANE_RECONNECT_DELAY_SECONDS)
+                .append("; done &\n");
+          }
+        }
     );
     script.append('\n')
         .append("ready=0\n")
@@ -62,9 +66,12 @@ final class BwrapNetworkBridgeScript {
         .append(" ]; do\n")
         .append("  if ")
         .append(socat)
-        .append(" -u OPEN:/dev/null TCP:127.0.0.1:")
+        .append(" -u OPEN:")
+        .append(BIT_BUCKET)
+        .append(" TCP:127.0.0.1:")
         .append(EGRESS_BRIDGE_PORT)
-        .append(" 2>/dev/null");
+        .append(" 2>")
+        .append(BIT_BUCKET);
     controlPlanePort.ifPresent(port -> script.append(" && [ -S ")
         .append(controlSocketPath)
         .append(" ]"));
@@ -81,7 +88,9 @@ final class BwrapNetworkBridgeScript {
         .append("  echo \"sandbox network bridge did not become ready in time\" >&2\n")
         .append("  exit 1\n")
         .append("fi\n\n")
-        .append("exec \"$@\"\n");
+        .append("exec ")
+        .append(shellQuoted(sessionPaths.payloadShell()))
+        .append(" -c 'exec \"$0\" \"$@\"' \"$@\"\n");
     return script.toString();
   }
 

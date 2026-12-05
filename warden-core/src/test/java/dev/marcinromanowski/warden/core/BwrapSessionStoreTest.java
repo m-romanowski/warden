@@ -3,21 +3,26 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
 @EnabledOnOs(OS.LINUX)
+@KernelTest
+@Tag("session-sweep")
 class BwrapSessionStoreTest {
 
   private static final int OTHER_WRITE_MODE_BIT = 0b000_000_010;
@@ -30,14 +35,45 @@ class BwrapSessionStoreTest {
 
     try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
       assertThat(modeOf(BwrapSessionStore.SESSIONS_DIRECTORY) & OTHER_WRITE_MODE_BIT)
-          .as("the directory holding every session's bwrap copy must not be world-writable, which"
-              + " is exactly what java.io.tmpdir is")
           .isZero();
       assertThat(session.toolsDirectory())
-          .as("the bwrap copy warden's confinement profile attaches to lives here")
           .isDirectory();
       assertThat(Files.getPosixFilePermissions(session.root()))
           .doesNotContain(PosixFilePermission.OTHERS_WRITE);
+    }
+  }
+
+  @Test
+  void createsTheSessionLockReadableByItsOwnerAloneEvenWhereOneWasLeftBehind() throws IOException {
+    String sessionId = newSessionId();
+    Path lock = BwrapSessionStore.SESSIONS_DIRECTORY.resolve(sessionId + ".lock");
+    Files.writeString(lock, "");
+    Files.setPosixFilePermissions(lock, PosixFilePermissions.fromString("rw-rw-rw-"));
+
+    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
+      assertThat(session.root())
+          .isDirectory();
+      assertThat(Files.getPosixFilePermissions(lock))
+          .containsExactlyInAnyOrder(
+              PosixFilePermission.OWNER_READ,
+              PosixFilePermission.OWNER_WRITE
+          );
+    }
+  }
+
+  @Test
+  void createsEverySessionDirectoryReachableByItsOwnerAlone() throws IOException {
+    String sessionId = newSessionId();
+
+    try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
+      assertThat(List.of(session.root(), session.sessionDirectory(), session.toolsDirectory()))
+          .allSatisfy(directory -> assertThat(Files.getPosixFilePermissions(directory))
+              .containsExactlyInAnyOrder(
+                  PosixFilePermission.OWNER_READ,
+                  PosixFilePermission.OWNER_WRITE,
+                  PosixFilePermission.OWNER_EXECUTE
+              )
+          );
     }
   }
 
@@ -47,7 +83,6 @@ class BwrapSessionStoreTest {
     BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults());
     TestProcesses.run(helperCommand("load", sessionId), "  /** r,\n");
     assertThat(loadedProfileNames())
-        .as("the policy has to reach the kernel for this to be testing anything")
         .contains("warden-sandbox-" + sessionId);
 
     session.close();
@@ -66,8 +101,6 @@ class BwrapSessionStoreTest {
     session.close();
 
     assertThat(session.root())
-        .as("every teardown path closes a session, including the ones that failed before a load, so"
-            + " removing a policy that is already absent has to succeed")
         .doesNotExist();
   }
 
@@ -77,14 +110,11 @@ class BwrapSessionStoreTest {
     stageSession(abandoned);
     TestProcesses.run(helperCommand("load", abandoned), "  /** r,\n");
     assertThat(loadedProfileNames())
-        .as("the abandoned session's profiles have to be loaded for this to be testing anything")
         .contains("warden-sandbox-" + abandoned);
 
     BwrapSessionStore.sweep(_ -> {});
 
     assertThat(loadedProfileNames())
-        .as("a profile whose session is gone stays loaded until the machine reboots, and its"
-            + " attachment path is a userns grant to whoever recreates it")
         .doesNotContain("warden-sandbox-" + abandoned);
     assertThat(BwrapSessionStore.SESSIONS_DIRECTORY.resolve(abandoned))
         .doesNotExist();
@@ -98,14 +128,11 @@ class BwrapSessionStoreTest {
 
     try {
       assertThat(holder.waitFor(2, TimeUnit.SECONDS))
-          .as("the holder must stay alive while the sweep runs")
           .isFalse();
 
       BwrapSessionStore.sweep(_ -> {});
 
       assertThat(root)
-          .as("a sweep that cannot tell a live session from an abandoned one deletes the files of"
-              + " every session another JVM on this machine has open")
           .exists();
     } finally {
       holder.destroyForcibly();
@@ -126,13 +153,11 @@ class BwrapSessionStoreTest {
         String sessionId = newSessionId();
         try (BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults())) {
           assertThat(session.sessionDirectory())
-              .as("a sweep running in another process must not take a live session's files away")
               .isDirectory();
           opened++;
         }
       }
       assertThat(opened)
-          .as("the loop has to actually open sessions for this to be testing anything")
           .isGreaterThan(MINIMUM_SESSIONS_OPENED);
     } finally {
       sweeper.destroyForcibly();
@@ -142,7 +167,7 @@ class BwrapSessionStoreTest {
   }
 
   private static Process sweepAbandonedSessionsUntilKilled() throws IOException {
-    return new ProcessBuilder(
+    return TestProcesses.start(
         List.of(
             "python3", "-c",
             "import fcntl,os,re,shutil,sys\n"
@@ -160,9 +185,7 @@ class BwrapSessionStoreTest {
                 + "    f.close()\n",
             BwrapSessionStore.SESSIONS_DIRECTORY.toString()
         )
-    )
-        .redirectErrorStream(true)
-        .start();
+    );
   }
 
   private static void deleteLockFilesWithNoSessionBesideThem() throws IOException {
@@ -178,7 +201,7 @@ class BwrapSessionStoreTest {
   }
 
   private static Process holdLockUntilKilled(Path lockPath) throws IOException {
-    return new ProcessBuilder(
+    return TestProcesses.start(
         List.of(
             "python3", "-c",
             "import fcntl,sys,time\n"
@@ -187,9 +210,7 @@ class BwrapSessionStoreTest {
                 + "time.sleep(600)\n",
             lockPath.toString()
         )
-    )
-        .redirectErrorStream(true)
-        .start();
+    );
   }
 
   private static Path lockFileOf(String sessionId) {

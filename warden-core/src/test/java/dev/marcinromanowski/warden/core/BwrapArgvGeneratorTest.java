@@ -4,15 +4,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.PathMount;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class BwrapArgvGeneratorTest {
 
   private static final Path SANDBOX_ROOT = Path.of("/workspace");
   private static final Path SESSION_DIRECTORY = Path.of("/session");
   private static final Path TARGET_BINARY = SESSION_DIRECTORY.resolve("target-shell");
+  private static final Path PAYLOAD_SHELL =
+      Path.of("/var/lib/warden/sessions/abc/session/payload-shell");
   private static final Path PROFILE_DIRECTORY = Path.of("/home/agent/.config/tool");
   private static final Path CACHE_DIRECTORY = Path.of("/home/agent/.cache/tool");
   private static final BwrapBridgeMount BRIDGE_MOUNT =
@@ -23,14 +28,34 @@ class BwrapArgvGeneratorTest {
   void emitsNoDeclaredMountArgumentsWhenNoneAreDeclared() {
     List<String> argv = generate(List.of());
 
-    // The only non-try binds left are the essential ones: the target binary read-only, the
-    // sandbox root and the network bridge read-write.
     assertThat(argv)
         .filteredOn("--ro-bind"::equals)
-        .hasSize(1);
+        .hasSize(3);
     assertThat(argv)
         .filteredOn("--bind"::equals)
-        .hasSize(2);
+        .hasSize(1);
+  }
+
+  @Test
+  void bindsThePayloadShellAtItsOwnPathBecauseTheTransitionIsKeyedOnThatPath() {
+    List<String> argv = generate(List.of());
+
+    assertThat(argv)
+        .containsSequence("--ro-bind", PAYLOAD_SHELL.toString(), PAYLOAD_SHELL.toString());
+    assertThat(argv.indexOf(PAYLOAD_SHELL.toString()))
+        .isGreaterThan(rootTmpfsIndex(argv));
+  }
+
+  @Test
+  void bindsTheSessionDirectoryReadOnlySoNothingInsideCanReplaceWhatWardenPutThere() {
+    List<String> argv = generate(List.of());
+
+    assertThat(argv)
+        .containsSequence(
+            "--ro-bind",
+            SESSION_DIRECTORY.toString(),
+            "/run/warden-bridge"
+        );
   }
 
   @Test
@@ -117,12 +142,110 @@ class BwrapArgvGeneratorTest {
   @Test
   void leavesThePayloadOutOfTheInitRoleThatPidNamespaceCreates() {
     assertThat(generate(List.of()))
-        .as("a pid namespace's init ignores any signal it installs no handler for, so a payload"
-            + " made pid 1 would be beyond the reach of a graceful termination request")
         .doesNotContain("--as-pid-1");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "/var/lib/warden/sessions",
+      "/var/lib/warden",
+      "/var/lib/warden/sessions/someone-elses-session",
+      "/var"
+  })
+  void refusesMountThatWouldExposeTheSessionStore(String mountPath) {
+    PathMount mount = PathMount.readWrite(Path.of(mountPath));
+
+    assertThatThrownBy(() -> generate(List.of(mount)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("/var/lib/warden/sessions");
+  }
+
+  private static int rootTmpfsIndex(List<String> argv) {
+    for (int index = 0; index < argv.size() - 1; index++) {
+      if ("--tmpfs".equals(argv.get(index)) && "/".equals(argv.get(index + 1))) {
+        return index;
+      }
+    }
+    throw new AssertionError("no tmpfs over \"/\" in " + argv);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/", "/proc", "/dev", "/tmp", "/etc", "/var/lib/warden/sessions"})
+  void refusesTheSandboxRootThatWouldShadowItsOwnSetup(String root) {
+    assertThatThrownBy(() -> BwrapArgvGenerator.generate(
+        Path.of(root), asThisMachineNamesItBecauseNoOtherPairIsAccepted(Path.of(root)), List.of(), TARGET_BINARY, PAYLOAD_SHELL,
+        BRIDGE_MOUNT, COMMAND
+    ))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("sandbox root " + root);
+  }
+
+  @Test
+  void refusesTheSandboxRootAtEveryNameOneOfItsOwnReservedPathsResolvesTo() {
+    List<Path> resolvedElsewhere = BwrapArgvGenerator.reservedPathsResolvedElsewhere();
+
+    assertThat(resolvedElsewhere)
+        .isNotEmpty();
+    assertThat(resolvedElsewhere)
+        .allSatisfy(resolved -> assertThatThrownBy(() -> generateRootedAt(resolved))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("sandbox root " + resolved)
+        );
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/", "/proc", "/dev", "/tmp", "/var/lib/warden/sessions"})
+  void refusesTheDeclaredMountThatWouldShadowItsOwnSetup(String mount) {
+    assertThatThrownBy(() -> generate(List.of(PathMount.readOnly(Path.of(mount)))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("path mount " + mount);
+  }
+
+  @Test
+  void carriesTheSandboxRootAndMountThatShadowNothing() {
+    List<String> argv = BwrapArgvGenerator.generate(
+        SANDBOX_ROOT, SANDBOX_ROOT, List.of(PathMount.readOnly(PROFILE_DIRECTORY)), TARGET_BINARY,
+        PAYLOAD_SHELL, BRIDGE_MOUNT, COMMAND
+    );
+
+    assertThat(argv)
+        .contains(SANDBOX_ROOT.toString(), PROFILE_DIRECTORY.toString());
+  }
+
+  @Test
+  void bindsTheSandboxRootAtTheNameResolvedOnceAndKeepsTheCallersSpellingAsTheDestination() {
+    Path resolved = Path.of("/resolved/workspace");
+
+    List<String> argv = BwrapArgvGenerator.generate(
+        SANDBOX_ROOT, resolved, List.of(), TARGET_BINARY, PAYLOAD_SHELL, BRIDGE_MOUNT, COMMAND
+    );
+    int at = argv.indexOf(resolved.toString());
+
+    assertThat(at)
+        .isGreaterThan(0);
+    assertThat(argv.get(at - 1))
+        .isEqualTo("--bind");
+    assertThat(argv.get(at + 1))
+        .isEqualTo(SANDBOX_ROOT.toString());
+  }
+
+  private static List<String> generateRootedAt(Path root) {
+    return BwrapArgvGenerator.generate(
+        root, asThisMachineNamesItBecauseNoOtherPairIsAccepted(root), List.of(), TARGET_BINARY, PAYLOAD_SHELL, BRIDGE_MOUNT, COMMAND
+    );
+  }
+
+  private static Path asThisMachineNamesItBecauseNoOtherPairIsAccepted(Path declared) {
+    try {
+      return declared.toRealPath();
+    } catch (IOException unresolvable) {
+      return declared;
+    }
+  }
+
   private static List<String> generate(List<PathMount> pathMounts) {
-    return BwrapArgvGenerator.generate(SANDBOX_ROOT, pathMounts, TARGET_BINARY, BRIDGE_MOUNT, COMMAND);
+    return BwrapArgvGenerator.generate(
+        SANDBOX_ROOT, SANDBOX_ROOT, pathMounts, TARGET_BINARY, PAYLOAD_SHELL, BRIDGE_MOUNT, COMMAND
+    );
   }
 }

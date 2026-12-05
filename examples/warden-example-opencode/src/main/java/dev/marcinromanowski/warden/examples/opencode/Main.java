@@ -14,10 +14,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Optional;
 
-// Sandboxes a real OpenCode (https://opencode.ai) install to show warden wrapping a non-trivial
-// third-party CLI with a realistic filesystem+network rule set. Needs a real `opencode` executable
-// and, to do anything beyond print its version, real provider API credentials of your own.
-// Run it: ./gradlew :examples:warden-example-opencode:run
 public final class Main {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
@@ -27,28 +23,18 @@ public final class Main {
   }
 
   public static void main(String[] args) throws IOException {
-    Path opencodeExecutable = resolveOpencodeExecutable(args);
-    // toRealPath() matters here: on macOS, the system temp directory commonly lands under
-    // /var/folders/..., itself a symlink to /private/var/folders/... - Seatbelt enforces against
-    // the kernel-resolved canonical path, not the symlinked one, so a rule built from the raw
-    // path would silently never match.
+    Path opencodeExecutable = resolveOpencodeExecutable(args)
+        .toRealPath();
     Path workspace = Files.createTempDirectory("warden-example-opencode-")
         .toRealPath();
     Path logFile = workspace.resolve("output.log");
 
     SandboxLaunchRequest request = SandboxLaunchRequest.command(opencodeExecutable.toString(), "--version")
         .sandboxRoot(workspace)
-        // Sets the child's own cwd inside the granted workspace - left unset, it would inherit
-        // this JVM's own cwd, which the sandbox has no rule for at all.
         .workingDirectory(workspace.toFile())
         .logFile(logFile.toFile())
-        // Rule order is priority order (first = highest priority) - the denies must be listed
-        // before the broader allow they're meant to carve exceptions out of.
         .filesystemRule(FilesystemRule.denyRead(RulePath.glob("**/.env*"), "example: never let a credential file be read"))
         .filesystemRule(FilesystemRule.denyRead(RulePath.glob("**/id_rsa*"), "example: never let an SSH private key be read"))
-        // Execute is a grant of its own, and the standard system locations the sandbox bootstraps
-        // are the only ones a binary runs from without it - so an executable resolved from anywhere
-        // the embedder chose needs this rule or it fails to start at all.
         .filesystemRule(
             FilesystemRule.allow(
                 RulePath.literal(opencodeExecutable),
@@ -82,7 +68,7 @@ public final class Main {
         .orElseGet(() -> resolveFromPath("opencode")
             .orElseThrow(() -> new IllegalStateException(
                 "opencode not found on PATH and no " + OPENCODE_PATH_FLAG + " argument was given -"
-                    + " install OpenCode (see this module's README) or pass " + OPENCODE_PATH_FLAG
+                    + " install OpenCode from https://opencode.ai or pass " + OPENCODE_PATH_FLAG
                     + " <path>."
             )));
   }

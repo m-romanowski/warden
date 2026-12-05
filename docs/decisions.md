@@ -1,0 +1,107 @@
+# Decisions
+
+What was chosen, what it cost, and what was rejected and why. A decision is here because a reader
+changing this code would otherwise make it again.
+
+## A caller's deny is never out-ranked by warden's own grant
+
+Rejected: writing warden's own clauses as `priority=1 <session>/** mrwix`, so its control plane
+survives a caller's broad deny. That lets a confined process copy `/bin/dash` into the session
+directory and execute it while the caller's `deny /tmp/** wx,` is in force.
+
+A generated profile is an addition to the caller's policy, not an override of part of it. So a caller
+rule that would out-rank one of warden's own clauses refuses the launch instead, naming the path,
+which the caller can act on. Clauses warden derives from a caller's deny, such as its locks, are that
+deny's own cost. Of the clauses warden writes for itself, the one that beats a caller's rule is its
+deny over the encrypted-home private region on Linux: an allow naming the region is refused, and one
+reaching it only through a wildcard is carried and loses there without a word, see
+[limits.md](limits.md). `ALLOW_EXCEPTION` remains the one decision that out-ranks a deny, and the
+caller writes it themselves.
+
+> `refusesTheCallerDenyThatCoversWhatWardenItselfNeeds`,
+> `refusesTheCallerExceptionOverWhatWardenNeedsBecauseItOutRanksWardensOwnClauses`
+
+## The ancestor lock is charged by every deny, whatever kinds it names
+
+A deny naming only `EXECUTE` or `LOCK` still refuses renaming the directories its pattern pins. That
+is wider than a reader expects, and it stays, because both ways of narrowing it were unsound:
+
+- **asking whether any write grant in the caller's list reaches past the pattern's prefix.** That
+  question cannot see what the distribution abstractions the Linux profile includes grant
+- **asking whether the deny's own kinds leave the matched file renamable.** Another rule in the same
+  list decides that. A filename-anchored read deny beside an `EXECUTE` deny refused every file-level
+  route to the program, and one rename of its directory ran it
+
+Whether a given lock buys anything is a question about the whole rule list, which one rule cannot
+answer. The open cost this leaves is recorded in [deny-spellings.md](deny-spellings.md).
+
+> `executeDenyHoldsWhereTheWriteGrantNamesDirectoriesOnly`,
+> `refusesTheDenyEnforceableOnlyByFreezingEveryDirectoryWhateverKindItNames`
+
+## The hard-link disclosure is accepted, not closed
+
+A second hard link to a denied file reads it out on both platforms, because a path blacklist cannot
+see a second name for one inode. The matrix states the disclosure rather than asserting a protection
+warden does not have.
+
+Rejected:
+
+- **a scan that emits a deny per name found** closes it at no functional cost but walks every bound
+  tree at every launch, 28 seconds on a workspace of 881,956 entries
+- **`st_nlink` as a cheap trigger for that scan** answers about names while policy matches paths, is
+  unsound against a process outside the sandbox, and fires on ordinary workspaces: after one
+  `git clone --local` leaves 4,304 of 4,329 files under `.git` with a second name outside every
+  bound tree
+- **Landlock**, which matches the inode rather than the path and closes both the pre-existing link
+  and one planted after launch. In an inode-exclusive configuration ordinary tools break: `git init`
+  cannot write its own config, `cc` cannot link, `sed -i` cannot create its temp file. Any directory
+  rule carrying `READ_FILE` reopens the hole
+- **a `fanotify` inode mark**, which closes both routes at no functional cost, needs `CAP_SYS_ADMIN`
+  and a second root daemon per session, and fails open when that daemon dies
+
+## A second path to one directory is open
+
+A `mount --bind` gives one directory two paths that each resolve to themselves, with `st_nlink` at 1.
+A caller who declares a `PathMount` over the second name hands the payload a route to denied bytes,
+for reads and for writes.
+
+Rejected: a guard comparing `dev` plus `ino` along ancestor chains. It misses five shapes, including
+a deny spelled with the second name while the mount carried the first, and one where its verdict
+depended on the order mounts were declared in.
+
+A mechanism that would answer it composes `(dev, fsroot)` from the mount table and canonicalises the
+deny and the mount, not one of them. `/proc/self/mountinfo` has no source-path field, so the
+composition needs the deepest enclosing entry, octal unescaping of the root field, overmount
+resolution by mount id, and a refusal wherever no host path composes. macOS has no such table, and an
+unprivileged caller can mount a `tmutil` snapshot to get a second path at a different device.
+
+## The privileged-command timeout is one fixed default a caller can override
+
+The default is one constant, `SandboxTimeouts.DEFAULT_PRIVILEGED_COMMAND`, not a value computed from
+the rule list. The slow privileged call is the AppArmor policy load, and nothing in a rule list
+predicts what it costs: its compile time follows the deny pattern set against the allow tree rather
+than the number of clauses, and it is non-monotonic, so a strict subset of a deny list can compile
+slower than the whole list. A limit computed from the rules would claim a precision nobody has, so
+one fixed default sits above the policy loads that were measured.
+
+It is overridable because the cost belongs to the caller's own patterns and the machine they run on,
+neither of which warden can see. A caller whose launch fails on this timeout while the policy loads
+raises it with `SandboxTimeouts.withPrivilegedCommand`, above the load they measured for that rule
+list on that kind of machine.
+
+> `privilegedCommandDefaultClearsMeasuredPolicyLoad` holds that the default is above one minute,
+> `requestBuiltWithoutTimeoutsGetsTheDefaults` that a request built without timeouts carries the
+> defaults, and `overridingOneLeavesTheOthersAtTheirDefaults` that the override leaves the
+> graceful-shutdown default as it was
+
+## Claims with no test behind them
+
+Every cost and outcome on this page that no test above holds is a measurement, and nothing fails
+when it changes: the `priority=1` escape, the scan's cost and the `git clone --local` count,
+the Landlock and `fanotify` outcomes, the five shapes the `dev` and `ino` guard missed, the `tmutil`
+snapshot, and the policy load's compile cost following the deny pattern set non-monotonically. The
+default's test holds that it exceeds one minute, not that it clears any load measured.
+
+## A comment is not a contract
+
+See [comment-policy.md](comment-policy.md).

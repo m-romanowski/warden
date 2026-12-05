@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Runs every gate task of the tree this script sits in, one at a time and in the order Gradle lists them,
+# on this machine, then judges the run. On Linux it counts warden's AppArmor profiles and session entries
+# before the first gate and after each, because a later gate's sweep reclaims what an earlier one leaked.
+# Exit 0 when every case passed and nothing leaked, 1 when a case failed, Gradle failed or a gate leaked,
+# 2 when this is no guest platform, when the guest holds warden state from an earlier run or when that
+# state cannot be counted, 3 when a kernel class was reported by no gate, executed none of its tests on
+# the platform it is meant for or is meant for no guest platform, or when nothing executed at all.
+# See docs/real-kernel-validation.md
+set -uo pipefail
+
+TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LOG="${TMPDIR:-/tmp}/warden-verify.log"
+VERDICT_JAR="${TREE}/build-logic/kernel-guard/build/libs/kernel-guard.jar"
+cd "${TREE}" || exit 1
+
+case "$(uname -s)" in
+  Linux) platform=LINUX ;;
+  Darwin) platform=MAC ;;
+  *)
+    echo "$(uname -s) is no guest platform"
+    exit 2
+    ;;
+esac
+
+quote_each() {
+  local entry
+  while IFS= read -r -d '' entry; do
+    printf '%q\n' "${entry}"
+  done
+}
+
+list_session_entries() {
+  sudo find /var/lib/warden/sessions -mindepth 1 -maxdepth 1 -printf '%f\0' | quote_each
+}
+
+count_lines() {
+  if [[ -z "$1" ]]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi
+}
+
+if [[ "$(uname -s)" == "Linux" ]]; then
+  if ! leftover_profiles="$(sudo aa-status --json 2> /dev/null \
+    | python3 -c "import json,sys; print('\n'.join(sorted(p for p in json.load(sys.stdin).get('profiles', {}) if 'warden' in p)))" 2> /dev/null)"; then
+    echo "sudo aa-status --json gave no profile list, so this run could not tell a leak of its own from a"
+    echo "leftover. No gate ran."
+    exit 2
+  fi
+  if ! leftover_sessions="$(list_session_entries)"; then
+    echo "/var/lib/warden/sessions could not be listed, so this run could not tell a leak of its own from a"
+    echo "leftover. No gate ran."
+    exit 2
+  fi
+  if [[ -n "${leftover_profiles}" || -n "${leftover_sessions}" ]]; then
+    echo "this guest holds warden state from an earlier run, so a count after a gate could not tell a leak"
+    echo "of this run from it. No gate ran."
+    while read -r profile; do [[ -z "${profile}" ]] || printf '  profile %q\n' "${profile}"; done <<< "${leftover_profiles}"
+    while read -r entry; do
+      [[ -z "${entry}" ]] || echo "  session /var/lib/warden/sessions/${entry}"
+    done <<< "${leftover_sessions}"
+    echo "Reclaim each through the policy helper, which unloads a session's profiles, then run this again:"
+    while read -r entry; do
+      if [[ -z "${entry}" ]]; then
+        continue
+      elif [[ "${entry}" =~ ^[0-9a-f]{32}$ ]]; then
+        echo "  sudo /usr/local/sbin/warden-apparmor-policy unload ${entry} && sudo rm -rf /var/lib/warden/sessions/${entry}"
+      else
+        echo "  sudo rm -rf /var/lib/warden/sessions/${entry}"
+      fi
+    done <<< "${leftover_sessions}"
+    grep -oE '^warden-(bwrap|unpriv|sandbox)-[0-9a-f]{32}' <<< "${leftover_profiles}" | grep -oE '[0-9a-f]{32}$' | sort -u \
+      | while read -r id; do
+        grep -qx "${id}" <<< "${leftover_sessions}" || echo "  sudo /usr/local/sbin/warden-apparmor-policy unload ${id}"
+      done
+    exit 2
+  fi
+fi
+
+: > "${LOG}"
+trap './gradlew --stop > /dev/null 2>&1' EXIT
+
+gates="$(./gradlew --console=plain enforcementGate --dry-run 2>> "${LOG}" \
+  | sed -n 's/^\(:[^ ]*EnforcementGate\) SKIPPED$/\1/p')"
+if [[ -z "${gates}" ]]; then
+  echo "no gate task listed, see ${LOG}"
+  exit 1
+fi
+
+gradle_status=0
+leaked=0
+for gate in ${gates}; do
+  ./gradlew --console=plain "${gate}" >> "${LOG}" 2>&1
+  status=$?
+  [[ "${status}" -eq 0 ]] || gradle_status=1
+  line="${gate} exit=${status}"
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    profiles="$(sudo aa-status --json 2> /dev/null \
+      | python3 -c "import json,sys; print(len([p for p in json.load(sys.stdin).get('profiles', {}) if 'warden' in p]))" \
+        2> /dev/null)" || profiles=unreadable
+    if listing="$(list_session_entries)"; then
+      sessions="$(count_lines "${listing}")"
+    else
+      sessions=unreadable
+    fi
+    line="${line} leaked-profiles=${profiles} sessions=${sessions}"
+    [[ "${profiles}" == "0" && "${sessions}" == "0" ]] || leaked=1
+  fi
+  echo "${line}"
+done
+
+echo "compile-errors=$(grep -c 'error:' "${LOG}" || true)"
+echo "platform=${platform}"
+java -cp "${VERDICT_JAR}" dev.marcinromanowski.warden.kernelguard.GateVerdict "${TREE}" "${platform}" "${gradle_status}"
+verdict=$?
+if [[ "${verdict}" -ne 0 ]]; then
+  exit "${verdict}"
+fi
+if [[ "${leaked}" -ne 0 ]]; then
+  echo "a gate left a warden profile or session behind, or the count after it could not be taken"
+  exit 1
+fi
+exit 0

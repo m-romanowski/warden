@@ -23,6 +23,12 @@ public record NetworkRule(
     port = Preconditions.nonNull(port, "port");
     port.ifPresent(value -> Preconditions.validPort(value, "port"));
     decision = Preconditions.nonNull(decision, "decision");
+    if (decision == Decision.ALLOW_EXCEPTION) {
+      throw new IllegalArgumentException(
+          "ALLOW_EXCEPTION is a filesystem decision - the parser refuses priority= on a network rule,"
+              + " and every network consumer here would read it as a refusal"
+      );
+    }
     reason = Preconditions.nonBlank(reason, "reason");
   }
 

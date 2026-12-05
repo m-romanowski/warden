@@ -5,13 +5,20 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 final class BwrapSessionStore {
 
   static final Path SESSIONS_DIRECTORY = Path.of("/var/lib/warden/sessions");
+
+  private static final FileAttribute<Set<PosixFilePermission>> OWNER_ONLY =
+      PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
   private static final Object SWEEP_MONITOR = new Object();
   private static boolean swept;
@@ -25,17 +32,19 @@ final class BwrapSessionStore {
     BwrapSessionLock lock = acquireLock(root);
     BwrapSession session = new BwrapSession(root, lock, timeouts);
     try {
-      Files.createDirectory(root);
-      Files.createDirectory(session.sessionDirectory());
-      Files.createDirectory(session.toolsDirectory());
+      createOwnerOnlyDirectory(root);
+      createOwnerOnlyDirectory(session.sessionDirectory());
+      createOwnerOnlyDirectory(session.toolsDirectory());
       return session;
     } catch (IOException | RuntimeException e) {
-      // The directory is this call's own to remove: nothing else can be holding it, because holding
-      // it means holding the lock this call took before there was a directory at all.
       SandboxSessionDirectories.deleteQuietly(root);
       lock.close();
       throw new SandboxEstablishmentException("Failed to create sandbox session directory " + root, e);
     }
+  }
+
+  private static void createOwnerOnlyDirectory(Path directory) throws IOException {
+    Files.createDirectory(directory, OWNER_ONLY);
   }
 
   static void abandon(BwrapSession session) {

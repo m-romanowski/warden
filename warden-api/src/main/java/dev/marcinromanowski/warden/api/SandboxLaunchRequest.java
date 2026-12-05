@@ -19,8 +19,10 @@ import java.util.Set;
  *     the launching JVM's own
  * @param environmentVariables environment variables to set on the child process
  * @param logFile where the child process's stdout/stderr are redirected
- * @param filesystemRules filesystem allow/deny rules, in priority order (first entry wins)
- * @param networkRules network egress allow/deny rules, in priority order (first entry wins)
+ * @param filesystemRules filesystem allow/deny rules, in any order - a {@code DENY} wins over
+ *     every {@code ALLOW} it overlaps on both platforms, and {@code ALLOW_EXCEPTION} is the only
+ *     decision that out-ranks a {@code DENY}
+ * @param networkRules egress allow/deny rules, in priority order, first entry wins
  * @param sandboxRoot the workspace root the sandbox is scoped around
  * @param pathMounts host paths made reachable inside the sandbox alongside the sandbox root, in
  *     the order they were declared - a mount nested inside the sandbox root is allowed even though
@@ -28,8 +30,8 @@ import java.util.Set;
  *     mount equal to or above the sandbox root is rejected because it would shadow the root itself
  * @param controlPlaneHint a hint URI for a control-plane endpoint the child process exposes, if
  *     any - see {@link SandboxedProcess#controlPlaneUri()} for why the resolved URI can differ
- * @param networkAskHandler resolves an unmatched network-egress request live, if supplied
- * @param timeouts how long the sandbox waits at each point where it can wait forever
+ * @param networkAskHandler resolves an unmatched egress request live, if supplied
+ * @param timeouts how long the sandbox waits where it could wait forever
  */
 public record SandboxLaunchRequest(
     List<String> command,

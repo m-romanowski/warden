@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
+import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 @EnabledOnOs(OS.LINUX)
+@KernelTest
 class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
@@ -62,17 +64,13 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, Optional.empty(), "sleep 60")) {
       namespace = awaitSessionNamespace(process, logFile);
       assertThat(bridgesIn(namespace))
-          .as("the bridge must be running for this test to assert anything about it")
           .isNotEmpty();
       process.destroyForcibly();
       assertThat(process.waitFor(LAUNCH_TIMEOUT))
-          .as("the sandboxed process did not terminate in time")
           .isTrue();
     }
 
     assertThat(remainingMembersOf(namespace))
-        .as("a forcible teardown leaves nothing in the sandbox running to do the cleaning up, so"
-            + " nothing may depend on something in there having done it")
         .isEmpty();
   }
 
@@ -93,18 +91,13 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
 
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, Optional.empty(), probe)) {
       assertThat(process.waitFor(LAUNCH_TIMEOUT))
-          .as("the sandboxed process did not terminate in time")
           .isTrue();
     }
 
     String output = Files.readString(logFile);
     assertThat(output)
-        .as("a pid the host is running has to name nothing inside the sandbox, so what keeps a"
-            + " signal from reaching a host process is the pid namespace and not a loaded policy")
         .contains(HOST_PID_RESULT + "=1");
     assertThat(output)
-        .as("signalling is not refused wholesale in there - the sandbox's own init answers, which is"
-            + " what makes the refusal above a statement about the pid space")
         .contains(SANDBOX_PID_RESULT + "=0");
   }
 
@@ -118,14 +111,10 @@ class OsSandboxedProcessLauncherLinuxProcessLifetimeTest {
     try (SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, controlPlaneHint, "sleep 3")) {
       String namespace = awaitSessionNamespace(process, logFile);
       assertThat(bridgesIn(namespace))
-          .as("every bridge this session asked for must be running while the payload is, or the"
-              + " count taken after it exits proves nothing")
           .hasSize(expectedBridgeCount);
-      assertThat(process.waitFor(LAUNCH_TIMEOUT))
-          .as("the sandboxed process did not terminate in time, output so far: %s", Files.readString(logFile))
-          .isTrue();
+      assertThat(new LaunchCompletion(process.waitFor(LAUNCH_TIMEOUT), Files.readString(logFile)))
+          .hasFieldOrPropertyWithValue("finished", true);
       assertThat(remainingMembersOf(namespace))
-          .as("the payload has exited, so the session is over and nothing it started may outlive it")
           .isEmpty();
     }
   }

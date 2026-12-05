@@ -6,10 +6,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.function.Function;
 
-// Resolves bwrap/socat/apparmor_parser/aa-exec by name. Defaults to a plain PATH scan (this
-// project's own tests and enforcement checks already rely on exactly this resolution shape). The
-// constructor-injected resolver function is the seam a stricter embedder (e.g. one that only
-// trusts its own vendored/Managed-Tool binaries, never PATH) can supply instead.
 final class LinuxTools {
 
   private final Function<String, Path> resolver;

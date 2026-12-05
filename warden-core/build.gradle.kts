@@ -1,3 +1,5 @@
+import dev.marcinromanowski.warden.buildlogic.KernelTestsExtension
+
 description = "Platform enforcement (macOS Seatbelt, Linux AppArmor+bwrap network bridge) implementing the warden-api contracts"
 
 dependencies {
@@ -10,6 +12,10 @@ dependencies {
   testImplementation(libs.junit.jupiter)
   testRuntimeOnly(libs.junit.platform.launcher)
   testImplementation(libs.assertj.core)
+}
+
+configure<KernelTestsExtension> {
+  processStartHelpers.from("src/test/java/dev/marcinromanowski/warden/core/TestProcesses.java")
 }
 
 tasks.register<Test>("benchmark") {

@@ -2,41 +2,103 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.MountAccess;
 import dev.marcinromanowski.warden.api.PathMount;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
-// Assembles the real bwrap argv. bwrap does not do fine-grained filesystem access control at all
-// here - that is AppArmor's job, evaluated lazily by the kernel against the profile
-// AppArmorProfile loads separately. bwrap's only remaining jobs are: (1) network and pid namespace
-// isolation (genuine kernel boundaries AppArmor does not provide), and (2) making paths reachable
-// at all - the sandbox root, the network bridge, the unique per-session target binary warden's own
-// bwrap profile transitions through, and every caller-declared PathMount. A single broad bind of
-// the sandbox root is deliberate, not an oversight - the fine-grained ALLOW/DENY carve-outs within
-// it are enforced by the AppArmor profile the sandboxed process runs under, not by which paths
-// bwrap chooses to mount.
 final class BwrapArgvGenerator {
 
   private static final List<String> BOOTSTRAP_READ_ONLY_PATHS =
       List.of("/bin", "/usr/bin", "/usr/lib", "/usr/share", "/lib", "/lib64", "/usr/lib64", "/etc");
+  private static final List<NamespaceOwnedPath> NAMESPACE_OWNED_PATHS = List.of(
+      new NamespaceOwnedPath("--proc", "/proc"),
+      new NamespaceOwnedPath("--dev", "/dev"),
+      new NamespaceOwnedPath("--tmpfs", "/tmp")
+  );
   private static final List<Path> RESERVED_PATHS = reservedPaths();
 
   private BwrapArgvGenerator() {
   }
 
+  static Set<Path> pathsThisBootstrapMountsOver() {
+    Set<Path> mounted = new LinkedHashSet<>();
+    for (Path bootstrapPath : bootstrapPaths()) {
+      if (!mirroredAsTheHostsLink(bootstrapPath)) {
+        mounted.add(bootstrapPath);
+      }
+    }
+    NAMESPACE_OWNED_PATHS.forEach(owned -> mounted.add(owned.path()));
+    return Set.copyOf(mounted);
+  }
+
+  static Set<Path> pathsNothingBindsContentOver() {
+    Set<Path> empty = new LinkedHashSet<>();
+    NAMESPACE_OWNED_PATHS.forEach(owned -> empty.add(owned.path()));
+    for (Path bootstrapPath : bootstrapPaths()) {
+      if (!mirroredAsTheHostsLink(bootstrapPath) && !Files.exists(bootstrapPath)) {
+        empty.add(bootstrapPath);
+      }
+    }
+    return Set.copyOf(empty);
+  }
+
+  static Set<Path> pathsTheKernelFills() {
+    Set<Path> filled = new LinkedHashSet<>();
+    for (NamespaceOwnedPath owned : NAMESPACE_OWNED_PATHS) {
+      if (owned.theKernelFillsIt()) {
+        filled.add(owned.path());
+      }
+    }
+    return Set.copyOf(filled);
+  }
+
+  static boolean bindsTheCallersContentAt(Path named, Set<Path> namespaceMountPoints) {
+    Set<Path> withNothingBehindThem = pathsNothingBindsContentOver();
+    return namespaceMountPoints.stream()
+        .filter(mountPoint -> !withNothingBehindThem.contains(mountPoint))
+        .anyMatch(named::startsWith);
+  }
+
+  static String anchorsItOffers(Set<Path> namespaceMountPoints) {
+    Set<Path> withNothingBehindThem = pathsNothingBindsContentOver();
+    return namespaceMountPoints.stream()
+        .filter(mountPoint -> !withNothingBehindThem.contains(mountPoint))
+        .map(Path::toString)
+        .sorted()
+        .collect(Collectors.joining(", "));
+  }
+
+  private static List<Path> bootstrapPaths() {
+    return BOOTSTRAP_READ_ONLY_PATHS.stream()
+        .map(Path::of)
+        .toList();
+  }
+
+  private static boolean mirroredAsTheHostsLink(Path bootstrapPath) {
+    return hostLinkTarget(bootstrapPath) != null;
+  }
+
   static List<String> generate(
       Path sandboxRoot,
+      Path resolvedSandboxRoot,
       List<PathMount> pathMounts,
       Path uniqueTargetBinary,
+      Path payloadShell,
       BwrapBridgeMount bridgeMount,
       List<String> command
   ) {
     List<String> argv = new ArrayList<>();
     argv.add("bwrap");
     appendNamespaceAndBootstrap(argv);
-    appendSandboxRootBind(argv, sandboxRoot);
+    appendSandboxRootBind(argv, sandboxRoot, resolvedSandboxRoot);
     appendDeclaredMounts(argv, pathMounts);
     appendTargetBinaryBind(argv, uniqueTargetBinary);
+    appendTargetBinaryBind(argv, payloadShell);
     appendBridgeMount(argv, bridgeMount);
     argv.add("--die-with-parent");
     argv.add("--");
@@ -44,44 +106,66 @@ final class BwrapArgvGenerator {
     return argv;
   }
 
-  // --unshare-pid without --as-pid-1, so bwrap runs its own init as pid 1 and the payload is pid 2:
-  // an ordinary process with ordinary signal dispositions, not the namespace's init. The namespace
-  // is what bounds a session's processes to the session. Everything the bridge entrypoint
-  // backgrounds before it execs the payload outlives that exec, and the kernel reaps it with the
-  // namespace when pid 1 goes - on every exit path, including a SIGKILL that no in-sandbox
-  // supervisor could survive to clean up after.
-  //
-  // The pairing is load-bearing for teardown as well: a namespace's init ignores any signal it
-  // installs no handler for, so a payload made pid 1 would be beyond the reach of a graceful
-  // termination request. See BwrapSandboxedProcess.destroy().
   private static void appendNamespaceAndBootstrap(List<String> argv) {
     argv.add("--unshare-net");
     argv.add("--unshare-pid");
     argv.add("--tmpfs");
     argv.add("/");
-    argv.add("--proc");
-    argv.add("/proc");
-    argv.add("--dev");
-    argv.add("/dev");
-    argv.add("--tmpfs");
-    argv.add("/tmp");
+    for (NamespaceOwnedPath owned : NAMESPACE_OWNED_PATHS) {
+      argv.add(owned.flag());
+      argv.add(owned.path()
+          .toString());
+    }
     for (String bootstrapPath : BOOTSTRAP_READ_ONLY_PATHS) {
-      argv.add("--ro-bind-try");
-      argv.add(bootstrapPath);
-      argv.add(bootstrapPath);
+      appendBootstrapPath(argv, Path.of(bootstrapPath));
     }
   }
 
-  private static void appendSandboxRootBind(List<String> argv, Path sandboxRoot) {
+  private static void appendBootstrapPath(List<String> argv, Path bootstrapPath) {
+    Path linkTarget = hostLinkTarget(bootstrapPath);
+    if (linkTarget == null) {
+      argv.add("--ro-bind-try");
+      argv.add(bootstrapPath.toString());
+      argv.add(bootstrapPath.toString());
+      return;
+    }
+    argv.add("--symlink");
+    argv.add(linkTarget.toString());
+    argv.add(bootstrapPath.toString());
+  }
+
+  private static Path hostLinkTarget(Path path) {
+    try {
+      if (!Files.isSymbolicLink(path)) {
+        return null;
+      }
+      Path resolved = path.toRealPath();
+      return BOOTSTRAP_READ_ONLY_PATHS.stream()
+          .map(Path::of)
+          .anyMatch(resolved::startsWith)
+              ? Files.readSymbolicLink(path)
+              : null;
+    } catch (IOException unreadable) {
+      return null;
+    }
+  }
+
+  private static void appendSandboxRootBind(List<String> argv, Path sandboxRoot, Path resolvedSandboxRoot) {
     Path required = Preconditions.nonNull(sandboxRoot, "sandboxRoot");
+    Path resolved = Preconditions.nonNull(resolvedSandboxRoot, "resolvedSandboxRoot");
+    requireTheResolvedNameStillNamesTheRoot(required, resolved);
+    rejectIfItShadowsThisGeneratorsOwnSetup(
+        BindSpellings.of(required, resolved), required, "sandbox root",
+        BwrapSessionStore.SESSIONS_DIRECTORY
+    );
     argv.add("--bind");
-    argv.add(required.toString());
+    argv.add(resolved.toString());
     argv.add(required.toString());
   }
 
   private static void appendDeclaredMounts(List<String> argv, List<PathMount> pathMounts) {
     for (PathMount mount : Preconditions.nonNull(pathMounts, "pathMounts")) {
-      rejectIfItShadowsThisGeneratorsOwnSetup(mount.path());
+      rejectIfItShadowsThisGeneratorsOwnSetup(mount.path(), "path mount");
       String path = mount.path()
           .toString();
       argv.add(bindFlag(mount.access()));
@@ -90,14 +174,67 @@ final class BwrapArgvGenerator {
     }
   }
 
-  private static void rejectIfItShadowsThisGeneratorsOwnSetup(Path mountPath) {
-    for (Path reserved : RESERVED_PATHS) {
-      if (reserved.startsWith(mountPath)) {
-        throw new IllegalArgumentException(
-            "path mount " + mountPath + " would replace the sandbox's own " + reserved
-        );
+  private static void requireTheResolvedNameStillNamesTheRoot(Path declared, Path resolved) {
+    Path resolvedNow;
+    try {
+      resolvedNow = declared.toRealPath();
+    } catch (IOException unresolvable) {
+      return;
+    }
+    if (!resolvedNow.equals(resolved)) {
+      String message = "sandbox root " + declared + " was resolved to " + resolved
+          + " for this launch and now names " + resolvedNow
+          + ", so the directory about to be bound is not the one every check was made against";
+      throw new IllegalArgumentException(message);
+    }
+  }
+
+  static void rejectIfItShadowsThisGeneratorsOwnSetup(Path bound, String what) {
+    rejectIfItShadowsThisGeneratorsOwnSetup(
+        BindSpellings.reachedBy(bound), bound, what, BwrapSessionStore.SESSIONS_DIRECTORY
+    );
+  }
+
+  static void rejectIfItShadowsThisGeneratorsOwnSetup(Path bound, String what, Path store) {
+    rejectIfItShadowsThisGeneratorsOwnSetup(BindSpellings.reachedBy(bound), bound, what, store);
+  }
+
+  static void rejectIfItShadowsThisGeneratorsOwnSetup(
+      List<Path> spellings,
+      Path bound,
+      String what,
+      Path store
+  ) {
+    for (Path spelling : spellings) {
+      for (Path reserved : RESERVED_PATHS) {
+        for (Path reservedSpelling : BindSpellings.reachedBy(reserved)) {
+          if (reservedSpelling.startsWith(spelling)) {
+            throw new IllegalArgumentException(
+                what + " " + bound + " would replace the sandbox's own " + reserved
+            );
+          }
+        }
+      }
+      for (Path storeSpelling : BindSpellings.reachedBy(store)) {
+        if (spelling.startsWith(storeSpelling) || storeSpelling.startsWith(spelling)) {
+          String message = what + " " + bound + " would expose " + store
+              + ", which holds every session's own target binary, bridge script and sockets";
+          throw new IllegalArgumentException(message);
+        }
       }
     }
+  }
+
+  static List<Path> reservedPathsResolvedElsewhere() {
+    List<Path> elsewhere = new ArrayList<>();
+    for (Path reserved : RESERVED_PATHS) {
+      for (Path spelling : BindSpellings.reachedBy(reserved)) {
+        if (!spelling.equals(reserved)) {
+          elsewhere.add(spelling);
+        }
+      }
+    }
+    return List.copyOf(elsewhere);
   }
 
   private static List<Path> reservedPaths() {
@@ -128,7 +265,7 @@ final class BwrapArgvGenerator {
 
   private static void appendBridgeMount(List<String> argv, BwrapBridgeMount bridgeMount) {
     BwrapBridgeMount required = Preconditions.nonNull(bridgeMount, "bridgeMount");
-    argv.add("--bind");
+    argv.add("--ro-bind");
     argv.add(
         required.hostSessionDirectory()
             .toString()

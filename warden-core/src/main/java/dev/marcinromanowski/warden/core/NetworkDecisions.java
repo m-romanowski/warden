@@ -12,11 +12,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
-// Shared by SandboxConnectHandler and SandboxForwardProxyHandler so there is one CONNECT/plain-HTTP
-// decision path, not two independently-maintained ones. A rule match (ALLOW/DENY) resolves
-// immediately. An unmatched host, or an explicit ASK-decision rule match, becomes a live ask when
-// a handler is wired - always folding to DENY on timeout, handler failure, or when no handler is
-// wired at all. This is the last layer. Timeout never falls back to ALLOW.
 final class NetworkDecisions {
 
   private NetworkDecisions() {

@@ -76,12 +76,6 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return launchOnMacOs(request, currentPlatform);
   }
 
-  // suppression-reason: proxy's ownership is transferred to the returned OsSandboxedProcess
-  // (which closes it from its own close()) on the success path, and released explicitly via
-  // releasePartialLaunchResources() in the finally block on every failure path - it is not an
-  // unmanaged resource, PMD just cannot see either the transfer-of-ownership or the finally-block
-  // cleanup pattern here.
-  @SuppressWarnings("PMD.CloseResource")
   private SandboxedProcess launchOnMacOs(SandboxLaunchRequest request, String currentPlatform) {
     requireMacOs(currentPlatform);
     SandboxProxyServer proxy = startProxy(request);
@@ -90,7 +84,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     boolean established = false;
     try {
       profilePath = writeProfile(request, proxy.port());
-      process = startProcess(request, profilePath, proxy.port());
+      process = startProcess(request, wrappedCommand(profilePath, request.command()), proxy.port());
       diagnostics.accept("sandboxed process started pid=" + process.pid());
       SandboxedProcess sandboxedProcess =
           new OsSandboxedProcess(
@@ -110,10 +104,6 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     }
   }
 
-  // Takes the raw, not-yet-wrapped Process too: a throw at any point after startProcess()
-  // succeeds must still not leave that process running with no handle left anywhere to find or
-  // kill it later. Tracking it here, independent of whether OsSandboxedProcess ever got
-  // constructed, closes that gap.
   private void releasePartialLaunchResources(Path profilePath, SandboxProxyServer proxy, Process process) {
     if (process != null) {
       process.destroyForcibly();
@@ -157,8 +147,8 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     }
   }
 
-  private static Process startProcess(SandboxLaunchRequest request, Path profilePath, int proxyPort) {
-    List<String> wrappedCommand = wrappedCommand(profilePath, request.command());
+  static Process startProcess(SandboxLaunchRequest request, List<String> wrappedCommand, int proxyPort) {
+    ProcessStartPolicy.refuseWhereForbidden(OsSandboxedProcessLauncher.class, wrappedCommand);
     ProcessBuilder processBuilder = new ProcessBuilder(wrappedCommand)
         .redirectErrorStream(true)
         .redirectOutput(request.logFile());
@@ -183,11 +173,6 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return wrapped;
   }
 
-  // HTTP_PROXY/HTTPS_PROXY are a convenience for tools that respect them, not the real
-  // enforcement boundary - the generated SBPL profile pins all network-outbound traffic to
-  // localhost:<proxyPort> regardless of what a sandboxed process's own environment or proxy
-  // handling does, so a tool that ignores these variables entirely is still confined by the OS
-  // itself, not left unsandboxed.
   private static Map<String, String> proxyEnvironment(Map<String, String> baseEnvironment, int proxyPort) {
     Map<String, String> environment = new LinkedHashMap<>(baseEnvironment);
     String loopbackHost = InetAddress.getLoopbackAddress()

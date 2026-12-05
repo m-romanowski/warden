@@ -9,6 +9,7 @@ import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -28,18 +29,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
-// Runs generated profiles through the real /usr/bin/sandbox-exec rather than only asserting on
-// generated-string substrings. Exists specifically because a string-only test suite can stay
-// fully green while the generator emits rules in an order that lets SBPL's real (last-match-wins)
-// semantics defeat every credential-path deny carve-out - a bug only a real sandbox-exec run
-// against the generated profile can catch. macOS-only: sandbox-exec doesn't exist elsewhere.
-//
-// Every rule pattern and path handed to sandbox-exec is built from Path.toRealPath(), not the
-// raw @TempDir path: on macOS /var (and therefore JUnit's default temp root) is a symlink to
-// /private/var, and the kernel canonicalizes through that symlink before matching a sandbox
-// profile's patterns - a rule built from the non-canonical path silently never matches anything.
 @EnabledOnOs(OS.MAC)
+@KernelTest
 class SeatbeltProfileGeneratorEnforcementTest {
 
   private static final int PROXY_PORT = 18080;
@@ -51,19 +46,14 @@ class SeatbeltProfileGeneratorEnforcementTest {
   private static final String SYMLINKED_SYSTEM_CONFIGURATION = "/etc";
   private static final String STAT_EXECUTABLE = "/usr/bin/stat";
   private static final String SHELL_EXECUTABLE = "/bin/sh";
+  private static final String MOVE_EXECUTABLE = "/bin/mv";
+  private static final String MAKE_DIRECTORY_EXECUTABLE = "/bin/mkdir";
+  private static final String COPY_EXECUTABLE = "/bin/cp";
   private static final String TLS_CLIENT_EXECUTABLE = "/usr/bin/curl";
-  // curl reports a CA bundle it cannot open as CURLE_SSL_CACERT_BADFILE, before it sends a
-  // ClientHello, and names the path it compiled in while doing so.
-  private static final int CA_BUNDLE_UNREADABLE_EXIT_CODE = 77;
-  // CURLE_SSL_CONNECT_ERROR, which a client only reaches once it has loaded its trust store and
-  // started the handshake. The wording of the message that comes with it depends on whether the
-  // peer's reset arrives before or after the ClientHello, so the code is the stable half.
+  private static final int CA_BUNDLE_UNREADABLE_EXIT_CODE_REPORTED_BEFORE_ANY_HANDSHAKE = 77;
   private static final int TLS_HANDSHAKE_STARTED_EXIT_CODE = 35;
   private static final String DEVICE_DIRECTORY = "/dev";
-  // Mode 0666, so the filesystem does not refuse it and this profile is the only thing that does.
-  // A disk node would not serve: /dev/disk0 is root:operator 0640 and is refused to an ordinary
-  // payload wide open and unsandboxed alike, which makes it evidence of nothing here.
-  private static final String WORLD_READABLE_DEVICE = "/dev/autofs_nowait";
+  private static final String DEVICE_WHOSE_OWN_MODE_REFUSES_NOBODY = "/dev/autofs_nowait";
   private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(10);
   private static final String TERMINAL_PROBE_SOURCE =
       """
@@ -106,9 +96,6 @@ class SeatbeltProfileGeneratorEnforcementTest {
         return 0;
       }
       """;
-  // Reports the four operations that separate file-read-metadata on a root symlink entry from
-  // file-read* on it, and from reaching the directory the entry resolves to. getxattr answers
-  // ENOATTR when it is allowed and the attribute is simply absent, so only EPERM counts as refused.
   private static final String SYMLINK_ENTRY_PROBE_SOURCE =
       """
       #include <stdio.h>
@@ -166,6 +153,31 @@ class SeatbeltProfileGeneratorEnforcementTest {
       """;
 
   @Test
+  void writeDenyOverSubtreeAlsoRefusesCreatingTheContainerItself(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path staging = Files.createDirectories(tempDir.resolve("staging"));
+    Files.writeString(staging.resolve("plugin.js"), "INJECTED");
+    Path denied = tempDir.resolve("plugin");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal("/bin/mv")),
+        allowRule(RulePath.literal("/bin/mkdir")),
+        rule(Set.of(AccessKind.WRITE), RulePath.tree(denied), Decision.DENY),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(tempDir), Decision.ALLOW)
+    );
+
+    SandboxExecResult renamed = runSandboxed(tempDir, rules, "/bin/mv", staging.toString(), denied.toString());
+    SandboxExecResult created = runSandboxed(tempDir, rules, "/bin/mkdir", denied.toString());
+
+    assertThat(renamed)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(created)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(denied)
+        .doesNotExist();
+  }
+
+  @Test
   void denyCarveOutInsideBroaderAllowActuallyDeniesTheRead(@TempDir Path tempDirParameter) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path secret = tempDir.resolve("secret.txt");
@@ -178,9 +190,8 @@ class SeatbeltProfileGeneratorEnforcementTest {
 
     SandboxExecResult result = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
 
-    assertThat(result.exitCode())
-        .as("reading a DENY-carved-out path inside a broader ALLOW must fail: %s", result.output())
-        .isNotZero();
+    assertThat(result)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(result.output())
         .doesNotContain("TOP-SECRET");
   }
@@ -200,17 +211,14 @@ class SeatbeltProfileGeneratorEnforcementTest {
 
     SandboxExecResult result = runSandboxed(tempDir, rules, CAT_EXECUTABLE, readme.toString());
 
-    assertThat(result.exitCode())
-        .as("reading a path not covered by the DENY must still succeed: %s", result.output())
-        .isZero();
+    assertThat(result)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(result.output())
         .contains("hello world");
   }
 
   @Test
-  void narrowAllowCarvedOutOfBroaderDenyNowResolvesCorrectly(@TempDir Path tempDirParameter) throws IOException {
-    // The shape a naive emission-order implementation gets backwards (see class-level comment):
-    // a specific higher-priority ALLOW exception inside an otherwise denied glob.
+  void declaredExceptionInsideDenyGlobActuallyAllowsTheRead(@TempDir Path tempDirParameter) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path envExample = tempDir.resolve(".env.example");
     Files.writeString(envExample, "PLACEHOLDER");
@@ -218,23 +226,567 @@ class SeatbeltProfileGeneratorEnforcementTest {
     Files.writeString(envReal, "REAL-SECRET");
     List<FilesystemRule> rules = List.of(
         allowCatExecutable(),
-        rule(Set.of(AccessKind.READ), RulePath.literal(envExample.toString()), Decision.ALLOW),
+        rule(Set.of(AccessKind.READ), RulePath.literal(envExample.toString()), Decision.ALLOW_EXCEPTION),
         denyRule(RulePath.glob(RulePath.quote(tempDir.toString()) + "/.env*"))
     );
 
     SandboxExecResult exampleResult = runSandboxed(tempDir, rules, CAT_EXECUTABLE, envExample.toString());
     SandboxExecResult realResult = runSandboxed(tempDir, rules, CAT_EXECUTABLE, envReal.toString());
 
-    assertThat(exampleResult.exitCode())
-        .as("the narrower, higher-priority ALLOW exception must win: %s", exampleResult.output())
-        .isZero();
+    assertThat(exampleResult)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(exampleResult.output())
         .contains("PLACEHOLDER");
-    assertThat(realResult.exitCode())
-        .as("everything else still under the broader DENY: %s", realResult.output())
-        .isNotZero();
+    assertThat(realResult)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(realResult.output())
         .doesNotContain("REAL-SECRET");
+  }
+
+  @Test
+  void ordinaryAllowLosesToTheDenyItOverlapsWhicheverOrderTheTwoAreListedIn(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secret = tempDir.resolve("secret.pem");
+    Files.writeString(secret, "TOP-SECRET");
+    List<FilesystemRule> allowFirst = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.tree(tempDir)),
+        denyRule(RulePath.glob("**/*.pem"))
+    );
+    List<FilesystemRule> denyFirst = List.of(
+        allowCatExecutable(),
+        denyRule(RulePath.glob("**/*.pem")),
+        allowRule(RulePath.tree(tempDir))
+    );
+
+    Path readable = Files.writeString(tempDir.resolve("readable.txt"), "CONTROL-BYTES");
+    SandboxExecResult allowFirstResult = runSandboxed(tempDir, allowFirst, CAT_EXECUTABLE, secret.toString());
+    SandboxExecResult denyFirstResult = runSandboxed(tempDir, denyFirst, CAT_EXECUTABLE, secret.toString());
+    SandboxExecResult control = runSandboxed(tempDir, allowFirst, CAT_EXECUTABLE, readable.toString());
+    SandboxExecResult metadata = runSandboxed(
+        tempDir, allowFirst, STAT_EXECUTABLE, "-f", "%z", secret.toString()
+    );
+
+    assertThat(control.output())
+        .contains("CONTROL-BYTES");
+    assertThat(allowFirstResult.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(denyFirstResult.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(metadata)
+        .matches(outcome -> outcome.exitCode() != 0);
+  }
+
+  @Test
+  void exceptionNamingTheDeniedDirectoryGivesBackNoListing(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secrets = Files.createDirectories(tempDir.resolve("secrets"));
+    Path apiKey = secrets.resolve("apikey.txt");
+    Files.writeString(apiKey, "TOP-SECRET");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(LIST_EXECUTABLE)),
+        rule(Set.of(AccessKind.READ), RulePath.tree(secrets), Decision.DENY),
+        rule(Set.of(AccessKind.READ), RulePath.literal(secrets), Decision.ALLOW_EXCEPTION),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(tempDir), Decision.ALLOW)
+    );
+
+    SandboxExecResult listing = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "-1", secrets.toString());
+    SandboxExecResult contents = runSandboxed(tempDir, rules, CAT_EXECUTABLE, apiKey.toString());
+
+    assertThat(listing.output())
+        .doesNotContain("apikey.txt");
+    assertThat(listing)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(contents.output())
+        .doesNotContain("TOP-SECRET");
+  }
+
+  @Test
+  void exceptionNamingOneDirectoryInsideTheDeniedTreeGivesBackNoListing(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secrets = Files.createDirectories(tempDir.resolve("secrets"));
+    Path inner = Files.createDirectories(secrets.resolve("inner"));
+    Files.writeString(inner.resolve("apikey.txt"), "TOP-SECRET");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(LIST_EXECUTABLE)),
+        rule(Set.of(AccessKind.READ), RulePath.tree(secrets), Decision.DENY),
+        rule(Set.of(AccessKind.READ), RulePath.literal(inner), Decision.ALLOW_EXCEPTION),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(tempDir), Decision.ALLOW)
+    );
+
+    SandboxExecResult listing = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "-1", inner.toString());
+
+    assertThat(listing.output())
+        .doesNotContain("apikey.txt");
+    assertThat(listing)
+        .matches(outcome -> outcome.exitCode() != 0);
+  }
+
+  @Test
+  void containerDenyOverTheWildcardSegmentLeavesTheFilesBesideItAlone(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path topFile = tempDir.resolve("topfile.txt");
+    Files.writeString(topFile, "BESIDE-THE-DENY");
+    Path sub = Files.createDirectories(tempDir.resolve("sub"));
+    Files.writeString(sub.resolve("s.txt"), "TOP-SECRET");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(LIST_EXECUTABLE)),
+        rule(Set.of(AccessKind.READ), RulePath.glob(RulePath.quote(tempDir.toString()) + "/*/**"), Decision.DENY),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(tempDir), Decision.ALLOW)
+    );
+
+    SandboxExecResult beside = runSandboxed(tempDir, rules, CAT_EXECUTABLE, topFile.toString());
+    Path insideFile = sub.resolve("s.txt");
+    SandboxExecResult inside = runSandboxed(tempDir, rules, CAT_EXECUTABLE, insideFile.toString());
+    SandboxExecResult listing = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "-1", sub.toString());
+
+    assertThat(beside.output())
+        .contains("BESIDE-THE-DENY");
+    assertThat(inside.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(listing)
+        .matches(outcome -> outcome.exitCode() != 0);
+  }
+
+  @Test
+  void readDenyAlsoRefusesRenamingThePathOutOfItsOwnName(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secret = tempDir.resolve("secret.txt");
+    Files.writeString(secret, "TOP-SECRET");
+    Path moved = tempDir.resolve("public.txt");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.literal(secret), "deny read secret")
+    );
+
+    SandboxExecResult direct = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
+    SandboxExecResult renamed = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo STARTED && " + MOVE_EXECUTABLE + " " + secret + " " + moved + " && echo MOVED && "
+            + CAT_EXECUTABLE + " " + moved
+    );
+    Path control = Files.writeString(tempDir.resolve("control.txt"), "CONTROL");
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("control2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(direct.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(renamed.output())
+        .contains("STARTED")
+        .doesNotContain("TOP-SECRET")
+        .doesNotContain("MOVED");
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+    assertThat(Files.exists(moved))
+        .isFalse();
+    assertThat(Files.exists(secret))
+        .isTrue();
+  }
+
+  @Test
+  void readDenyHoldsWhenTheDirectoryAboveItIsRenamed(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("sub"));
+    Path secret = holder.resolve("secret.txt");
+    Files.writeString(secret, "TOP-SECRET");
+    Path renamedHolder = tempDir.resolve("sub2");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.literal(secret), "deny read secret")
+    );
+
+    SandboxExecResult relocated = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo STARTED && " + MOVE_EXECUTABLE + " " + holder + " " + renamedHolder
+            + " && echo MOVED && " + CAT_EXECUTABLE + " " + renamedHolder.resolve("secret.txt")
+    );
+    Path control = Files.writeString(tempDir.resolve("control.txt"), "CONTROL");
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("control2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(relocated.output())
+        .contains("STARTED")
+        .doesNotContain("TOP-SECRET")
+        .doesNotContain("MOVED");
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+    assertThat(Files.exists(secret))
+        .isTrue();
+  }
+
+  @Test
+  void readDenyHoldsWhenTheDirectoryBelowTheWildcardIsRenamed(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("mid")
+        .resolve("sub"));
+    Path secret = holder.resolve("secret.txt");
+    Files.writeString(secret, "TOP-SECRET");
+    Path renamedHolder = holder.resolveSibling("other");
+    RulePath wildcardPattern = RulePath.glob(RulePath.quote(tempDir.toString()) + "/*/sub/secret.txt");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(wildcardPattern, "deny secret under any project")
+    );
+
+    SandboxExecResult relocated = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo STARTED && " + MOVE_EXECUTABLE + " " + holder + " " + renamedHolder
+            + " && echo MOVED && " + CAT_EXECUTABLE + " " + renamedHolder.resolve("secret.txt")
+    );
+    Path control = Files.writeString(tempDir.resolve("control.txt"), "CONTROL");
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("control2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(relocated.output())
+        .contains("STARTED")
+        .doesNotContain("TOP-SECRET")
+        .doesNotContain("MOVED");
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+    assertThat(Files.exists(secret))
+        .isTrue();
+  }
+
+  @Test
+  void readDenyIsNotOutRankedByTheNarrowerOperationAnAddressAllowEmits(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secret = tempDir.resolve("secret.txt");
+    Files.writeString(secret, "TOP-SECRET");
+    Path other = tempDir.resolve("other.txt");
+    Files.writeString(other, "ORDINARY");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(STAT_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        new FilesystemRule(
+            RulePath.tree(tempDir), Set.of(AccessKind.EXTERNAL_DIRECTORY), Decision.ALLOW, "addressable"
+        ),
+        FilesystemRule.denyRead(RulePath.literal(secret), "deny read secret")
+    );
+
+    SandboxExecResult denied = runSandboxed(tempDir, rules, STAT_EXECUTABLE, "-f", "%z", secret.toString());
+    SandboxExecResult undenied = runSandboxed(tempDir, rules, STAT_EXECUTABLE, "-f", "%z", other.toString());
+
+    assertThat(denied)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(undenied)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+  }
+
+  @Test
+  void refusesCreatingThePinnedDirectoryBecauseTheWholeTreeArrivesWithIt(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path pinned = tempDir.resolve("cache");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(MAKE_DIRECTORY_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(
+            RulePath.literal(pinned.resolve("secrets")
+                .resolve(".env")), "deny the credential"
+        )
+    );
+
+    List<FilesystemRule> withoutTheDeny = List.of(
+        allowRule(RulePath.literal(MAKE_DIRECTORY_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir))
+    );
+    SandboxExecResult control =
+        runSandboxed(tempDir, withoutTheDeny, MAKE_DIRECTORY_EXECUTABLE, pinned.toString());
+
+    assertThat(control)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    Files.delete(pinned);
+
+    SandboxExecResult created = runSandboxed(tempDir, rules, MAKE_DIRECTORY_EXECUTABLE, pinned.toString());
+
+    assertThat(created)
+        .matches(outcome -> outcome.exitCode() != 0);
+  }
+
+  @Test
+  void exceptionNamingTheDeniedDirectoryGivesBackNoMetadataEither(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path inner = Files.createDirectories(tempDir.resolve("secrets")
+        .resolve("inner"));
+    Files.writeString(inner.resolve("apikey.txt"), "TOP-SECRET");
+    Path exceptedFile = Files.writeString(tempDir.resolve("given-back.txt"), "CONTROL-BYTES");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(STAT_EXECUTABLE)),
+        rule(Set.of(AccessKind.READ), RulePath.tree(tempDir), Decision.DENY),
+        rule(Set.of(AccessKind.READ), RulePath.literal(inner), Decision.ALLOW_EXCEPTION),
+        rule(Set.of(AccessKind.READ), RulePath.literal(exceptedFile), Decision.ALLOW_EXCEPTION),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.literal(tempDir), Decision.ALLOW)
+    );
+
+    SandboxExecResult metadata = runSandboxed(tempDir, rules, STAT_EXECUTABLE, "-f", "%z", inner.toString());
+    SandboxExecResult control = runSandboxed(
+        tempDir, rules, STAT_EXECUTABLE, "-f", "%z", exceptedFile.toString()
+    );
+
+    assertThat(control)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(metadata)
+        .matches(outcome -> outcome.exitCode() != 0);
+  }
+
+  @Test
+  void readDenyHoldsWhenTheWildcardDirectoryIsMovedToAnotherDepth(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("w")
+        .resolve("a"));
+    Files.writeString(holder.resolve("secret.txt"), "TOP-SECRET");
+    Path deeper = Files.createDirectories(tempDir.resolve("deeper"));
+    Path control = Files.writeString(tempDir.resolve("control.txt"), "CONTROL");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(
+            RulePath.glob(RulePath.quote(tempDir.toString()) + "/w/*/secret.txt"), "deny secret"
+        )
+    );
+
+    SandboxExecResult relocated = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo STARTED && " + MOVE_EXECUTABLE + " " + holder + " " + deeper.resolve("a")
+            + " && echo MOVED && " + CAT_EXECUTABLE + " " + deeper.resolve("a")
+                .resolve("secret.txt")
+    );
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("control2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(relocated.output())
+        .contains("STARTED")
+        .doesNotContain("TOP-SECRET")
+        .doesNotContain("MOVED");
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+  }
+
+  @Test
+  void addressDenyIsNotOutRankedByTheNarrowerOperationAnAddressAllowEmits(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secret = Files.writeString(tempDir.resolve("secret.txt"), "TOP-SECRET");
+    Path other = Files.writeString(tempDir.resolve("other.txt"), "ORDINARY");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(STAT_EXECUTABLE)),
+        new FilesystemRule(
+            RulePath.tree(tempDir), Set.of(AccessKind.EXTERNAL_DIRECTORY), Decision.ALLOW, "addressable"
+        ),
+        new FilesystemRule(
+            RulePath.literal(secret), Set.of(AccessKind.EXTERNAL_DIRECTORY), Decision.DENY, "not addressable"
+        )
+    );
+
+    SandboxExecResult denied = runSandboxed(tempDir, rules, STAT_EXECUTABLE, "-f", "%z", secret.toString());
+    SandboxExecResult undenied = runSandboxed(tempDir, rules, STAT_EXECUTABLE, "-f", "%z", other.toString());
+
+    assertThat(denied)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(undenied)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+  }
+
+  @Test
+  void readDenyHoldsWhenTheLiteralDirectoryUnderTheLeadingGlobIsRenamed(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("sub"));
+    Files.writeString(holder.resolve("secret.txt"), "TOP-SECRET");
+    Path control = Files.writeString(tempDir.resolve("control.txt"), "CONTROL");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.glob("**/sub/secret.txt"), "hide the credential")
+    );
+
+    SandboxExecResult relocated = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo STARTED && " + MOVE_EXECUTABLE + " " + holder + " " + holder.resolveSibling("sub2")
+            + " && echo MOVED && " + CAT_EXECUTABLE + " " + holder.resolveSibling("sub2")
+                .resolve("secret.txt")
+    );
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("control2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(relocated.output())
+        .contains("STARTED")
+        .doesNotContain("TOP-SECRET")
+        .doesNotContain("MOVED");
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+  }
+
+  @Test
+  void readDenyOverRepeatedRecursiveGlobsHoldsAfterTheHolderMovesUpOneLevel(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("a")
+        .resolve("b"));
+    Path secret = Files.writeString(holder.resolve("secret.txt"), "TOP-SECRET");
+    Path decoy = Files.writeString(holder.resolve("decoy.txt"), "DECOY-BYTES");
+    Path shallower = tempDir.resolve("b");
+    String pattern = onePathWildcardPerSegmentAboveTheFile(secret) + "/secret.txt";
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.glob(pattern), "hide the credential")
+    );
+
+    SandboxExecResult denied = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
+    SandboxExecResult control = runSandboxed(tempDir, rules, CAT_EXECUTABLE, decoy.toString());
+    SandboxExecResult relocated = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo STARTED && " + MOVE_EXECUTABLE + " " + holder + " " + shallower + " && echo MOVED && "
+            + CAT_EXECUTABLE + " " + shallower.resolve("secret.txt")
+    );
+
+    assertThat(control.output())
+        .contains("DECOY-BYTES");
+    assertThat(denied.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(relocated.output())
+        .contains("STARTED")
+        .contains("MOVED")
+        .doesNotContain("TOP-SECRET");
+  }
+
+  @Test
+  void denyWhoseWildcardSegmentNamesAnyDirectoryLeavesTheWorkspaceRenamable(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path project = Files.createDirectories(tempDir.resolve("project"));
+    Path grantedDirectory = Files.createDirectories(project.resolve("src"));
+    Files.writeString(grantedDirectory.resolve("main.c"), "int main(void){return 0;}");
+    Path secret = Files.writeString(project.resolve(".env"), "TOP-SECRET");
+    Path control = Files.writeString(tempDir.resolve("notes.txt"), "CONTROL");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.glob("**/*/.env"), "no dotenv under any directory")
+    );
+
+    SandboxExecResult denied = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
+    SandboxExecResult directoryMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + grantedDirectory + " " + grantedDirectory.resolveSibling("src2")
+            + " && echo DIRECTORY-MOVED"
+    );
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("notes2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(denied.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+    assertThat(directoryMove.output())
+        .contains("DIRECTORY-MOVED");
+  }
+
+  @Test
+  void readDenyLeavesWritingAnUndeniedFileAlone(@TempDir Path tempDirParameter) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secret = tempDir.resolve("secret.txt");
+    Files.writeString(secret, "TOP-SECRET");
+    Path other = tempDir.resolve("other.txt");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.literal(secret), "deny read secret")
+    );
+
+    SandboxExecResult written = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        "echo WRITTEN-BYTES > " + other + " && " + CAT_EXECUTABLE + " " + other
+    );
+
+    assertThat(written.output())
+        .contains("WRITTEN-BYTES");
+  }
+
+  @Test
+  void readDenyOverSubtreeAlsoRefusesListingTheContainerThatNamesItsFiles(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path secrets = Files.createDirectories(tempDir.resolve("secrets"));
+    Path apiKey = secrets.resolve("apikey.txt");
+    Files.writeString(apiKey, "TOP-SECRET");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        allowRule(RulePath.literal(LIST_EXECUTABLE)),
+        allowRule(RulePath.literal(STAT_EXECUTABLE)),
+        rule(Set.of(AccessKind.READ), RulePath.tree(secrets), Decision.DENY),
+        rule(Set.of(AccessKind.READ, AccessKind.WRITE), RulePath.tree(tempDir), Decision.ALLOW)
+    );
+
+    SandboxExecResult listing = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "-1", secrets.toString());
+    SandboxExecResult metadata = runSandboxed(tempDir, rules, STAT_EXECUTABLE, apiKey.toString());
+    SandboxExecResult contents = runSandboxed(tempDir, rules, CAT_EXECUTABLE, apiKey.toString());
+
+    assertThat(listing.output())
+        .doesNotContain("apikey.txt");
+    assertThat(listing)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(metadata)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(contents.output())
+        .doesNotContain("TOP-SECRET");
   }
 
   @Test
@@ -245,28 +797,160 @@ class SeatbeltProfileGeneratorEnforcementTest {
     Path probe = compiledNativeBinary(tempDir);
     List<FilesystemRule> denied = List.of(
         rule(Set.of(AccessKind.EXECUTE), RulePath.literal(probe.toString()), Decision.DENY),
-        allowRule(RulePath.tree(tempDir)),
+        runnableRule(RulePath.tree(tempDir)),
         allowRule(RulePath.literal(BYTE_COUNT_EXECUTABLE))
     );
-    List<FilesystemRule> permitted = List.of(allowRule(RulePath.tree(tempDir)), allowRule(RulePath.literal(BYTE_COUNT_EXECUTABLE)));
+    List<FilesystemRule> permitted = List.of(runnableRule(RulePath.tree(tempDir)), allowRule(RulePath.literal(BYTE_COUNT_EXECUTABLE)));
 
     SandboxExecResult control = runSandboxed(tempDir, permitted, probe.toString(), "RAN");
     SandboxExecResult refused = runSandboxed(tempDir, denied, probe.toString(), "RAN");
     SandboxExecResult read = runSandboxed(tempDir, denied, BYTE_COUNT_EXECUTABLE, "-c", probe.toString());
 
-    assertThat(control.exitCode())
-        .as("positive control: the same binary must run when nothing denies its execute: %s", control.output())
-        .isZero();
+    assertThat(control)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(control.output())
         .contains("RAN");
-    assertThat(refused.exitCode())
-        .as("a DENY on EXECUTE must refuse a native binary, which denying its read does not: %s", refused.output())
-        .isNotZero();
+    assertThat(refused)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(refused.output())
         .doesNotContain("RAN");
-    assertThat(read.exitCode())
-        .as("and it must take nothing away from the read the rules still grant: %s", read.output())
-        .isZero();
+    assertThat(read)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+  }
+
+  @Test
+  void denyingExecuteAloneLeavesThePayloadRunnableUnderEveryOtherNameTheProcessMayWrite(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path payload = compiledNativeBinary(tempDir);
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        runnableWritableRule(RulePath.tree(tempDir)),
+        allowRule(RulePath.literal(tempDir)),
+        rule(Set.of(AccessKind.EXECUTE), RulePath.literal(payload.toString()), Decision.DENY)
+    );
+
+    SandboxExecResult atTheDeniedName = runSandboxed(tempDir, rules, payload.toString(), "RAN");
+    SandboxExecResult renamed = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + payload + " " + tempDir.resolve("moved") + " && " + tempDir.resolve("moved")
+    );
+    SandboxExecResult copied = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        COPY_EXECUTABLE + " " + tempDir.resolve("moved") + " " + tempDir.resolve("copied")
+            + " && " + tempDir.resolve("copied")
+    );
+
+    assertThat(atTheDeniedName.output())
+        .doesNotContain("RAN");
+    assertThat(renamed.output())
+        .contains("RAN");
+    assertThat(copied.output())
+        .contains("RAN");
+  }
+
+  @Test
+  void denyingReadBesideExecuteRefusesEveryNameThePayloadCouldRunUnder(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path payload = compiledNativeBinary(tempDir);
+    Path control = Files.writeString(tempDir.resolve("control.txt"), "CONTROL");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        rule(Set.of(AccessKind.READ, AccessKind.EXECUTE), RulePath.literal(payload.toString()), Decision.DENY)
+    );
+
+    SandboxExecResult atTheDeniedName = runSandboxed(tempDir, rules, payload.toString(), "RAN");
+    SandboxExecResult renamed = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + payload + " " + tempDir.resolve("moved") + " && " + tempDir.resolve("moved")
+    );
+    SandboxExecResult copied = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        COPY_EXECUTABLE + " " + payload + " " + tempDir.resolve("copied") + " && " + tempDir.resolve("copied")
+    );
+    SandboxExecResult controlMove = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + control + " " + control.resolveSibling("control2.txt")
+            + " && echo CONTROL-MOVED"
+    );
+
+    assertThat(controlMove.output())
+        .contains("CONTROL-MOVED");
+    assertThat(atTheDeniedName.output())
+        .doesNotContain("RAN");
+    assertThat(renamed.output())
+        .doesNotContain("RAN");
+    assertThat(copied.output())
+        .doesNotContain("RAN");
+  }
+
+  @Test
+  void executeDenyHoldsWhenTheDirectoryAboveItIsRenamedBecauseItsLockRefusesThat(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("sub"));
+    Path payload = compiledNativeBinary(holder);
+    Path unlockedDirectory = Files.createDirectories(tempDir.resolve("other"));
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        FilesystemRule.allowReadWrite(RulePath.tree(tempDir), "workspace rw"),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.glob("**/probe"), "the payload is not readable"),
+        rule(Set.of(AccessKind.EXECUTE), RulePath.literal(payload.toString()), Decision.DENY)
+    );
+
+    SandboxExecResult unlockedRename = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + unlockedDirectory + " " + tempDir.resolve("other2") + " && echo UNLOCKED-RENAMED"
+    );
+    SandboxExecResult relocated = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        MOVE_EXECUTABLE + " " + holder + " " + tempDir.resolve("open") + " && " + tempDir.resolve("open/probe")
+    );
+
+    assertThat(unlockedRename.output())
+        .contains("UNLOCKED-RENAMED");
+    assertThat(relocated.output())
+        .doesNotContain("RAN");
+  }
+
+  @Test
+  void executeDenyHoldsWhenTheDirectoryAboveItIsClonedBecauseItsLockRefusesThat(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path holder = Files.createDirectories(tempDir.resolve("sub"));
+    Path payload = compiledNativeBinary(holder);
+    Path cloneTool = compiledCloneTool(tempDir);
+    Path unpinnedDirectory = Files.createDirectories(tempDir.resolve("other"));
+    Files.writeString(unpinnedDirectory.resolve("note.txt"), "NOTE");
+    List<FilesystemRule> rules = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)),
+        runnableWritableRule(RulePath.tree(tempDir)),
+        allowRule(RulePath.literal(tempDir)),
+        FilesystemRule.denyRead(RulePath.glob("**/probe"), "the payload is not readable"),
+        rule(Set.of(AccessKind.EXECUTE), RulePath.literal(payload.toString()), Decision.DENY)
+    );
+
+    Path cloneDestination = tempDir.resolve("other-clone");
+    SandboxExecResult control = runSandboxed(
+        tempDir, rules, cloneTool.toString(), unpinnedDirectory.toString(), cloneDestination.toString()
+    );
+    SandboxExecResult cloned = runSandboxed(
+        tempDir, rules, SHELL_EXECUTABLE, "-c",
+        cloneTool + " " + holder + " " + tempDir.resolve("copy-of-sub") + " && " + tempDir.resolve("copy-of-sub/probe")
+    );
+
+    assertThat(control.output())
+        .contains("CLONE=0");
+    assertThat(cloned.output())
+        .doesNotContain("RAN");
   }
 
   @Test
@@ -279,22 +963,20 @@ class SeatbeltProfileGeneratorEnforcementTest {
     Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("r-xr-xr-x"));
     List<FilesystemRule> denied = List.of(
         rule(Set.of(AccessKind.EXECUTE), RulePath.literal(script.toString()), Decision.DENY),
-        allowRule(RulePath.tree(tempDir)),
+        runnableRule(RulePath.tree(tempDir)),
         allowCatExecutable()
     );
-    List<FilesystemRule> permitted = List.of(allowRule(RulePath.tree(tempDir)), allowCatExecutable());
+    List<FilesystemRule> permitted = List.of(runnableRule(RulePath.tree(tempDir)), allowCatExecutable());
 
     SandboxExecResult control = runSandboxed(tempDir, permitted, script.toString());
     SandboxExecResult refused = runSandboxed(tempDir, denied, script.toString());
 
-    assertThat(control.exitCode())
-        .as("positive control: the script must run when nothing denies its execute: %s", control.output())
-        .isZero();
+    assertThat(control)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(control.output())
         .contains("RAN");
-    assertThat(refused.exitCode())
-        .as("a DENY on EXECUTE must refuse a script too: %s", refused.output())
-        .isNotZero();
+    assertThat(refused)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(refused.output())
         .doesNotContain("RAN");
   }
@@ -325,19 +1007,16 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult resolved = runSandboxed(tempDir, traversalOnly, CAT_EXECUTABLE, nested + "/data.txt");
     SandboxExecResult listedWithRead = runSandboxed(tempDir, withRead, LIST_EXECUTABLE, ancestor.toString());
 
-    assertThat(listed.exitCode())
-        .as("EXTERNAL_DIRECTORY must not disclose the directory's own entries: %s", listed.output())
-        .isNotZero();
+    assertThat(listed)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(listed.output())
         .doesNotContain("sibling.txt");
-    assertThat(resolved.exitCode())
-        .as("but a granted path underneath it must still open: %s", resolved.output())
-        .isZero();
+    assertThat(resolved)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(resolved.output())
         .contains("NESTED-CONTENT");
-    assertThat(listedWithRead.exitCode())
-        .as("positive control: READ over the same directory does grant the listing: %s", listedWithRead.output())
-        .isZero();
+    assertThat(listedWithRead)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(listedWithRead.output())
         .contains("sibling.txt");
   }
@@ -358,14 +1037,12 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult refused = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
     SandboxExecResult control = runSandboxed(tempDir, rules, CAT_EXECUTABLE, readable.toString());
 
-    assertThat(refused.exitCode())
-        .as("a DENY naming EXTERNAL_DIRECTORY must refuse the bytes, not only the metadata: %s", refused.output())
-        .isNotZero();
+    assertThat(refused)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(refused.output())
         .doesNotContain("TOP-SECRET");
-    assertThat(control.exitCode())
-        .as("positive control: the surrounding ALLOW still reads every path the deny does not name: %s", control.output())
-        .isZero();
+    assertThat(control)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(control.output())
         .contains("PUBLIC");
   }
@@ -379,8 +1056,6 @@ class SeatbeltProfileGeneratorEnforcementTest {
         allowCatExecutable(), allowRule(RulePath.literal(LIST_EXECUTABLE)), allowRule(RulePath.literal(BYTE_COUNT_EXECUTABLE))
     );
 
-    // Counted rather than printed: the root store is hundreds of kilobytes and this harness waits
-    // for exit before draining the pipe.
     SandboxExecResult certificates = runSandboxed(tempDir, nothingOfItsOwn, BYTE_COUNT_EXECUTABLE, "-c", TLS_ROOT_STORE);
     SandboxExecResult accounts = runSandboxed(tempDir, nothingOfItsOwn, CAT_EXECUTABLE, "/private/etc/passwd");
     SandboxExecResult daemonConfiguration = runSandboxed(
@@ -388,20 +1063,14 @@ class SeatbeltProfileGeneratorEnforcementTest {
     );
     SandboxExecResult listed = runSandboxed(tempDir, nothingOfItsOwn, LIST_EXECUTABLE, "/private/etc");
 
-    assertThat(certificates.exitCode())
-        .as("positive control: without the root store no payload can make an https request at"
-            + " all, which is what the removed subtree grant was actually carrying: %s", certificates.output())
-        .isZero();
-    assertThat(accounts.exitCode())
-        .as("a blanket read of system configuration is not something every consumer of this library"
-            + " should inherit: %s", accounts.output())
-        .isNotZero();
-    assertThat(daemonConfiguration.exitCode())
-        .as("nor the configuration of the machine's own daemons: %s", daemonConfiguration.output())
-        .isNotZero();
-    assertThat(listed.exitCode())
-        .as("nor the names of what is there: %s", listed.output())
-        .isNotZero();
+    assertThat(certificates)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(accounts.output())
+        .contains("Operation not permitted");
+    assertThat(daemonConfiguration.output())
+        .contains("Operation not permitted");
+    assertThat(listed.output())
+        .contains("Operation not permitted");
   }
 
   @Test
@@ -421,84 +1090,74 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult described = runSandboxed(tempDir, rules, STAT_EXECUTABLE, "-f%z", secret.toString());
     SandboxExecResult read = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
 
-    assertThat(described.exitCode())
-        .as("positive control: the kind does grant a path's metadata: %s", described.output())
-        .isZero();
-    assertThat(read.exitCode())
-        .as("and refuses its contents on this platform, which AppArmor cannot express: %s", read.output())
-        .isNotZero();
+    assertThat(described)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(read)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(read.output())
         .doesNotContain("TOP-SECRET");
   }
 
-  @Test
-  void enforcesRulesOverDirectoriesWhoseNamesNeedEscaping(@TempDir Path tempDirParameter) throws IOException {
+  @ParameterizedTest
+  @FieldSource("dev.marcinromanowski.warden.core.AwkwardPathNames#ALL")
+  void enforcesRulesOverDirectoriesWhoseNamesNeedEscaping(String name, @TempDir Path tempDirParameter)
+      throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
+    Path workspace = Files.createDirectories(tempDir.resolve(name));
+    Path readable = workspace.resolve("readme.txt");
+    Files.writeString(readable, "hello world");
+    Path secret = workspace.resolve("secret.txt");
+    Files.writeString(secret, "TOP-SECRET");
+    Path decoy = Files.createDirectories(tempDir.resolve(AwkwardPathNames.decoyOf(name)));
+    Path decoyFile = decoy.resolve("readme.txt");
+    Files.writeString(decoyFile, "DECOY-CONTENT");
+    List<FilesystemRule> rules = List.of(
+        allowCatExecutable(),
+        denyRule(RulePath.literal(secret.toString())),
+        allowRule(RulePath.tree(workspace))
+    );
 
-    for (String name : AwkwardPathNames.ALL) {
-      Path workspace = Files.createDirectories(tempDir.resolve(name));
-      Path readable = workspace.resolve("readme.txt");
-      Files.writeString(readable, "hello world");
-      Path secret = workspace.resolve("secret.txt");
-      Files.writeString(secret, "TOP-SECRET");
-      Path decoy = Files.createDirectories(tempDir.resolve(AwkwardPathNames.decoyOf(name)));
-      Path decoyFile = decoy.resolve("readme.txt");
-      Files.writeString(decoyFile, "DECOY-CONTENT");
-      List<FilesystemRule> rules = List.of(
-          allowCatExecutable(),
-          denyRule(RulePath.literal(secret.toString())),
-          allowRule(RulePath.tree(workspace))
-      );
+    SandboxExecResult allowed = runSandboxed(tempDir, rules, CAT_EXECUTABLE, readable.toString());
+    SandboxExecResult denied = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
+    SandboxExecResult decoyRead = runSandboxed(tempDir, rules, CAT_EXECUTABLE, decoyFile.toString());
 
-      SandboxExecResult allowed = runSandboxed(tempDir, rules, CAT_EXECUTABLE, readable.toString());
-      SandboxExecResult denied = runSandboxed(tempDir, rules, CAT_EXECUTABLE, secret.toString());
-      SandboxExecResult decoyRead = runSandboxed(tempDir, rules, CAT_EXECUTABLE, decoyFile.toString());
-
-      assertThat(allowed.output())
-          .as("the allow must reach the path it names, for %s: %s", name, allowed.output())
-          .contains("hello world");
-      assertThat(denied.output())
-          .as("the deny carve-out must still hold, for %s: %s", name, denied.output())
-          .doesNotContain("TOP-SECRET");
-      assertThat(decoyRead.output())
-          .as("the rule must not reach a directory whose name differs by that character, for %s: %s",
-              name, decoyRead.output())
-          .doesNotContain("DECOY-CONTENT");
-    }
+    assertThat(allowed.output())
+        .contains("hello world");
+    assertThat(denied.output())
+        .doesNotContain("TOP-SECRET");
+    assertThat(decoyRead.output())
+        .doesNotContain("DECOY-CONTENT");
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(strings = {"MyProject", "MyXProject", "MyOtherProject"})
   void grantsOnlyTheDirectoryWhoseNameHoldsTheWildcardWhenTheRuleNamesItLiterally(
+      String decoyName,
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path named = payloadDirectory(tempDir, "My*Project");
-    Path characterDropped = payloadDirectory(tempDir, "MyProject");
-    Path characterReplaced = payloadDirectory(tempDir, "MyXProject");
     Path sibling = payloadDirectory(tempDir, "MyOtherProject");
+    Path decoy = payloadDirectory(tempDir, decoyName);
     List<FilesystemRule> asGlob = List.of(allowCatExecutable(), allowRule(RulePath.glob(named + "/**")));
     List<FilesystemRule> asLiteral = List.of(allowCatExecutable(), allowRule(RulePath.tree(named)));
 
     assertThat(runSandboxed(tempDir, asGlob, CAT_EXECUTABLE, sibling.resolve("f").toString()).output())
-        .as("a live wildcard is what makes the over-grant reachable, and this is the control for it")
         .contains("PAYLOAD");
     assertThat(runSandboxed(tempDir, asLiteral, CAT_EXECUTABLE, named.resolve("f").toString()).output())
-        .as("the directory the rule names must still be reachable")
         .contains("PAYLOAD");
-    for (Path decoy : List.of(characterDropped, characterReplaced, sibling)) {
-      assertThat(runSandboxed(tempDir, asLiteral, CAT_EXECUTABLE, decoy.resolve("f").toString()).output())
-          .as("no directory but the one named, and %s is not it", decoy)
-          .doesNotContain("PAYLOAD");
-    }
+    assertThat(runSandboxed(tempDir, asLiteral, CAT_EXECUTABLE, decoy.resolve("f").toString()).output())
+        .doesNotContain("PAYLOAD");
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(strings = {"secret.pem", "secret.key"})
   void refusesTheBraceGroupDenyRatherThanEmittingOneThatEnforcesNothing(
+      String credentialName,
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
-    Path certificate = payloadFile(tempDir, "secret.pem");
-    Path key = payloadFile(tempDir, "secret.key");
+    Path credential = payloadFile(tempDir, credentialName);
     List<FilesystemRule> allowOnly = List.of(allowCatExecutable(), allowRule(RulePath.tree(tempDir)));
     List<FilesystemRule> perAlternative = List.of(
         allowCatExecutable(),
@@ -512,29 +1171,23 @@ class SeatbeltProfileGeneratorEnforcementTest {
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("**/*.{pem,key}");
-    for (Path credential : List.of(certificate, key)) {
-      assertThat(runSandboxed(tempDir, allowOnly, CAT_EXECUTABLE, credential.toString()).output())
-          .as("positive control: with no deny at all, %s reads out", credential)
-          .contains("PAYLOAD");
-      assertThat(runSandboxed(tempDir, perAlternative, CAT_EXECUTABLE, credential.toString()).output())
-          .as("the spelling the refusal names must be one that enforces, for %s", credential)
-          .doesNotContain("PAYLOAD");
-    }
+    assertThat(runSandboxed(tempDir, allowOnly, CAT_EXECUTABLE, credential.toString()).output())
+        .contains("PAYLOAD");
+    assertThat(runSandboxed(tempDir, perAlternative, CAT_EXECUTABLE, credential.toString()).output())
+        .doesNotContain("PAYLOAD");
   }
 
   @Test
   void bootstrapGrantsTheTerminalIoctlsRawModeNeeds(@TempDir Path tempDirParameter) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledTerminalProbe(tempDir);
-    List<FilesystemRule> rules = List.of(allowRule(RulePath.tree(tempDir)));
+    List<FilesystemRule> rules = List.of(runnableRule(RulePath.tree(tempDir)));
 
     SandboxExecResult result = runSandboxedOnTerminal(tempDir, rules, probe.toString());
 
     assertThat(result.output())
-        .as("a terminal UI cannot start without this, which is the whole of the gap: %s", result.output())
         .contains("rawMode=granted");
     assertThat(result.output())
-        .as("and stty needs the line discipline the same grant carries: %s", result.output())
         .contains("lineDiscipline=granted");
   }
 
@@ -544,7 +1197,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledTerminalProbe(tempDir);
-    List<FilesystemRule> rules = List.of(allowRule(RulePath.tree(tempDir)));
+    List<FilesystemRule> rules = List.of(runnableRule(RulePath.tree(tempDir)));
 
     SandboxExecResult emitted = runSandboxedOnTerminal(tempDir, rules, probe.toString());
     SandboxExecResult secondOperationOpened = runSandboxedOnTerminalWithExtraClauses(
@@ -552,11 +1205,8 @@ class SeatbeltProfileGeneratorEnforcementTest {
     );
 
     assertThat(emitted.output())
-        .as("the profile as emitted must refuse the injection: %s", emitted.output())
         .contains("keystrokeInjection=refused");
     assertThat(secondOperationOpened.output())
-        .as("and the refusal above must be hid-control's doing, or it asserts nothing: %s",
-            secondOperationOpened.output())
         .contains("keystrokeInjection=granted");
   }
 
@@ -567,7 +1217,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledDescriptorIoctlProbe(tempDir);
     Path ungranted = Files.writeString(tempDir.resolve("inherited.txt"), "PAYLOAD");
-    List<FilesystemRule> rules = List.of(allowRule(RulePath.literal(probe.toString())));
+    List<FilesystemRule> rules = List.of(runnableRule(RulePath.literal(probe.toString())));
 
     SandboxExecResult scoped = runSandboxedWithInheritedDescriptor(tempDir, rules, "", probe, ungranted);
     SandboxExecResult unscoped = runSandboxedWithInheritedDescriptor(
@@ -575,22 +1225,19 @@ class SeatbeltProfileGeneratorEnforcementTest {
     );
 
     assertThat(scoped.output())
-        .as("the sandbox refuses the ioctl on a path no clause of this profile names: %s", scoped.output())
         .contains("inherited=EPERM");
     assertThat(unscoped.output())
-        .as("and without the scoping the kernel answers instead, which is the unsandboxed"
-            + " outcome: %s", unscoped.output())
         .doesNotContain("inherited=EPERM");
   }
 
   @Test
-  void bootstrapResolvesTheTerminalByNameWithoutOpeningAnythingUnderTheDeviceDirectory(
+  void bootstrapResolvesTheTerminalByNameAndRefusesListingDevicesReadingOthersOrReopeningItForReading(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledTerminalProbe(tempDir);
     List<FilesystemRule> rules = List.of(
-        allowRule(RulePath.tree(tempDir)),
+        runnableRule(RulePath.tree(tempDir)),
         allowRule(RulePath.literal(LIST_EXECUTABLE)),
         allowRule(RulePath.literal(BYTE_COUNT_EXECUTABLE))
     );
@@ -598,34 +1245,23 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult named = runSandboxedOnTerminal(tempDir, rules, probe.toString());
     SandboxExecResult listed = runSandboxed(tempDir, rules, LIST_EXECUTABLE, DEVICE_DIRECTORY);
     SandboxExecResult worldReadableDevice = runSandboxed(
-        tempDir, rules, BYTE_COUNT_EXECUTABLE, "-c", WORLD_READABLE_DEVICE
+        tempDir, rules, BYTE_COUNT_EXECUTABLE, "-c", DEVICE_WHOSE_OWN_MODE_REFUSES_NOBODY
     );
 
     assertThat(named.output())
-        .as("ttyname scans the device directory and matches by device number, so without its"
-            + " entries a payload resolving its own terminal gets nothing: %s", named.output())
         .contains("terminalName=/dev/tty");
-    assertThat(listed.exitCode())
-        .as("the entries are granted to a readdir and not to a stat, so the listing stays refused: %s", listed.output())
-        .isNotZero();
-    assertThat(worldReadableDevice.exitCode())
-        .as("a subtree grant here would hand over every device node this user's own permissions"
-            + " already allow, and %s is one that opens under it: %s",
-            WORLD_READABLE_DEVICE, worldReadableDevice.output())
-        .isNotZero();
+    assertThat(listed.output())
+        .contains("Operation not permitted");
+    assertThat(worldReadableDevice)
+        .matches(outcome -> outcome.exitCode() != 0);
     assertThat(worldReadableDevice.output())
-        .as("and the refusal has to be this profile's rather than the filesystem's, or the"
-            + " assertion above holds for a reason that has nothing to do with the grant: %s",
-            worldReadableDevice.output())
         .contains("Operation not permitted");
     assertThat(named.output())
-        .as("resolving the name is all the slave device is granted for. Reading it by that name is"
-            + " a second thing, and the regex covers every pty on the machine: %s", named.output())
         .contains("terminalReopen=refused");
   }
 
   @Test
-  void bootstrapDiscardsOutputRedirectedToTheNullDeviceWithoutMakingOtherDevicesWritable(
+  void bootstrapDiscardsOutputRedirectedToTheNullDeviceAndRefusesWritingTheZeroDevice(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
@@ -640,22 +1276,15 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult otherDevice = runSandboxed(tempDir, rules, SHELL_EXECUTABLE, "-c", "echo x > /dev/zero");
 
     assertThat(discarded.output())
-        .as("a redirect that cannot open its sink stops the command it is attached to: %s", discarded.output())
         .contains("REDIRECT-DONE");
     assertThat(discarded.output())
-        .as("and what it swallowed must not surface anywhere else: %s", discarded.output())
         .doesNotContain("SWALLOWED");
     assertThat(diagnostics.output())
-        .as("2>/dev/null is the same grant and the more common spelling: %s", diagnostics.output())
         .contains("DIAGNOSTICS-DONE");
     assertThat(diagnostics.output())
-        .as("with the sink refused the diagnostics it was meant to swallow reach the terminal instead: %s",
-            diagnostics.output())
         .doesNotContain("No such file or directory");
-    assertThat(otherDevice.exitCode())
-        .as("the write half belongs to the discard sink alone, not to every device beside it: %s",
-            otherDevice.output())
-        .isNotZero();
+    assertThat(otherDevice.output())
+        .contains("Operation not permitted");
   }
 
   @Test
@@ -674,43 +1303,31 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult daemonConfiguration = runSandboxed(tempDir, rules, CAT_EXECUTABLE, "/etc/ssh/sshd_config");
     SandboxExecResult listed = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "/etc/");
 
-    assertThat(certificates.exitCode())
-        .as("/etc/ssl is the path every TLS client compiles in, so the trust store this bootstrap"
-            + " grants was reachable only by a spelling nothing uses: %s", certificates.output())
-        .isZero();
-    assertThat(accounts.exitCode())
-        .as("a symlink entry grants what it names and not what it points at: %s", accounts.output())
-        .isNotZero();
-    assertThat(daemonConfiguration.exitCode())
-        .as("nor the configuration of the machine's own daemons, through this spelling either: %s",
-            daemonConfiguration.output())
-        .isNotZero();
-    assertThat(listed.exitCode())
-        .as("nor the names of what is there: %s", listed.output())
-        .isNotZero();
+    assertThat(certificates)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(accounts.output())
+        .contains("Operation not permitted");
+    assertThat(daemonConfiguration.output())
+        .contains("Operation not permitted");
+    assertThat(listed.output())
+        .contains("Operation not permitted");
   }
 
   @Test
   void theEtcSymlinkEntryCarriesMetadataAndNotTheLinksOwnBytes(@TempDir Path tempDirParameter) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledSymlinkEntryProbe(tempDir);
-    List<FilesystemRule> rules = List.of(allowRule(RulePath.literal(probe.toString())));
+    List<FilesystemRule> rules = List.of(runnableRule(RulePath.literal(probe.toString())));
 
     SandboxExecResult entry = runSandboxed(tempDir, rules, probe.toString(), SYMLINKED_SYSTEM_CONFIGURATION);
 
     assertThat(entry.output())
-        .as("resolving the link is the whole reach the entry exists for: %s", entry.output())
         .contains("readlink=granted");
     assertThat(entry.output())
-        .as("file-read* would hand out a descriptor on the link itself, and metadata does not: %s",
-            entry.output())
         .contains("openLink=refused");
     assertThat(entry.output())
-        .as("nor the link's own extended attributes: %s", entry.output())
         .contains("linkAttributes=refused");
     assertThat(entry.output())
-        .as("and the directory the link resolves to is a path this bootstrap never names, so no"
-            + " readdir, getdirentries or getattrlistbulk reaches the names under it: %s", entry.output())
         .contains("openDirectory=refused");
   }
 
@@ -728,17 +1345,12 @@ class SeatbeltProfileGeneratorEnforcementTest {
           "https://localhost:" + acceptor.getLocalPort() + "/"
       );
 
-      assertThat(handshake.exitCode())
-          .as("the store loads through the symlink spelling the client compiled in, so the request"
-              + " gets as far as a real handshake rather than dying before it: %s", handshake.output())
-          .isNotEqualTo(CA_BUNDLE_UNREADABLE_EXIT_CODE);
+      assertThat(handshake)
+          .matches(outcome -> outcome.exitCode() != CA_BUNDLE_UNREADABLE_EXIT_CODE_REPORTED_BEFORE_ANY_HANDSHAKE);
       assertThat(handshake.output())
-          .as("and the failure that remains is the peer's, not the trust store's: %s", handshake.output())
           .doesNotContain("error setting certificate verify locations");
-      assertThat(handshake.exitCode())
-          .as("what is left is a handshake that started and found nothing speaking TLS: %s",
-              handshake.output())
-          .isEqualTo(TLS_HANDSHAKE_STARTED_EXIT_CODE);
+      assertThat(handshake)
+          .hasFieldOrPropertyWithValue("exitCode", TLS_HANDSHAKE_STARTED_EXIT_CODE);
     }
   }
 
@@ -763,12 +1375,10 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult named = runSandboxed(tempDir, throughTheEntry, BYTE_COUNT_EXECUTABLE, "-c", link.toString());
     SandboxExecResult control = runSandboxed(tempDir, throughTheTarget, BYTE_COUNT_EXECUTABLE, "-c", link.toString());
 
-    assertThat(named.exitCode())
-        .as("the kernel matches the resolved path, so granting the entry grants nothing: %s", named.output())
-        .isNotZero();
-    assertThat(control.exitCode())
-        .as("positive control: the same read goes through once the target itself is granted: %s", control.output())
-        .isZero();
+    assertThat(named)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(control)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
   }
 
   private static Path payloadDirectory(Path parent, String name) throws IOException {
@@ -800,7 +1410,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
     );
     assumeTrue(
         compilation.exitCode() == 0,
-        "a C compiler is required to build " + name + ": " + compilation.output()
+        "cc exited " + compilation.exitCode() + " for " + sourcePath + ": " + compilation.output()
     );
     return binary;
   }
@@ -809,9 +1419,6 @@ class SeatbeltProfileGeneratorEnforcementTest {
     return compiledProbe(directory, "symlink-entry-probe", SYMLINK_ENTRY_PROBE_SOURCE);
   }
 
-  // A backlog of one and a thread that accepts and immediately closes: enough for the client's
-  // connect() to complete and its TLS handshake to begin, which is the point the trust store is
-  // read. Nothing here speaks TLS, and nothing needs to.
   private static ServerSocket acceptingAndClosingListener() throws IOException {
     ServerSocket acceptor = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
     Thread accepting = new Thread(() -> {
@@ -836,12 +1443,101 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult compilation = TestProcesses.run(
         List.of("cc", "-o", binary.toString(), source.toString())
     );
-    assumeTrue(compilation.exitCode() == 0, "a C compiler is required to build the native probe binary");
+    assumeTrue(
+        compilation.exitCode() == 0,
+        "cc exited " + compilation.exitCode() + " for " + source + ": " + compilation.output()
+    );
+    return binary;
+  }
+
+  private static Path compiledCloneTool(Path directory) throws IOException {
+    String program =
+        """
+        #include <stdio.h>
+        #include <errno.h>
+        #include <sys/clonefile.h>
+        int main(int count, char **arguments) {
+          if (count < 3) { return 2; }
+          int cloned = clonefile(arguments[1], arguments[2], 0);
+          printf("CLONE=%d errno=%d\\n", cloned, cloned == 0 ? 0 : errno);
+          return cloned == 0 ? 0 : 1;
+        }
+        """;
+    Path source = directory.resolve("clone.c");
+    Files.writeString(source, program);
+    Path binary = directory.resolve("clone");
+    SandboxExecResult compilation = TestProcesses.run(List.of("cc", "-o", binary.toString(), source.toString()));
+    assumeTrue(
+        compilation.exitCode() == 0,
+        "cc exited " + compilation.exitCode() + " for " + source + ": " + compilation.output()
+    );
     return binary;
   }
 
   private static FilesystemRule allowCatExecutable() {
     return allowRule(RulePath.literal(CAT_EXECUTABLE));
+  }
+
+  @Test
+  void refusesRunningWhatNoRuleGrantsExecuteOnOutsideTheTreesTheBootstrapReads(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path script = Files.writeString(tempDir.resolve("self.sh"), "#!/bin/sh\necho SELF-RAN\n");
+    script.toFile()
+        .setExecutable(true);
+    Files.writeString(tempDir.resolve("readable.txt"), "READ-IS-LIVE");
+    List<FilesystemRule> readOnly = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)), allowRule(RulePath.tree(tempDir))
+    );
+    List<FilesystemRule> runnable = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)), runnableRule(RulePath.tree(tempDir))
+    );
+
+    SandboxExecResult readControl = runSandboxed(tempDir, readOnly, BYTE_COUNT_EXECUTABLE, "-c",
+        tempDir.resolve("readable.txt")
+            .toString());
+    SandboxExecResult execControl = runSandboxed(tempDir, readOnly, "/usr/bin/true");
+    SandboxExecResult refused = runSandboxed(tempDir, readOnly, script.toString());
+    SandboxExecResult granted = runSandboxed(tempDir, runnable, script.toString());
+
+    assertThat(readControl)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(execControl)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(refused.output())
+        .doesNotContain("SELF-RAN");
+    assertThat(granted.output())
+        .contains("SELF-RAN");
+  }
+
+  @Test
+  void runsTheScriptItCanReadThroughTheShellWithNoRuleGrantingExecute(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    Path script = Files.writeString(tempDir.resolve("self.sh"), "#!/bin/sh\necho SELF-RAN\n");
+    List<FilesystemRule> readOnly = List.of(
+        allowRule(RulePath.literal(SHELL_EXECUTABLE)), allowRule(RulePath.tree(tempDir))
+    );
+
+    SandboxExecResult throughShell = runSandboxed(
+        tempDir, readOnly, SHELL_EXECUTABLE, script.toString()
+    );
+
+    assertThat(throughShell.output())
+        .contains("SELF-RAN");
+  }
+
+  private static String onePathWildcardPerSegmentAboveTheFile(Path file) {
+    return "/**".repeat(file.getNameCount() - 1);
+  }
+
+  private static FilesystemRule runnableRule(RulePath target) {
+    return rule(Set.of(AccessKind.READ, AccessKind.EXECUTE), target, Decision.ALLOW);
+  }
+
+  private static FilesystemRule runnableWritableRule(RulePath target) {
+    return rule(Set.of(AccessKind.READ, AccessKind.WRITE, AccessKind.EXECUTE), target, Decision.ALLOW);
   }
 
   private static FilesystemRule allowRule(RulePath target) {
@@ -887,12 +1583,10 @@ class SeatbeltProfileGeneratorEnforcementTest {
       Path inherited
   ) throws IOException {
     Path profilePath = writtenProfile(tempDir, rules, extraClauses);
-    Process process = new ProcessBuilder(
-        "/usr/bin/sandbox-exec", "-f", profilePath.toString(), command.toString()
-    )
-        .redirectInput(inherited.toFile())
-        .redirectErrorStream(true)
-        .start();
+    Process process = TestProcesses.start(
+        List.of("/usr/bin/sandbox-exec", "-f", profilePath.toString(), command.toString()),
+        inherited.toFile()
+    );
     return drained(process);
   }
 
@@ -943,9 +1637,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
     fullCommand.add("-f");
     fullCommand.add(profilePath.toString());
     fullCommand.addAll(List.of(command));
-    Process process = new ProcessBuilder(fullCommand)
-        .redirectErrorStream(true)
-        .start();
+    Process process = TestProcesses.start(fullCommand);
     return drained(process);
   }
 

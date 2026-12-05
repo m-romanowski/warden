@@ -1,21 +1,6 @@
 #!/bin/sh
-# One-time, root-owned install step for warden's Linux (AppArmor+bwrap) sandboxing. Run once per
-# machine, as an account that can sudo, before any warden-based session can launch on Linux.
-#
-# It creates the state directories a session needs, installs the only command the daemon user is
-# ever allowed to run as root, and grants passwordless sudo for exactly that command. A running
-# session writes nothing under /etc/apparmor.d and reloads no profile the distribution ships.
-#
-# The helper exists because the grant cannot be narrowed in sudoers itself: sudo-rs, the default
-# sudo on Ubuntu 25.10 and later, rejects a wildcard in a command argument outright, so
-# "apparmor_parser -r <directory>/*" is not a rule that loads at all. Naming the bare command
-# instead would permit any arguments, which is no narrowing.
-#
-# The helper takes no path from the daemon user, and authors every profile header itself from one
-# argument: a 32-hex session id. A path argument bounds nothing when the grantee owns the directory
-# it names - it can plant a symlink in it, and the parser follows one. Content is what has to be
-# bounded, so the daemon supplies rule lines for one non-attaching profile and nothing else. See the
-# helper's own comments for the invariant that makes that hold.
+# One-time, root-owned install step for warden's Linux AppArmor and bwrap sandboxing.
+# See docs/linux-apparmor-policy.md
 set -e
 
 STATE_DIRECTORY="/var/lib/warden"
@@ -39,7 +24,7 @@ trap 'rm -f "$STAGED_HELPER" "${STAGED_SUDOERS:-}"' EXIT INT TERM
 
 cat > "$STAGED_HELPER" <<HELPER
 #!/bin/sh
-# warden-policy-helper-contract: 2
+# warden-policy-helper-contract: 4
 #
 # Installed by warden's install-apparmor-policy.sh. Root-owned, and the single command warden's
 # daemon user may run as root.
@@ -50,6 +35,18 @@ cat > "$STAGED_HELPER" <<HELPER
 # and add the new number to POLICY_HELPER_CONTRACTS in AppArmorSessionPolicy. Contract 2 is the
 # include allowlist admitting <abstractions/ssl_certs>: a machine still running contract 1 refuses
 # every session launch of this release, with this script's own wording as the only clue.
+#
+# Contract 4 adds the "dump" action, which prints the policy without loading it, so a test can
+# assert on the clauses this script emits instead of on its own source text.
+#
+# Contract 3 moved where the session profile joins the stack. It used to join at target-shell, which
+# is the bridge entrypoint, so warden's own plumbing ran under the caller's rules and a caller deny
+# over a path the plumbing opens broke every launch - measured for /dev/null, for a glob reaching
+# sleep, for the library tree the in-sandbox loader uses (SIGSEGV with an empty log) and for the TLS
+# trust store. It now joins at payload-shell, a second per-session copy of the shell that nothing
+# but the entrypoint's last line execs, so the plumbing runs under the two confinement profiles
+# alone. A contract 2 helper still stacks at target-shell and silently puts the caller's rules back
+# over the plumbing, which is why this is a contract bump rather than a quiet fix.
 #
 # It accepts no path and no policy text that could name a profile. The one argument is a session id,
 # and every profile header - names, flags and the bwrap attachment - is written here. What the
@@ -170,12 +167,14 @@ write_policy() {
     printf '  allow capability,\n'
     printf '%s' "\$NAMESPACE_SETUP_ALLOWANCES"
     printf '  allow pix /** -> &%s//&%s,\n' "\$BWRAP_PROFILE" "\$UNPRIVILEGED_PROFILE"
-    printf '  px %s/session/target-shell -> %s//&%s//&%s,\n' \\
+    printf '  px %s/session/payload-shell -> %s//&%s//&%s,\n' \\
       "\$SESSION_ROOT" "\$BWRAP_PROFILE" "\$UNPRIVILEGED_PROFILE" "\$SESSION_PROFILE"
     printf '}\n\n'
     printf 'profile %s flags=(attach_disconnected,mediate_deleted) {\n' "\$UNPRIVILEGED_PROFILE"
     printf '%s' "\$NAMESPACE_SETUP_ALLOWANCES"
     printf '  allow pix /** -> &%s,\n' "\$UNPRIVILEGED_PROFILE"
+    printf '  px %s/session/payload-shell -> %s//&%s//&%s,\n' \\
+      "\$SESSION_ROOT" "\$BWRAP_PROFILE" "\$UNPRIVILEGED_PROFILE" "\$SESSION_PROFILE"
     printf '  audit deny capability,\n'
     printf '}\n\n'
     printf 'profile %s flags=(attach_disconnected) {\n' "\$SESSION_PROFILE"
@@ -204,6 +203,18 @@ NAMESPACE_SETUP_ALLOWANCES='  allow file rwlkm /{**,},
 '
 
 case "\$ACTION" in
+  # Prints the policy this helper would load, and loads nothing. The clauses that hold the sandbox
+  # together are written here in shell, so this is how a test asserts on the artifact rather than on
+  # this file's own text: grepping the text was defeated three ways at once - a redirect on the
+  # clause's continuation line, a transition aimed at the wrong stack, and the literal parked in an
+  # uncalled function while the live line said pix.
+  #
+  # Discloses nothing the caller did not supply: the body is theirs and the headers are derivable
+  # from the session id, which they already passed.
+  dump)
+    write_policy
+    cat "\$POLICY_FILE"
+    ;;
   load)
     write_policy
     # -K because the parser's write-cache hit test is mtime plus basename, and every session on

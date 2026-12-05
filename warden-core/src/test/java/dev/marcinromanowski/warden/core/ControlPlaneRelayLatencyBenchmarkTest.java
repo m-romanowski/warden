@@ -22,10 +22,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-// Measures exactly what ControlPlaneRelay actually does in production: a real TCP client talks to
-// the relay's real TCP listener, which relays over a real Unix domain socket to a real UDS server
-// standing in for the sandboxed process's own control-plane endpoint - three-hop path
-// (TCP-in -> relay -> UDS -> UDS server).
 @Tag("benchmark")
 class ControlPlaneRelayLatencyBenchmarkTest {
 
@@ -81,7 +77,6 @@ class ControlPlaneRelayLatencyBenchmarkTest {
     );
 
     assertThat(report.mean())
-        .as("a real regression (not machine variance) should blow well past this loose bound")
         .isLessThan(MAX_ACCEPTABLE_MEAN);
   }
 

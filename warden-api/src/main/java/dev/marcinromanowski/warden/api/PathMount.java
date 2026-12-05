@@ -3,23 +3,10 @@ package dev.marcinromanowski.warden.api;
 import java.nio.file.Path;
 
 /**
- * A host path declared reachable inside the sandbox, alongside the sandbox root. A persistent
- * profile, cache or state directory living outside the sandbox root needs one of these - on Linux
- * the sandbox starts from an empty filesystem, so a path that was never mounted does not exist
- * inside it and a {@link FilesystemRule} covering it has nothing to govern.
- *
- * <p>Reachability is not access. A mount only makes the path addressable, what may then be read
- * or written under it stays entirely a matter of the {@link FilesystemRule} list, enforced by the
- * generated platform profile.
- *
- * <p>The path is mounted at the same absolute path inside the sandbox, which is why there is a
- * single path component rather than a host path and an in-sandbox path. Filesystem rules are
- * written as host paths and the enforcement profile is generated from them, so a mount remapped
- * to a different in-sandbox path would leave the mount plan and the profile governing it
- * describing different paths.
- *
- * <p>Only Linux has a mount namespace to populate. On macOS every host path is already reachable
- * and the generated Seatbelt profile alone decides access, so a mount is a no-op there.
+ * A host path made reachable inside the sandbox, beside the sandbox root, mounted at the same
+ * absolute path. Reachability is not access: the {@link FilesystemRule} list still decides what may
+ * be read or written under it. A destination under a tree warden's own bootstrap grants over is
+ * refused, and on macOS a mount is a no-op because every host path is already reachable.
  *
  * @param path the host path to make reachable, made absolute and normalized
  * @param access whether the sandboxed process may write through the mount

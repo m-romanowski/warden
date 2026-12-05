@@ -4,10 +4,6 @@ import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.NetworkRule;
 import java.util.List;
 
-// First-match-wins resolution over an already priority-ordered rule list. An unmatched host
-// resolves to ASK, not DENY - a genuinely synchronous ask channel exists at the proxy boundary
-// (unlike SeatbeltProfileGenerator's filesystem case), so this resolver only classifies. The
-// fail-closed fallback (no ask handler wired, ask timeout) is decided by NetworkDecisions.
 final class NetworkRuleResolver {
 
   private NetworkRuleResolver() {

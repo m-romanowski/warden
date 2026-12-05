@@ -8,3 +8,21 @@ allow and one narrower deny, print the result.
 ```
 ./gradlew :examples:warden-example-simple:run
 ```
+
+## What the sample does and why
+
+- the workspace goes through `toRealPath()` before any rule is built, because on macOS an `ALLOW`
+  built from a path that runs through a symbolic link grants nothing. The six `linked root` rows of
+  `SeatbeltDenyEnforcementMatrixTest` hold that, by failing on their control leg
+- the sample writes its log file into the workspace. On Linux
+  `deniesCredentialPatternWhilePermittingOtherWorkspaceReadsThroughTheFullBwrapAppArmorChain` holds
+  that the output reaches a log file in the host's temp directory, outside the sandbox root and every
+  rule, and no macOS test holds the same
+- the order of the rules decides nothing. A deny wins over every allow it overlaps, and only
+  `Decision.ALLOW_EXCEPTION` out-ranks one
+- `WardenExampleSimpleTest` launches the same rule list through `OsSandboxedProcessLauncher` and
+  asserts that the allowed file is read and the denied one is not. Its command and file contents
+  are its own, and it runs twice, under a JUnit temp directory and under a subdirectory of it whose
+  name contains a space. It starts a real sandbox, so it is a kernel class and runs only in this
+  module's `enforcementGate`, in a guest or on CI. `./gradlew :examples:warden-example-simple:test` on
+  a development machine leaves it out, and the `run` task above launches the sample there by design

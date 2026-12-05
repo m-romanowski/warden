@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
+import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 @EnabledOnOs(OS.LINUX)
+@KernelTest
 class OsSandboxedProcessLauncherLinuxTerminationTest {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
@@ -53,11 +55,8 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
       process.destroy();
 
       assertThat(process.waitFor(LAUNCH_TIMEOUT))
-          .as("the sandboxed process did not terminate in time")
           .isTrue();
       assertThat(Files.readString(logFile))
-          .as("destroy() offers a chance to shut down cleanly, so a handler that takes %s second(s)"
-              + " has to reach its own end", HANDLER_SECONDS)
           .contains(HANDLER_ENTERED)
           .contains(HANDLER_COMPLETED);
     }
@@ -74,11 +73,8 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
       process.destroy();
 
       assertThat(process.waitFor(LAUNCH_TIMEOUT))
-          .as("the sandboxed process did not terminate in time")
           .isTrue();
       assertThat(process.exitCode())
-          .as("the code the caller reads has to be the payload's own, not one belonging to a"
-              + " process warden wrapped it in")
           .contains(PAYLOAD_EXIT_CODE);
     }
   }
@@ -93,11 +89,8 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
         SandboxedProcess process = launch(tempDirParameter.toRealPath(), logFile, "echo " + READY_MARKER + "=$$")
     ) {
       assertThat(process.waitFor(LAUNCH_TIMEOUT))
-          .as("the sandboxed process did not terminate in time")
           .isTrue();
       assertThat(Files.readString(logFile))
-          .as("the payload must not be its namespace's init, which would ignore every signal it"
-              + " installs no handler for and so be beyond destroy()'s reach")
           .contains(READY_MARKER + "=2");
     }
   }
@@ -114,16 +107,12 @@ class OsSandboxedProcessLauncherLinuxTerminationTest {
       process.destroy();
 
       assertThat(process.waitFor(UNINTERRUPTED_RUN))
-          .as("a payload that ignores the request has to outlive the request itself, or destroy()"
-              + " is killing rather than asking")
           .isFalse();
     } finally {
       process.close();
     }
 
     assertThat(process.isAlive())
-        .as("the grace a payload gets is bounded: a close() has to end a payload that never took"
-            + " the offer")
         .isFalse();
   }
 

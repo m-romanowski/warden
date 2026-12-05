@@ -3,14 +3,11 @@ package dev.marcinromanowski.warden.api;
 import java.time.Duration;
 
 /**
- * How long the sandbox waits at each point where it can wait forever. Defaults suit the
- * launches warden was measured against, and a caller whose payload or machine differs overrides
- * the one that does not fit rather than the whole set.
+ * How long the sandbox waits at each point where it can wait forever. A caller whose payload or
+ * machine differs overrides the one that does not fit rather than the whole set.
  *
  * @param privilegedCommand how long a root helper invocation may take before it is killed and the
- *     launch fails. Loading a policy is the slow one, and its cost is the deny pattern set against
- *     the allow tree rather than anything about the machine, so a large contributed rule set can
- *     need more than the default
+ *     launch fails
  * @param privilegedOutputDrain how long to keep collecting a killed helper's output after it has
  *     exited, so a failure still carries what the helper said
  * @param gracefulShutdown how long a sandboxed process is given to exit on its own before it is
@@ -26,13 +23,7 @@ public record SandboxTimeouts(
 ) {
 
   /**
-   * The privileged-command timeout used unless overridden. Three minutes rather than something
-   * tighter because the slow privileged call is an AppArmor policy load, and that is measured at
-   * 44.5-46.2 s for warden's own 214-entry reference rule set on Ubuntu 26.04 aarch64. Its cost is
-   * the deny pattern set against the allow tree, which no count predicts and which a contributed
-   * rule set can multiply several times over, so the headroom is deliberate. A hang is unbounded
-   * either way, so waiting longer to declare one costs far less than killing a launch that would
-   * have succeeded.
+   * The privileged-command timeout used unless overridden.
    */
   public static final Duration DEFAULT_PRIVILEGED_COMMAND = Duration.ofMinutes(3);
   /** The privileged-output drain timeout used unless overridden. */

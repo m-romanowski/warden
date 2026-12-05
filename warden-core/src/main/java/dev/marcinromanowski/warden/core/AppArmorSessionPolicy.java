@@ -9,42 +9,22 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
-// The AppArmor policy one Linux session loads: bwrap's own confinement profile, the
-// capability-stripping profile stacked with it, and the payload's filesystem profile, all loaded
-// and removed as a unit.
-//
-// Removing it belongs to the session directory rather than to a handle returned from load(), which
-// is not a stylistic choice. A load that is interrupted after the kernel has taken the policy but
-// before this method returns leaves no handle for anyone to close, and the profiles then outlive
-// every session and every JVM: measured, three profiles still loaded with their session directory
-// already deleted. Every teardown path closes a session, so BwrapSession removes the policy named
-// by its own directory whether a load reached the kernel or not.
-//
-// Everything about a session's policy is private to that session: its own profile names, its own
-// bwrap path to attach to. Nothing is shared between sessions, so nothing needs a lock, and no file
-// outside warden's own state directory is written or reloaded.
-//
-// Loading and removing go through a root-owned helper rather than apparmor_parser directly, and the
-// helper is handed no path. It is given a session id and, for a load, the rule body of the one
-// profile whose content is the caller's policy - so the daemon user cannot name a file for a
-// privileged parser to open, and cannot declare a profile that attaches to anything on the machine.
-// The two confinement profiles are the helper's own, generated there from the session id alone.
-// See scripts/install-apparmor-policy.sh.
-//
-// Removal is by name. The profile the kernel holds outlives the file it was parsed from, and taking
-// a file for the removal meant a failed unload could delete the only thing that could ever undo it.
-// If the install step has not run, every launch fails closed with a message naming what is missing.
 final class AppArmorSessionPolicy {
 
   static final Path POLICY_HELPER = Path.of("/usr/local/sbin/warden-apparmor-policy");
-  private static final List<String> POLICY_HELPER_CONTRACTS = List.of("2");
+  static final Path POLICY_DIRECTORY = Path.of("/var/lib/warden/policy");
+
+  private static final Path PROCESS_SELF = Path.of("/proc/self");
+  private static final List<String> POLICY_HELPER_CONTRACTS = List.of("4");
   private static final String CONTRACT_MARKER = "warden-policy-helper-contract:";
   private static final int CONTRACT_SEARCH_LINE_LIMIT = 64;
   private static final String LOAD_ACTION = "load";
   private static final String UNLOAD_ACTION = "unload";
   private static final int WORLD_WRITABLE_MODE_BITS = 0b000_010_010;
+  private static final int GROUP_AND_WORLD_MODE_BITS = 0b000_111_111;
 
   private AppArmorSessionPolicy() {
   }
@@ -54,14 +34,16 @@ final class AppArmorSessionPolicy {
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
       Path helperExecutable,
-      SandboxTimeouts timeouts
+      SandboxTimeouts timeouts,
+      Set<Path> namespaceMountPoints
   ) {
     String body = AppArmorProfileGenerator.sessionProfileBody(
         names.sessionProfile(),
         filesystemRules,
         Optional.of(sessionPaths),
         Optional.of(helperExecutable),
-        Optional.of(names.stackedLabel())
+        Optional.of(names.stackedLabel()),
+        namespaceMountPoints
     );
     PrivilegedProcesses.run(List.of(POLICY_HELPER.toString(), LOAD_ACTION, names.sessionId()), body, timeouts);
   }
@@ -85,18 +67,33 @@ final class AppArmorSessionPolicy {
   }
 
   private static Optional<String> missingPrerequisite() {
-    Path sessions = BwrapSessionStore.SESSIONS_DIRECTORY;
+    return missingPrerequisite(BwrapSessionStore.SESSIONS_DIRECTORY, POLICY_HELPER, POLICY_DIRECTORY);
+  }
+
+  static Optional<String> missingPrerequisite(Path sessions, Path helper, Path policyDirectory) {
     if (!Files.isDirectory(sessions) || !Files.isWritable(sessions)) {
       return Optional.of(sessions + " is missing or not writable by this user");
     }
-    if (!Files.isExecutable(POLICY_HELPER)) {
-      return Optional.of(POLICY_HELPER + " is missing or not executable");
+    Optional<String> spelling = spelledAsTheKernelResolvesIt(sessions);
+    if (spelling.isPresent()) {
+      return spelling;
     }
-    Optional<String> ownership = rootOwnedAndOnlyRootWritable(POLICY_HELPER);
+    Optional<String> reach = reachableOnlyByItsOwner(sessions);
+    if (reach.isPresent()) {
+      return reach;
+    }
+    if (!Files.isExecutable(helper)) {
+      return Optional.of(helper + " is missing or not executable");
+    }
+    Optional<String> ownership = rootOwnedAndOnlyRootWritable(helper);
     if (ownership.isPresent()) {
       return ownership;
     }
-    return contractMismatch(POLICY_HELPER);
+    Optional<String> policyProblem = rootOwnedAndOnlyRootWritable(policyDirectory);
+    if (policyProblem.isPresent()) {
+      return policyProblem;
+    }
+    return contractMismatch(helper);
   }
 
   static Optional<String> contractMismatch(Path helper) {
@@ -129,6 +126,52 @@ final class AppArmorSessionPolicy {
               .trim()
           )
           .findFirst();
+    }
+  }
+
+  static Optional<String> spelledAsTheKernelResolvesIt(Path directory) {
+    try {
+      Path canonical = directory.toRealPath();
+      if (canonical.equals(directory.toAbsolutePath())) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          directory + " is not the name the kernel gives these files, which is " + canonical
+              + ". Every clause warden writes carries the spelling above, and the kernel matches"
+              + " the canonical one, so a session's own shell cannot even be mapped: measured, the"
+              + " launch reports success and the payload never runs. A symbolic link along the"
+              + " path does this, and so does a \".\" or \"..\" segment. Write the canonical"
+              + " path, or bind-mount the volume onto it"
+      );
+    } catch (IOException e) {
+      return Optional.of("could not resolve " + directory + ": " + e);
+    }
+  }
+
+  private static int uidOfThisProcess() throws IOException {
+    return (int) Files.getAttribute(PROCESS_SELF, "unix:uid");
+  }
+
+  static Optional<String> reachableOnlyByItsOwner(Path directory) {
+    try {
+      int owner = (int) Files.getAttribute(directory, "unix:uid");
+      int self = uidOfThisProcess();
+      if (owner != self) {
+        return Optional.of(
+            directory + " is owned by uid " + owner + " and warden runs as uid " + self + ", so its"
+                + " contents are that user's to replace"
+        );
+      }
+      int mode = (int) Files.getAttribute(directory, "unix:mode");
+      if ((mode & GROUP_AND_WORLD_MODE_BITS) != 0) {
+        return Optional.of(
+            directory + " is reachable by a group or by everyone, and the install step makes it"
+                + " reachable only by the user warden runs as"
+        );
+      }
+      return Optional.empty();
+    } catch (IOException | UnsupportedOperationException e) {
+      return Optional.of("could not read the ownership and permissions behind " + directory + ": " + e);
     }
   }
 

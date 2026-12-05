@@ -8,6 +8,7 @@ import java.util.Optional;
 record BwrapSessionPaths(Path sessionDirectory, boolean withControlSocket) {
 
   static final String TARGET_BINARY_FILE_NAME = "target-shell";
+  static final String PAYLOAD_SHELL_FILE_NAME = "payload-shell";
   static final String PROXY_SOCKET_FILE_NAME = "proxy.sock";
   static final String CONTROL_SOCKET_FILE_NAME = "control.sock";
   static final String BRIDGE_SCRIPT_FILE_NAME = "bridge-entrypoint.sh";
@@ -18,6 +19,10 @@ record BwrapSessionPaths(Path sessionDirectory, boolean withControlSocket) {
 
   Path targetBinary() {
     return sessionDirectory.resolve(TARGET_BINARY_FILE_NAME);
+  }
+
+  Path payloadShell() {
+    return sessionDirectory.resolve(PAYLOAD_SHELL_FILE_NAME);
   }
 
   Path proxySocket() {
@@ -46,7 +51,7 @@ record BwrapSessionPaths(Path sessionDirectory, boolean withControlSocket) {
 
   List<Path> all() {
     List<Path> paths = new ArrayList<>(
-        List.of(targetBinary(), proxySocket(), inSandboxBridgeScript(), inSandboxProxySocket())
+        List.of(targetBinary(), payloadShell(), proxySocket(), inSandboxBridgeScript(), inSandboxProxySocket())
     );
     controlSocket()
         .ifPresent(paths::add);

@@ -14,6 +14,8 @@ plugins {
   java
   checkstyle
   `maven-publish`
+  id("dev.marcinromanowski.warden.comment-policy")
+  id("dev.marcinromanowski.warden.kernel-tests")
 }
 
 val libsCatalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
@@ -43,6 +45,15 @@ fun Project.enforceCheckstyle() {
 }
 
 enforceCheckstyle()
+
+val gateRunsNatively = System.getenv("WARDEN_GATE_NATIVE") == "1"
+
+tasks.register<Exec>("vmEnforcementGate") {
+  group = "verification"
+  description = "Runs every real-kernel enforcement test in the Linux and macOS guests."
+  commandLine("./scripts/verify-both-kernels.sh")
+  environment("WARDEN_GATE_NATIVE", "0")
+}
 
 subprojects {
   val isExample = path.startsWith(":examples:")
@@ -88,6 +99,14 @@ subprojects {
     }
   }
 
+  apply(plugin = "dev.marcinromanowski.warden.kernel-tests")
+
+  tasks.named("check") {
+    dependsOn(if (gateRunsNatively) tasks.named("enforcementGate") else rootProject.tasks.named("vmEnforcementGate"))
+  }
+
+  apply(plugin = "dev.marcinromanowski.warden.comment-policy")
+
   tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-parameters")
   }
@@ -95,4 +114,9 @@ subprojects {
   tasks.withType<Javadoc>().configureEach {
     (options as StandardJavadocDocletOptions).addStringOption("Xdoclint:all,-missing", "-quiet")
   }
+}
+
+tasks.named("check") {
+  dependsOn(gradle.includedBuild("build-logic").task(":check"))
+  dependsOn(if (gateRunsNatively) tasks.named("enforcementGate") else tasks.named("vmEnforcementGate"))
 }

@@ -3,11 +3,9 @@ package dev.marcinromanowski.warden.api;
 import java.io.Serial;
 
 /**
- * Thrown when a supplied {@link FilesystemRule} cannot be turned into a profile for the current
- * platform, and the launch is refused rather than silently given a different meaning. Two shapes
- * reach it: a pattern naming a construct neither platform's policy language has - a character
- * class, an alternation, a double quote - and a rule that would subtract from a path warden itself
- * needs to establish the sandbox at all.
+ * Thrown when something a caller supplied cannot be turned into a profile for the current platform,
+ * so the launch is refused rather than quietly given a different meaning. A mount or sandbox root
+ * that would shadow a path warden itself binds raises {@link IllegalArgumentException} instead.
  */
 public class SandboxRuleRejectedException extends SandboxEstablishmentException {
 
@@ -22,7 +20,7 @@ public class SandboxRuleRejectedException extends SandboxEstablishmentException 
     this.targetPattern = targetPattern;
   }
 
-  /** The pattern of the rule that was refused. */
+  /** The pattern of the rule that was refused, or the path, when a mount or the root was. */
   public String targetPattern() {
     return targetPattern;
   }

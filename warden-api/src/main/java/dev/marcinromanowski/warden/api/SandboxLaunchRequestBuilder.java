@@ -84,12 +84,25 @@ public final class SandboxLaunchRequestBuilder {
     return filesystemRule(FilesystemRule.allow(target, reason, kinds));
   }
 
+  /**
+   * Adds an {@code ALLOW_EXCEPTION} filesystem rule for the given target and access kinds - the
+   * only decision that out-ranks an overlapping {@code DENY}. The target names one exact path: no
+   * wildcard anywhere in it, and no trailing {@code "/"}. Call this once per path.
+   */
+  public SandboxLaunchRequestBuilder exceptFilesystem(RulePath target, String reason, AccessKind... kinds) {
+    return filesystemRule(FilesystemRule.exception(target, reason, kinds));
+  }
+
   /** Adds a {@code DENY} filesystem rule for the given target and access kinds. */
   public SandboxLaunchRequestBuilder denyFilesystem(RulePath target, String reason, AccessKind... kinds) {
     return filesystemRule(FilesystemRule.deny(target, reason, kinds));
   }
 
-  /** Adds a filesystem rule. Rules are evaluated in the order they were added - first match wins. */
+  /**
+   * Adds a filesystem rule. The order rules are added in does not decide a conflict between them -
+   * a {@code DENY} wins over every {@code ALLOW} it overlaps, and only an
+   * {@code ALLOW_EXCEPTION} out-ranks a {@code DENY}.
+   */
   public SandboxLaunchRequestBuilder filesystemRule(FilesystemRule rule) {
     this.filesystemRules.add(Preconditions.nonNull(rule, "rule"));
     return this;

@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -10,11 +11,6 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-// Portable (no real Linux/bwrap needed): spoofs os.name/os.arch so the Linux branch of
-// OsSandboxedProcessLauncher.launch() runs on any host, then proves the injected resolver - not
-// this module's own PATH-scan default - is what LinuxTools/BwrapSandboxedProcessLauncher actually
-// calls, by making it throw a distinctive exception the very first time it is asked to resolve
-// "bwrap" and asserting that exact exception propagates out of launch().
 class OsSandboxedProcessLauncherLinuxToolResolverSeamTest {
 
   private static final String OS_NAME_PROPERTY = "os.name";
@@ -40,6 +36,105 @@ class OsSandboxedProcessLauncherLinuxToolResolverSeamTest {
         () -> assertThatThrownBy(() -> launcher.launch(request))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("injected resolver reached for bwrap")
+    );
+  }
+
+  @Test
+  void refusesTheDeclaredMountTheBootstrapGrantsBeforeResolvingTools(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    File logFile = Files.createTempFile("warden-linux-mount-boundary-", ".log")
+        .toFile();
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile)
+        .mountReadWrite(Path.of("/usr/lib"))
+        .build();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(
+        _ -> {},
+        name -> {
+          throw new IllegalStateException("injected resolver reached for " + name);
+        }
+    );
+
+    withSpoofedLinuxPlatform(
+        () -> assertThatThrownBy(() -> launcher.launch(request))
+            .isInstanceOf(SandboxRuleRejectedException.class)
+            .hasMessageContaining("path mount at /usr/lib shares a name with /usr/lib")
+    );
+  }
+
+  @Test
+  void refusesTheSandboxRootTheBootstrapGrantsBeforeResolvingTools() throws IOException {
+    File logFile = Files.createTempFile("warden-linux-root-boundary-", ".log")
+        .toFile();
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(Path.of("/usr/share"))
+        .logFile(logFile)
+        .build();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(
+        _ -> {},
+        name -> {
+          throw new IllegalStateException("injected resolver reached for " + name);
+        }
+    );
+
+    withSpoofedLinuxPlatform(
+        () -> assertThatThrownBy(() -> launcher.launch(request))
+            .isInstanceOf(SandboxRuleRejectedException.class)
+            .hasMessageContaining("sandbox root at /usr/share shares a name with /usr/share")
+    );
+  }
+
+  @Test
+  void refusesTheDeclaredMountSpelledThroughLinkBeforeResolvingTools(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    Path real = Files.createDirectory(workspaceRoot.resolve("real"));
+    Files.createSymbolicLink(workspaceRoot.resolve("link"), real);
+    File logFile = Files.createTempFile("warden-linux-mount-spelling-", ".log")
+        .toFile();
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile)
+        .mountReadWrite(workspaceRoot.resolve("link"))
+        .build();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(
+        _ -> {},
+        name -> {
+          throw new IllegalStateException("injected resolver reached for " + name);
+        }
+    );
+
+    withSpoofedLinuxPlatform(
+        () -> assertThatThrownBy(() -> launcher.launch(request))
+            .isInstanceOf(SandboxRuleRejectedException.class)
+            .hasMessageContaining(real.toString())
+    );
+  }
+
+  @Test
+  void refusesTheSandboxRootNothingResolvesBeforeResolvingTools(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path absent = tempDirParameter.toRealPath()
+        .resolve("absent");
+    File logFile = Files.createTempFile("warden-linux-root-resolving-", ".log")
+        .toFile();
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(absent)
+        .logFile(logFile)
+        .build();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(
+        _ -> {},
+        name -> {
+          throw new IllegalStateException("injected resolver reached for " + name);
+        }
+    );
+
+    withSpoofedLinuxPlatform(
+        () -> assertThatThrownBy(() -> launcher.launch(request))
+            .isInstanceOf(SandboxRuleRejectedException.class)
+            .hasMessageContaining("sandbox root at " + absent)
     );
   }
 

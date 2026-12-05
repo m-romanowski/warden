@@ -94,7 +94,7 @@ final class PseudoTerminal {
     );
     assumeTrue(
         compilation.exitCode() == 0,
-        "a C compiler is required to build the pseudoterminal runner: " + compilation.output()
+        "cc exited " + compilation.exitCode() + " for " + source + ": " + compilation.output()
     );
     return binary;
   }

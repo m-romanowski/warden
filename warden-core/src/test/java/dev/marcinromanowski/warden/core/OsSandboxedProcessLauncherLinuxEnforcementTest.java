@@ -1,7 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
@@ -10,7 +10,9 @@ import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
+import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -23,19 +25,8 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-// warden's own AppArmor policy, its px stacking transition, and bwrap's own network/mount setup
-// all composed together through the real public entry point. Not a duplicate of
-// AppArmorProfileGeneratorEnforcementTest: that one drives aa-exec directly against a generated
-// profile, with no bwrap and no stacking transition in the loop at all - it cannot catch a bug in
-// the transition, the unique-binary handling, or the argv assembly itself.
-//
-// Every launch here execs a per-session copy of bwrap, never the distribution's own binary, so no
-// vendor profile attaches to it and every verdict below is warden's own policy doing the work. That
-// is what makes these tests the guard against the case they were written for: where an
-// administrator has turned the userns restriction off, a caller-supplied bwrap that no profile
-// covers runs its payload unconfined, and every deny asserted here would silently pass through.
-// Requires the one-time install step, same convention as the sibling test.
 @EnabledOnOs(OS.LINUX)
+@KernelTest
 class OsSandboxedProcessLauncherLinuxEnforcementTest {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(20);
@@ -68,17 +59,138 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
       String output = Files.readString(logFile);
-      assertThat(finished)
-          .as("sandboxed process did not terminate in time, output so far: %s", output)
-          .isTrue();
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
       String[] sections = output.split(SECTION_SEPARATOR, 2);
       assertThat(sections[0])
-          .as("credential-path DENY carve-out must be enforced through the full bwrap+AppArmor"
-              + " chain, not just a bare aa-exec: %s", output)
           .doesNotContain("TOP-SECRET");
       assertThat(sections[1])
-          .as("a workspace read outside the DENY carve-out must still succeed: %s", output)
           .contains("hello world");
+    }
+  }
+
+  @Test
+  void declaredExceptionSurvivesTheFullStackedTransition(@TempDir Path tempDirParameter) throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    Path secret = workspaceRoot.resolve(".env");
+    Files.writeString(secret, "TOP-SECRET");
+    Path template = workspaceRoot.resolve(".env.example");
+    Files.writeString(template, "PLACEHOLDER");
+    Path logFile = Files.createTempFile("warden-linux-exception-", ".log");
+
+    SandboxLaunchRequest request = SandboxLaunchRequest.command(
+        "/bin/sh", "-c",
+        "cat " + secret + " 2>&1; echo " + SECTION_SEPARATOR + "; cat " + template + " 2>&1"
+    )
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile.toFile())
+        .filesystemRule(FilesystemRule.allow(RulePath.tree(workspaceRoot), "workspace read", AccessKind.READ))
+        .filesystemRule(FilesystemRule.deny(RulePath.glob("**/.env*"), "credential glob", AccessKind.READ))
+        .filesystemRule(
+            FilesystemRule.exception(RulePath.literal(template), "committed template", AccessKind.READ)
+        )
+        .build();
+
+    try (
+        SandboxedProcess process = new OsSandboxedProcessLauncher()
+            .launch(request)
+    ) {
+      boolean finished = process.waitFor(LAUNCH_TIMEOUT);
+      String output = Files.readString(logFile);
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
+      String[] sections = output.split(SECTION_SEPARATOR, 2);
+      assertThat(sections)
+          .hasSize(2);
+      assertThat(sections[0])
+          .doesNotContain("TOP-SECRET");
+      assertThat(sections[1])
+          .contains("PLACEHOLDER");
+    }
+  }
+
+  @Test
+  void callerAllowCoveringTheBridgePathCannotWriteWardensOwnMachinery(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    Path logFile = Files.createTempFile("warden-linux-bridge-", ".log");
+    String bridge = AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY;
+    String command = "echo PWNED > " + bridge + "/bridge-entrypoint.sh 2>&1 || echo SCRIPT_REFUSED;"
+        + " echo planted > " + bridge + "/attacker-planted 2>&1 || echo PLANT_REFUSED;"
+        + " echo bad > " + bridge + "/target-shell 2>&1 || echo TARGET_REFUSED";
+
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", command)
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile.toFile())
+        .filesystemRule(FilesystemRule.allow(RulePath.tree(workspaceRoot), "workspace", AccessKind.READ))
+        .filesystemRule(
+            FilesystemRule.allow(
+                RulePath.glob("/tmp/**"),
+                "a broad tmp grant an ordinary caller writes",
+                AccessKind.READ,
+                AccessKind.WRITE,
+                AccessKind.EXECUTE
+            )
+        )
+        .build();
+
+    try (
+        SandboxedProcess process = new OsSandboxedProcessLauncher()
+            .launch(request)
+    ) {
+      boolean finished = process.waitFor(LAUNCH_TIMEOUT);
+      String output = Files.readString(logFile);
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
+      assertThat(output)
+          .contains("SCRIPT_REFUSED")
+          .contains("PLANT_REFUSED")
+          .contains("TARGET_REFUSED");
+    }
+  }
+
+  @Test
+  void nothingInWardensOwnSessionTreeCanBeUnlinkedOrReplacedFromInside(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    Path logFile = Files.createTempFile("warden-linux-unlink-", ".log");
+    String bridge = AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY;
+    String command = "rm -f " + bridge + "/control.sock 2>&1 || echo CONTROL_REFUSED;"
+        + " ln -s /etc/passwd " + bridge + "/control.sock 2>&1 || echo LINK_REFUSED;"
+        + " rm -f " + bridge + "/proxy.sock 2>&1 || echo PROXY_REFUSED;"
+        + " rm -f " + bridge + "/bridge-entrypoint.sh 2>&1 || echo SCRIPT_REFUSED;"
+        + " rm -f " + bridge + "/target-shell 2>&1 || echo TARGET_REFUSED";
+
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", command)
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile.toFile())
+        .controlPlaneHint(URI.create("http://127.0.0.1:9999"))
+        .filesystemRule(FilesystemRule.allow(RulePath.tree(workspaceRoot), "workspace", AccessKind.READ))
+        .filesystemRule(
+            FilesystemRule.allow(
+                RulePath.glob("/tmp/**"),
+                "a broad tmp grant an ordinary caller writes",
+                AccessKind.READ,
+                AccessKind.WRITE,
+                AccessKind.EXECUTE
+            )
+        )
+        .build();
+
+    try (
+        SandboxedProcess process = new OsSandboxedProcessLauncher()
+            .launch(request)
+    ) {
+      boolean finished = process.waitFor(LAUNCH_TIMEOUT);
+      String output = Files.readString(logFile);
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
+      assertThat(output)
+          .contains("CONTROL_REFUSED")
+          .contains("LINK_REFUSED")
+          .contains("PROXY_REFUSED")
+          .contains("SCRIPT_REFUSED")
+          .contains("TARGET_REFUSED");
     }
   }
 
@@ -112,15 +224,12 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
       String output = Files.readString(logFile);
-      assertThat(finished)
-          .as("sandboxed process did not terminate in time, output so far: %s", output)
-          .isTrue();
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
       String[] sections = output.split(SECTION_SEPARATOR, 2);
       assertThat(sections[0])
-          .as("the deny carve-out must hold under a path that needs escaping: %s", output)
           .doesNotContain("TOP-SECRET");
       assertThat(sections[1])
-          .as("and the allow must still reach the rest of the workspace: %s", output)
           .contains("hello world");
     }
   }
@@ -144,15 +253,10 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
       String output = Files.readString(logFile);
-      assertThat(finished)
-          .as("sandboxed process did not terminate in time, output so far: %s", output)
-          .isTrue();
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
       assertThat(output)
-          .as("with no networkRules supplied, egress must default-deny end to end through the"
-              + " full chain: bwrap's --unshare-net leaves only `lo` reachable directly, and curl's"
-              + " HTTP_PROXY env var (pointing at the in-sandbox bridge) routes the request through"
-              + " SandboxProxyServer instead, which itself denies an unmatched host by default - so"
-              + " this must fail either way, never succeed: %s", output)
+          .contains("CURL_EXIT:")
           .doesNotContain("CURL_EXIT:0");
     }
   }
@@ -168,14 +272,15 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     Files.writeString(data, "OUTSIDE-CONTENT");
     Path logFile = Files.createTempFile("warden-mount-absent-", ".log");
 
-    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "cat " + data + " 2>&1")
+    SandboxLaunchRequest request = SandboxLaunchRequest.command(
+            "/bin/sh", "-c", "cat " + data + " 2>&1; echo PAYLOAD-RAN")
         .sandboxRoot(workspaceRoot)
         .logFile(logFile.toFile())
         .filesystemRule(FilesystemRule.allowReadWrite(RulePath.tree(outside), "outside allowed by rule alone"))
         .build();
 
     assertThat(runToCompletion(request, logFile))
-        .as("an allow rule cannot make an unmounted path exist inside the sandbox")
+        .contains("PAYLOAD-RAN")
         .doesNotContain("OUTSIDE-CONTENT");
   }
 
@@ -262,18 +367,12 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     String output = runToCompletion(request, logFile);
 
     assertThat(output)
-        .as("the session directory has to be reachable under its bridge alias for this to be"
-            + " testing anything: %s", output)
         .contains("FOUND");
     assertThat(output)
-        .as("warden must not grant write over its own session directory: %s", output)
         .doesNotContain("STAGED");
     assertThat(output)
-        .as("and must not grant execute there either: %s", output)
         .doesNotContain("RAN");
     assertThat(output)
-        .as("nor may the payload name warden's own state directory, which is what stops a leaked"
-            + " profile from being a userns grant to whoever recreates the path: %s", output)
         .doesNotContain("NAMED");
   }
 
@@ -293,7 +392,6 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
         .build();
 
     assertThat(runToCompletion(request, logFile))
-        .as("the confined bridge must be able to connect to warden's own proxy socket")
         .contains("CONNECTED");
   }
 
@@ -310,10 +408,62 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
         .filesystemRule(FilesystemRule.deny(RulePath.glob("**/tmp/**"), "a credential blacklist shape", AccessKind.READ))
         .build();
 
-    assertThatThrownBy(() -> new OsSandboxedProcessLauncher().launch(request))
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher();
+
+    assertThatCode(() -> launcher.launch(request))
         .isInstanceOf(SandboxRuleRejectedException.class)
-        .as("the refusal must name the caller's own rule, which is the thing they can edit")
         .hasMessageContaining("**/tmp/**");
+  }
+
+  @Test
+  void launchesWithTheSandboxRootTheCallerSpelledThroughLink(@TempDir Path tempDirParameter)
+      throws IOException {
+    Path base = tempDirParameter.toRealPath();
+    Path real = Files.createDirectory(base.resolve("real"));
+    Files.writeString(real.resolve("pub.txt"), "ROOT-IS-LIVE");
+    Path root = base.resolve("root");
+    Files.createSymbolicLink(root, real);
+    Path logFile = Files.createTempFile("warden-linked-root-", ".log");
+
+    SandboxLaunchRequest request = SandboxLaunchRequest.command(
+        "/bin/sh", "-c", "cat " + root.resolve("pub.txt")
+    )
+        .sandboxRoot(root)
+        .logFile(logFile.toFile())
+        .allowFilesystem(RulePath.tree(root), "workspace", AccessKind.READ, AccessKind.WRITE)
+        .build();
+
+    assertThat(runToCompletion(request, logFile))
+        .contains("ROOT-IS-LIVE");
+  }
+
+  @Test
+  void refusesTheLaunchWhereTheBootstrapWouldGrantTheDeclaredMountOnItsOwn(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    Path logFile = Files.createTempFile("warden-mount-refusal-", ".log");
+    Path controlLog = Files.createTempFile("warden-mount-control-", ".log");
+    Path cache = Files.createDirectory(workspaceRoot.resolve("cache"));
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher();
+
+    SandboxLaunchRequest refused = SandboxLaunchRequest.command("/bin/sh", "-c", "echo UNREACHED")
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile.toFile())
+        .mountReadWrite(Path.of("/usr/lib"))
+        .build();
+    SandboxLaunchRequest accepted = SandboxLaunchRequest.command("/bin/sh", "-c", "echo MOUNT-IS-LIVE")
+        .sandboxRoot(workspaceRoot)
+        .logFile(controlLog.toFile())
+        .allowFilesystem(RulePath.tree(workspaceRoot), "workspace", AccessKind.READ, AccessKind.WRITE)
+        .mountReadWrite(cache)
+        .build();
+
+    assertThatCode(() -> launcher.launch(refused))
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasMessageContaining("path mount at /usr/lib shares a name with /usr/lib");
+    assertThat(runToCompletion(accepted, controlLog))
+        .contains("MOUNT-IS-LIVE");
   }
 
   @Test
@@ -333,19 +483,55 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
       String secondOutput = second.get(LAUNCH_TIMEOUT.toSeconds() * 2, TimeUnit.SECONDS);
 
       assertThat(firstOutput)
-          .as("nothing is shared between two sessions - not a profile name, not a bwrap path, not a"
-              + " file - and this is the guard against what made sharing impossible: two profiles"
-              + " attached to one exec path attach neither, and both launches then run unconfined."
-              + " A session must read its own workspace: %s", firstOutput)
           .contains("FIRST-CONTENT")
-          .as("and must not read a concurrent session's: %s", firstOutput)
           .doesNotContain("SECOND-CONTENT");
       assertThat(secondOutput)
-          .as("a session must read its own workspace: %s", secondOutput)
           .contains("SECOND-CONTENT")
-          .as("and must not read a concurrent session's: %s", secondOutput)
           .doesNotContain("FIRST-CONTENT");
     }
+  }
+
+  @Test
+  void permitsCreatingTheDirectoryAtTheReadDeniedNameWhileStillRefusingTheFile(
+      @TempDir Path tempDirParameter
+  ) throws IOException {
+    Path workspaceRoot = tempDirParameter.toRealPath();
+    Path deniedDirectoryName = workspaceRoot.resolve(".git");
+    Path deniedFileName = workspaceRoot.resolve(".env");
+    String command = "mkdir " + deniedDirectoryName + " 2>&1; echo DENIED_MKDIR_EXIT:$?;"
+        + " mkdir " + workspaceRoot.resolve("plaindir") + " 2>&1; echo CONTROL_MKDIR_EXIT:$?;"
+        + " touch " + deniedFileName + " 2>&1; echo DENIED_TOUCH_EXIT:$?;"
+        + " touch " + workspaceRoot.resolve("plainfile") + " 2>&1; echo CONTROL_TOUCH_EXIT:$?";
+    Path logFile = Files.createTempFile("warden-denied-name-creation-", ".log");
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", command)
+        .sandboxRoot(workspaceRoot)
+        .logFile(logFile.toFile())
+        .filesystemRule(
+            FilesystemRule.allow(RulePath.tree(workspaceRoot), "workspace", AccessKind.READ, AccessKind.WRITE)
+        )
+        .filesystemRule(
+            FilesystemRule.allow(RulePath.literal(workspaceRoot), "workspace listing", AccessKind.READ)
+        )
+        .filesystemRule(
+            FilesystemRule.deny(RulePath.literal(deniedDirectoryName), "repository metadata", AccessKind.READ)
+        )
+        .filesystemRule(
+            FilesystemRule.deny(RulePath.literal(deniedFileName), "credential carve-out", AccessKind.READ)
+        )
+        .build();
+
+    String output = runToCompletion(request, logFile);
+
+    assertThat(output)
+        .contains("CONTROL_MKDIR_EXIT:0")
+        .contains("CONTROL_TOUCH_EXIT:0")
+        .contains("DENIED_MKDIR_EXIT:0")
+        .contains("DENIED_TOUCH_EXIT:")
+        .doesNotContain("DENIED_TOUCH_EXIT:0");
+    assertThat(deniedDirectoryName)
+        .isDirectory();
+    assertThat(deniedFileName)
+        .doesNotExist();
   }
 
   private static String runSessionScopedTo(Path own, Path other, String name) throws IOException {
@@ -369,9 +555,8 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     ) {
       boolean finished = process.waitFor(LAUNCH_TIMEOUT);
       String output = Files.readString(logFile);
-      assertThat(finished)
-          .as("sandboxed process did not terminate in time, output so far: %s", output)
-          .isTrue();
+      assertThat(new LaunchCompletion(finished, output))
+          .hasFieldOrPropertyWithValue("finished", true);
       return output;
     }
   }

@@ -39,15 +39,37 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo ./scripts/install-apparmor-policy.sh "$(whoami)"
 
+      # check depends on every project's enforcementGate, which starts only in a provisioned guest
+      # or on a GitHub-hosted runner. This runner is a fresh VM per job, so it is the subject here,
+      # and a development machine or a self-hosted runner never is. The next step fails the job when
+      # a kernel class was reported by no gate, when a kernel class whose class-level OS condition
+      # admits this runner's platform executed none of its tests, when a kernel class's condition
+      # admits neither guest platform, and when nothing executed at all, so a green job always
+      # carries a verdict from this runner's kernel.
       - name: ./gradlew check
+        env:
+          WARDEN_GATE_NATIVE: "1"
         run: ./gradlew check
+
+      - name: Every kernel class was reported by a gate on this runner
+        if: always()
+        run: |
+          case "${RUNNER_OS}" in
+            Linux) platform=LINUX ;;
+            macOS) platform=MAC ;;
+          esac
+          echo "${platform:-}" > gate-platform.txt
+          java -cp build-logic/kernel-guard/build/libs/kernel-guard.jar dev.marcinromanowski.warden.kernelguard.GateVerdict . "${platform:-}"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: check-report-${{ matrix.os }}
           path: |
-            warden-api/build/reports/
-            warden-core/build/reports/
+            **/build/reports/
+            **/build/test-results/*EnforcementGate/
+            **/build/classes/
+            build-logic/kernel-guard/build/libs/kernel-guard.jar
+            gate-platform.txt
           if-no-files-found: warn
           retention-days: 14
