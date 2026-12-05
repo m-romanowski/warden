@@ -593,7 +593,7 @@ What will bite you:
 - `TestProcesses` starts a command through `/usr/bin/perl` in a process group of its own when the
   call names a working directory and an environment, `start(command, directory, environment)`, and
   for every `run`, on macOS and Linux alike, so perl is a prerequisite of the tests. `start(command)`,
-  `start(command, input)` and `startWithoutTheWrapper` are plain JDK starts that run in the test
+  `start(command, input)` and `TestProcesses.startWithoutTheWrapper` are plain JDK starts that run in the test
   JVM's process group, recorded for the cleanup like the others. perl receives the program as the command
   names it and does the JDK's own search, ported from `JDK_execvpe` and `execve_with_shell_fallback`
   in `childproc.c` of the JDK the build runs on, so the Java side predicts nothing about a command.
@@ -642,8 +642,7 @@ What will bite you:
   text and keeps the JDK's exception as its cause. A perl stopped before its exec is killed with its
   group and the start refused after ten seconds. A start on an interrupted thread waits for the
   exec, returns the process and leaves the interrupt set, as a plain start does, and `run` then fails
-  its own wait at once with an `AssertionError` for a command still running, as it did before the
-  wrapper. `run` hands the command its input through a file holding only the input, which perl
+  its own wait at once with an `AssertionError` for a command still running. `run` hands the command its input through a file holding only the input, which perl
   opens onto the command's standard input once the environment is read, and removes it afterwards, so
   one that exits without reading it still completes. `run` hands the command the test JVM's
   environment in the order a plain start that hands its child an environment does, which need not be
@@ -656,7 +655,7 @@ What will bite you:
   error stream returns its end at once. A
   command under the decided profile reads that file through the descriptor it is handed although it
   cannot open the file by name, `cat` and Node alike, unlike the inherited log file Node aborts on,
-  an open finding in `macos-seatbelt.md`
+  see `macos-seatbelt.md`
 - what bites you in `TestProcesses`: the command's environment and the search equal a plain start's
   for every value valid in the JVM's `sun.jnu.encoding`. An inherited value or a `PATH` entry with
   bytes invalid in it reaches the command, or is searched, as the JVM decoded it, while a plain
@@ -886,7 +885,7 @@ passes anywhere, which is harmless because it has nothing to run:
    except those tagged `own-address-setup`
 
 `<project>:ownAddressEnforcementGate`, or `<suite>OwnAddressEnforcementGate`, runs only the classes
-tagged `own-address-setup`, `OwnAddressRefusalEnforcementTest`, and `enforcementGate` does not
+tagged `own-address-setup`, `OwnAddressRefusalEnforcementTest`, and `<project>:enforcementGate` does not
 depend on it. Those classes need addresses, routes and a peer network namespace that no host should
 carry, so `perl scripts/own-address-row.pl TREE` runs the gate inside a pid, network and mount
 namespace of its own: `scripts/own-address-setup.sh`, the gate, `scripts/own-address-rule.sh`, the
@@ -932,9 +931,11 @@ drain. Neither is held by a test. A HUP the caller ignored stays ignored:
 `keepsaHupItsCallerIgnoredIgnored`.
 
 The setup runs only inside the row's network namespace, so every address, route, link and namespace
-it adds dies with the row: `keepsTheSetupOutOfTheNetworkNamespaceItStartedIn`. A host that still
-carries the setup of the former `own-address-row.sh` is cleaned with `scripts/own-address-teardown.sh`,
-which goes after one release. Each Gradle call runs in a pid namespace of its own and gets
+it adds dies with the row: `keepsTheSetupOutOfTheNetworkNamespaceItStartedIn`. A host that carries
+the own-address test addresses, routes, table-100 rule, `ownaddr-n` namespace or listener outside any
+namespace is cleaned with `scripts/own-address-teardown.sh`, which no row runs. It removes each of
+them and the listener's log, and exits 0 when none is left and 1 naming each one that is. No test
+holds the teardown. Each Gradle call runs in a pid namespace of its own and gets
 `OWN_ADDRESS_ROW_SETTLE` seconds (30) to let its processes end after it returns. A process left
 after that fails the row, and the next step starts only when the call's processes are gone:
 `failsaRowWhoseCallLeavesaProcessPastTheSettle`, `startsTheRuleOnlyAfterTheFirstCallsProcessesEnded`.
@@ -990,7 +991,7 @@ Control characters in every log line are escaped: `escapesaCommandLineThatWouldF
 
 The log, the verdict and each run's reports are in `build/own-address-row/runs/<time>-<pid>/`, which
 the CI job uploads. `OwnAddressRowScriptTest` runs the row's own process on macOS and Linux with a
-stub `sudo`. `OwnAddressRowNamespaceEnforcementTest`, a Linux `kernelEnforcementGate` class, runs
+stub `sudo`. `OwnAddressRowNamespaceEnforcementTest`, a Linux `<project>:kernelEnforcementGate` class, runs
 the real scripts against a stub tree inside a throwaway mount, network and pid namespace with tmpfs
 stand-ins for `/tmp`, `/var/crash`, `/run/lock` and the store, a root-owned stub helper and a
 stand-in profiles list, and never touches the host's.
@@ -1006,7 +1007,7 @@ other test shape is `UNDECLARED LEGS` with its reason and fails it too: a `@Repe
 `@MethodSource`, `@EnumSource`, `@NullSource` or a `@CsvSource` text block, also beside a source it
 can key, a class template, and a method or class annotation whose class file it cannot read. It
 knows a test by the same marks `GateVerdict` uses. Two testcases of one run with the same key fail
-it as an ambiguous key. The teardown fails it when it leaves part of the setup behind. The verdict
+it as an ambiguous key. The verdict
 reads a class only that gate runs, with no report, as absent on Linux and as `SETUP GATED` on macOS,
 which has no such setup. Without the setup every leg skips naming it, and the gate fails because it
 ran nothing of a class due on Linux. `scripts/run-gates.sh --offline` passes `--offline` to every
@@ -1157,12 +1158,20 @@ the gate tasks one at a time in the order Gradle lists them, and on Linux prints
 count at the end would hide it. Then `GateVerdict` prints `ran=`, `skipped=` and `failures=` for every
 project, the total, every failing case and every absent class.
 
-On Linux it counts both once before the first gate too, and refuses to start, with exit `2`, while
-either is not zero, because a leftover would read as a leak of this run. A count it cannot take, an
+On Linux it takes the same four counts once before the first gate too, and refuses to start, with
+exit `2`, while any is not zero, because a leftover would read as a leak of this run. A count it cannot take, an
 `aa-status` that gives no profile list or a session directory it cannot list, refuses the same way
 rather than reading as zero, and after a gate counts as a leak. Nothing removes a session
 directory afterwards. A directory removed with its profile still loaded leaves a profile nothing can
 reclaim, so a leak stays where the next run finds it.
+
+The macOS kernel gate's known red rows are the six `linked root` rows of
+`SeatbeltDenyEnforcementMatrixTest`, for the reason [limits.md](limits.md) gives, and
+`nodeStartsWhenTheLogFileLiesOutsideTheGrants`, for the reason [macos-seatbelt.md](macos-seatbelt.md)
+gives. What bites: nothing excludes them, so the macOS half fails on those seven rows every time,
+and with it `./gradlew check`, `verify-both-kernels.sh`, `verify-on-macos-vm.sh` and the macOS job of
+`.github/workflows/check.yml`, the six rows until the data-volume question in limits.md is resolved
+and the seventh until node starts with its log file outside the grants.
 
 ## What cannot be faked
 

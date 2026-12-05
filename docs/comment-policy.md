@@ -124,27 +124,28 @@ test names rather than listed here.
 
 > `AssertionDescriptionsTest`, `KernelTestsPluginFunctionalTest`, `AssertionDescriptionCheckTest`
 
-**Where it runs, and why there.** Each compile task of a test source set, Java and Kotlin, checks the
-classes it has just compiled, inside the compile task, so `-x` cannot skip the check without skipping
-the compile, and it deletes each class it refuses, so a test task run without that compile cannot run
-one. The checkers this was compared with attach per source set too, reading only that unit's own
-output and resolving types on its own compile classpath: SpotBugs, PMD and Forbidden APIs as separate
-tasks, Error Prone inside the compile, as here. A check on the `Test` task, the earlier design, needed
-state across projects to tell test classes from production ones, and that state broke `--parallel`
-builds and reran every test task after any main change. Types are looked up on the source set's own
+**Where it runs, and why there.** Each compile task of a test source set, Java and Kotlin, checks
+the classes it has just compiled, inside the compile task, so `-x` cannot skip the check without
+skipping the compile, and it deletes each class it refuses, so a test task run without that compile
+cannot run one. The checkers this was compared with attach per source set too, reading only that
+unit's own output and resolving types on its own compile classpath: SpotBugs, PMD and Forbidden APIs
+as separate tasks, Error Prone inside the compile, as here. A check on the `Test` task would need
+state across projects to tell test classes from production ones, and that state breaks `--parallel`
+builds and reruns every test task after any main change. Types are looked up on the source set's own
 compile classpath. The check's own classes, in `build-logic/assertion-check`, are its only declared
 input, yet any `build-logic` edit still reruns every compile task the check runs in, `main`'s
-included, and every test task and process start task, because Gradle fingerprints the class loader of
-every task action and the plugin's classes share one. A separate check task per source set would leave the compiles alone after such an edit,
-and could be skipped with `-x`, which is why it was not chosen.
+included, and every test task and process start task, because Gradle fingerprints the class loader
+of every task action and the plugin's classes share one. A separate check task per source set would
+leave the compiles alone after such an edit, and could be skipped with `-x`, which is why it was not
+chosen.
 
 **Which source sets are test code.** A source set other than `main` is test code when a `Test` task
 of the same project runs its classes through `Test.testClassesDirs` or has its classes directories or
 its jar on its classpath, test fixtures, a feature variant under any name and a source set added to
 `Test.classpath` among them. A source set no `Test` task uses, a multi-release `java21` or a
 `release17` recompile, is production code. Deciding it from declared dependencies instead would
-resolve nothing, and was tried and reverted, because it missed a feature named unlike its source set
-and a source set added to a classpath directly. `main`'s compile checks only the classes that declare a JUnit test
+resolve nothing and would miss a feature named unlike its source set and a source set added to a
+classpath directly. `main`'s compile checks only the classes that declare a JUnit test
 method, found through any chain of meta-annotations on `@Test`, `@TestTemplate`, `@TestFactory` or
 `@Testable`, because production code may throw `AssertionError("unreachable")`. A Kotlin line the
 class's SMAP maps to an owner class another source set of the project compiled, a `main` inline

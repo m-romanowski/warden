@@ -350,8 +350,8 @@ package-private, which keeps them out of the public types but not out of reach o
 package or of reflection, while every file and network grant is the caller's to make.
 
 - **libinfo is granted** because user and group lookups go through it: Python's `pwd`, Node's
-  `os.userInfo`, Go's `user.Current` and Java's `user.name`. Of the six services the prototype
-  carried, it is the one whose removal changes any payload's output, and it changes those four in
+  `os.userInfo`, Go's `user.Current` and Java's `user.name`. Of the six services weighed, libinfo
+  and the five below, it is the one whose removal changes any payload's output, and it changes those four in
   their `user=` line. It answers the payload every user record it answers outside the sandbox, the
   user's own and root's alike. `getaddrinfo` answers `example.com` outside and fails inside, under
   libinfo alone and under every service alike, so the network deny refuses host names, not the list.
@@ -765,13 +765,14 @@ walk goes by pid and the pid may be someone else's by then.
 Every TERM, from a `destroy()` and from a close, passes one gate per process that a kill shuts, as on Linux:
 `destroyForcibly()` shuts it before its kill, the bind guard's kill included, and a close before it forces, so a TERM
 already being sent ends before the kill and none starts after it. The kill waits only for a TERM being sent, never for
-a listing, and a TERM asked once the kill was entered never starts, as on Linux. A `destroy()` still sends a TERM round on each call until a kill has begun. Without the gate a close's TERM
-landed after a concurrent forced kill in 1000 or more of 3000 races on the host, and a `destroy()`'s in 353 of 3000.
+a listing, and a TERM asked once the kill was entered never starts, as on Linux. Unlike Linux, a `destroy()` sends a
+TERM round on each call until a kill has begun. Without the gate a close's or a `destroy()`'s TERM could land after a
+concurrent forced kill.
 
 > `SandboxedProcessTreeTest`: `childIgnoringTermDoesNotOutliveCloseAndTheForceWaitsOnlyTheGracefulTime`,
 > `treeThatObeysTermEndsTheCloseWithoutSpendingTheGracefulTime`,
 > `failedWalkInCloseStillStopsTheDirectProcessAndRunsEveryStepCarryingTheFailureOnce`,
-> `failedWalkInDestroyStillAsksTheDirectProcessToStop`, `failedWalkInForcedDestroyStillKillsTheDirectProcess`,
+> `failedWalkInDestroyOnMacStillAsksTheDirectProcessToStop`, `failedWalkInForcedDestroyStillKillsTheDirectProcess`,
 > `forcedDestroyEndsTheChildrenAsWellAsTheDirectProcess`,
 > `OsSandboxedProcessLauncherReleaseTest.guardOfLaunchedProcessDestroysItsWholeTree`,
 > `oneHandleThatThrowsLeavesTheOtherHandlesAndTheDirectProcessReached`, `processNoLongerAliveWalksNothing`,
@@ -856,8 +857,8 @@ covers the whole query, its output included, so a child that keeps `netstat`'s o
 stretch it.
 
 The worst time from the last answer to the destroy, with `netstat` hanging, is the poll, a query, the 15 s bound, then
-the poll and the query that finds it over: about 22 s. It was measured at up to 22.477 s over 20 runs on an idle guest,
-and at up to 22.294 s over 10 more. The row allows 25 s, so its 2.5 s of slack is the row's and not the guard's. The
+the poll and the query that finds it over: about 22 s. The row allows 25 s, so the slack past that is the row's and
+not the guard's. The
 bound is also what a slow host costs: a host where `netstat` cannot answer within 3 s for about 20 s on end, six queries in a row, destroys a healthy payload, and a single answer
 inside that time ends it.
 
@@ -894,19 +895,18 @@ wait of 20 ms to 3.6 s woke 0 to 14 ms late on the host and 0 to 159 ms late on 
 length. warden states the margin rather than ending its waits early, which would shorten every close's wait for
 reports on a machine whose timers are on time. With the close wait left derived, a consumer blocked through the act
 does not hold `close`: it returns once the act has handed its last report over, plus the 200 ms delivery allowance and
-the timer lateness. On a tart macOS guest that was 529 to 824 ms in 100 such closes, 201 to 359 ms after the act's
-last query exited, where it took 3865 to 4006 ms when the close still waited out its close wait.
+the timer lateness.
 
 Every number above is a `SandboxTimeouts` field with its default:
 
 | Field | Default | Governs |
 |---|---|---|
-| `bindGuardPollInterval` | 500 ms | the pause between the end of one query and the start of the next |
-| `bindGuardQueryTimeout` | 3 s | one query, its output included, before it is no answer |
-| `bindGuardBlindLimit` | 15 s | how long the guard goes without an answer before its next failed query destroys the tree |
-| `bindGuardLastUserWait` | 250 ms | how long the destroy waits for the `-anv` query |
-| `bindGuardStillListeningWait` | 300 ms | the pause after the destroy before the third query |
-| `bindGuardCloseWait` | derived, 3.5 s from the destroy | left derived, it caps no close that has an act, which waits for the act's hand-over instead, and it caps the 200 ms wait of a close with none. Set by the caller, it is how long `close` waits for the reports of a destroy |
+| `SandboxTimeouts.bindGuardPollInterval` | 500 ms | the pause between the end of one query and the start of the next |
+| `SandboxTimeouts.bindGuardQueryTimeout` | 3 s | one query, its output included, before it is no answer |
+| `SandboxTimeouts.bindGuardBlindLimit` | 15 s | how long the guard goes without an answer before its next failed query destroys the tree |
+| `SandboxTimeouts.bindGuardLastUserWait` | 250 ms | how long the destroy waits for the `-anv` query |
+| `SandboxTimeouts.bindGuardStillListeningWait` | 300 ms | the pause after the destroy before the third query |
+| `SandboxTimeouts.bindGuardCloseWait` | derived, 3.5 s from the destroy | left derived, it caps no close that has an act, which waits for the act's hand-over instead, and it caps the 200 ms wait of a close with none. Set by the caller, it is how long `close` waits for the reports of a destroy |
 
 Left unset, the close wait is counted from the instant the destroy ran. That instant fixes the third query's own
 deadline once, the still-listening wait plus the query timeout after the destroy, before the still-listening sleep
@@ -914,10 +914,11 @@ and before netstat starts. The query ends at that deadline however late it was a
 deadline of its own: it waits until the act has handed its last report over, which after that deadline is only a
 thread being scheduled, and then gives the consumer at most 200 ms. It waits for the act's `-anv` query to the later
 of the third query's deadline and the hand-over, plus those 200 ms. So a machine that wakes threads late makes the
-close later, never shorter of the report. A close that counted its own sum of waits from its start dropped the third
-report when the destroy took 600 ms (3 of 3 host runs), and one that allowed 100 ms past the shared deadline dropped
-it in loaded runs on a macOS guest, whose timer lateness passed 100 ms. Raising the still-listening wait or the query
-timeout raises the close wait and drops no report. The `bindGuardCloseWait` component is the caller's setting, empty while derived, and
+close later, never shorter of the report. A close that counted its own sum of waits from its start would drop the
+third report whenever the destroy is slow, and one that allowed a fixed margin past the shared deadline would drop it
+on a machine whose timer lateness passes that margin. Raising the still-listening wait or the query
+timeout raises the close wait and drops no report. The `SandboxTimeouts.bindGuardCloseWait` component is the
+caller's setting, empty while derived, and
 `effectiveBindGuardCloseWait()` returns the wait in use, so a copy made through the accessors keeps deriving. A caller
 who sets the close wait gets that value, so lowering it makes `close` faster and costs the operator
 the third report: `close` stops the query, drops what has not come, and delivers in its place one line saying the report
@@ -1078,9 +1079,10 @@ a `long` inside the launch rather than where it was set.
 - **The Command Line Tools shim starting the installer outside the sandbox.** The gate requires the
   tools, so where it runs the shim never offers the installer, and a test of it could not fail. A
   test would need a machine without the tools and assert no installer starts.
-- **Open finding, its own slice: node aborts at startup when its log file lies outside the grants.**
-  `fstat` on the inherited log descriptor is refused. `nodeStartsWhenTheLogFileLiesOutsideTheGrants`
-  holds the expected behaviour and fails until the slice lands.
+- **node aborts at startup when its log file lies outside the grants.** `fstat` on the inherited
+  log descriptor is refused. `nodeStartsWhenTheLogFileLiesOutsideTheGrants` holds the expected
+  behaviour and fails on macOS while this stands, see
+  [real-kernel-validation.md](real-kernel-validation.md).
 - **That Java takes its temporary directory from `TMPDIR`.** The temporary-directory case hands Java
   the property as well, so the variable alone is never tried. A test would run Java with the
   variable only.
@@ -1100,18 +1102,18 @@ a `long` inside the launch rather than where it was set.
   them, and `isAlive()` and `waitFor()` follow the direct process alone, so they report the end while it runs. The window is
   the same for a close and for a launch that fails after its start, which closes the process it built: a child
   forked between the walk and the kill, or between the walk and the TERM that ends its parent, is never signalled.
-  A failed launch meets it most, because the payload is still forking. 4 of 210 such failed launches on a macOS
-  guest left a payload child running when the failure killed the tree after one walk, and 6 of 210 when it closes
-  the process, the same within noise. A survivor keeps the payload's Seatbelt profile, which no process can drop:
+  A failed launch meets it most, because the payload is still forking: on a macOS guest a few of every hundred
+  failed launches leave a payload child running, whether the failure kills the tree after one walk or closes the
+  process. A survivor keeps the payload's Seatbelt profile, which no process can drop:
   it reads, writes and executes only what the rules grant, signals only processes of the same sandbox, and reaches
   the network only through the proxy's loopback port, which accepts nothing once the close or the failed launch
   has returned. It keeps the CPU, the files the rules let it write, and the control-plane port it may bind, which
   the guard no longer watches after the close. Nothing kills it. Linux holds it by the namespace emptying out, and
   there `isAlive()` and `waitFor()` follow the namespace's end.
 - **A payload's cleanup trap may not run on a close.** A `/bin/sh` that waits on a foreground child and is asked to
-  stop together with that child and its parent, which is the order a close sends its TERMs in, ended without running
-  its TERM trap in 20 of 20 tries outside warden and in 2 of 5 closes through the launcher on a host. A trap of a
-  shell that waits with `wait` on a background child ran in 4 of 4 tries outside warden.
+  stop together with that child and its parent, which is the order a close sends its TERMs in, can end without
+  running its TERM trap, outside warden as well as through the launcher. A trap of a shell that waits with `wait` on
+  a background child runs. A test would close such a shell through the launcher and assert which trap ran.
 - **An "everyone" ACL leaves `st_mode` untouched and no portable attribute view reports it**, which is
   why the owner-reachability check over warden's state directory is Linux-only. A test would set such
   an ACL and assert the mode bits do not change.

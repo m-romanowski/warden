@@ -109,7 +109,7 @@ as AppArmor reads it rather than under `java.nio.file` semantics, in two respect
 Whether a file, a directory or nothing sits at a name changes no clause. The payload owns the file
 type at any name it can write, so a derivation that branched on the host's answer would be deciding
 from a value the confined process can change after the decision. A prefix that is a regular file
-today still gets its resolved spelling.
+at launch still gets its resolved spelling.
 
 > `carriesTheResolvedSpellingWhateverTheHostHoldsAtThePrefix`,
 > `derivesTheSameClausesWhateverTheHostHoldsAtTheName`,
@@ -175,5 +175,5 @@ Each is a cost an existing rule list carries without asking for it.
   the caller about a spelling that does enforce, which is the second reason the expansion adds
   rather than replaces. For warden's own profile name the fold is held in tart by
   `profileReachedThroughEverySpellingTheVolumeFoldsToIsRefusedWhereTheSiblingRuns` and
-  `payloadCreatesNoEntryOfTheProfilePrefixInAnySpellingWhereTheNearMissIsCreated`. No test denies a
-  caller's file in one case and reads it in another.
+  `payloadCreatesNoEntryOfTheProfileOrProbePrefixInAnySpellingWhereTheNearMissIsCreatedAndTheNextOverBudgetLaunchSweepsAndStarts`.
+  No test denies a caller's file in one case and reads it in another.

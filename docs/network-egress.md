@@ -20,9 +20,8 @@ and that address is `::1`.
 **A direct TCP connection reaches nothing but the proxy, on both kernels.** A child that ignores the
 proxy variables gets a refused connection to another IPv4 or IPv6 loopback port and to an address of
 this machine off loopback, while the proxy route answers it, and a listener on each address records
-nothing. **Unix sockets are open on Linux**, which this mechanism does not hold there. The decided
-slice is that a child connects only to Unix sockets its own session created, on both kernels, and it
-lands on its own.
+nothing. **Unix sockets are open on Linux**, which this mechanism does not hold there. Nothing limits a
+child there to the Unix sockets its own session created.
 
 > `refusesaDirectConnectionToAnotherLoopbackPortOrAnAddressOfThisMachineOffLoopback`,
 > `reachesTheProxyOnIpv6LoopbackAndNoOtherIpv6LoopbackPort`,
@@ -261,8 +260,9 @@ read-only mount, so it cannot unlink them. That it cannot replace one is unheld.
 created on a writable mount could be swapped for a symbolic link that the unconfined side would then
 follow.
 
-Every program the bridge script runs, socat and sleep, is named by the absolute path warden resolved
-on its own PATH and bound read-only after the caller's mounts. Everything else the script calls is a
+Every program the bridge script runs, socat and sleep, is the file the embedder named by absolute
+path in `LinuxHostTools`, or warden's copy of it when the embedder gave its sha256, bound read-only
+after the caller's mounts at a fixed path the script names. Everything else the script calls is a
 dash builtin, looked up through a PATH warden fixes. A payload PATH in the script would run a file the
 payload wrote with the plumbing's rights, also in place of a builtin, because dash searches an entry
 placed before `%builtin` ahead of its own `[` and `echo`. Nothing in the bridge script stops the
@@ -285,7 +285,8 @@ On both systems a payload starts with the launching JVM's variables of the names
 the caller's map, then warden's proxy variables, and a later one wins. On Linux bwrap sets `PWD`
 last of all. The list is the sixteen names of
 `SandboxLaunchRequest.DEFAULT_INHERITED_ENVIRONMENT_VARIABLES`: `PATH`, `HOME`, `USER`, `LOGNAME`,
-`TERM`, `COLORTERM`, `TZ` and nine locale names, plus whatever `inheritEnvironment` adds. Nothing
+`TERM`, `COLORTERM`, `TZ` and nine locale names, plus whatever
+`SandboxLaunchRequestBuilder.inheritEnvironment` adds. Nothing
 else of the JVM's environment reaches a process of the sandbox.
 
 Why not the JVM's whole environment: an embedder's environment is where its secrets live. Cloud and
@@ -428,19 +429,20 @@ lower case, in its ASCII form and with no root dot, and an IPv6 address unbracke
 
 > `asksItsHandlerInTheCanonicalSpellingOfTheHost`
 
-**An ask runs on a virtual thread of its own, never on a server thread.** A handler that blocks once
-held a server thread past the ask timeout, so 250 blocked asks left an allowed request unanswered for
-15 seconds. Now the ask times out to `DENY` on time and the server keeps answering. **When a decision
-ends, by its answer, its timeout or the close, the handler still inside its ask is interrupted**, so a
-handler that blocks and answers the interrupt ends at the ask timeout, not at close.
+**An ask runs on a virtual thread of its own, never on a server thread.** A handler that blocks would
+otherwise hold a server thread past the ask timeout, and enough blocked asks would leave an allowed
+request unanswered. So the ask times out to `DENY` on time and the server keeps answering. **When a
+decision ends, by its answer, its timeout or the close, the handler still inside its ask is
+interrupted**, so a handler that blocks and answers the interrupt ends at the ask timeout, not at
+close.
 
 > `interruptsaHandlerThatBlocksInsideItsAskAtTheAskTimeoutNotAtClose`,
 > `refusesDeniedPlainRequestWith403`, `refusesDeniedTunnelWith403`,
 > `answersAnAllowedRequestWithinTheAskTimeoutWhileBlockingHandlersHoldTheirAsks`
 
 **A lookup runs on a virtual thread of its own, never on a server thread, on either path.** A
-lookup that blocked held a server thread as long as the resolver took, so 250 slow lookups of
-allowed names left another allowed request unanswered. The tunnel's connect step is overridden for
+lookup on a server thread would hold it as long as the resolver takes, so enough slow lookups of
+allowed names would leave another allowed request unanswered. The tunnel's connect step is overridden for
 it, so a tunnel is looked up through the same resolver as a forward request. The ask is answered
 before any lookup, so an ask that is denied or times out looks nothing up, and the ask timeout
 bounds the request whatever the resolver does. An allowed name is looked up once per request, and a
@@ -463,9 +465,8 @@ covers no address literal, for a deny as for an allow, so a deny on `*.0.2` leav
 rules behind it. **Anything else is refused when the rule is built, naming what it is**: a
 port, a URL, a path, whitespace, a wildcard anywhere but a leading `*.`, or a host no request can
 name, such as `*.`, `example..com` or a Punycode label that decodes to nothing, `xn--9.example`. A
-rule the grammar accepts never fails a later decision. This is a breaking change: the earlier rule
-accepted `example.com:443`, `http://example.com`, `.example.com` and `**`, each of which matched no
-request.
+rule the grammar accepts never fails a later decision. So `example.com:443`, `http://example.com`,
+`.example.com` and `**`, each of which would match no request, are refused.
 
 > `theAnyHostPatternMatchesEveryHost`, `theSubdomainPatternMatchesBelowItsSuffix`,
 > `theSubdomainPatternMatchesNeitherApexNorSuffixImpostor`, `anExactPatternMatchesOnlyItself`,
@@ -675,7 +676,7 @@ Jetty's messages dump the connection with both socket addresses. Jetty's respons
 cookie parser wrap any failure they meet as a status whose reason is that failure's message, so a
 reason equal to the message of the failure it wraps is named by its status, `Server Error` or `Bad
 Request`: `namesaFailureJettyWrapsByItsStatusAndNeverByTheMessageItWraps`. A reason is at most 120 characters:
-`namesaFailureNoWordsFitByFixedWordsAndNeverByItsClassOrMessage`. **A reset is no longer named apart from a
+`namesaFailureNoWordsFitByFixedWordsAndNeverByItsClassOrMessage`. **A reset is not named apart from a
 close**: no failure type tells a reset from another broken connection, so a reset from the origin
 writes closed before a response where Jetty reads it as the end of the stream, and the connection
 failed where it does not. **The words name the side that failed, by where the failure was
@@ -695,19 +696,12 @@ origin's final answer head arrived whole the line says so,
 `refused=502 the origin answered 413 and then the upload to it failed`. An interim `1xx` is no
 answer, and a status line whose head did not end is no answer: both read as where nothing arrived,
 closed before a response, or a response it cannot read where Jetty's client could not parse what
-came. The price, measured in the Linux and macOS 26 guests as lost answers in 200 runs per client,
-a 413 and a 256 KiB upload, four chunks of 50 alternated with `bde2657`, and 0 lost in 200 over a
-direct connection for every client. On Linux, over the TCP listener, 21 to 42 on this branch and
-21 to 33 on `bde2657` for curl, curl with `Expect`, a raw client, http.client, requests, perl and
-wget, through a session's bridge 19 to 41 and 18 to 44 for the same clients, and over the Unix
-socket 39 to 47 and 29 to 34 for curl and a raw client. On macOS, over the TCP listener, 7 to 17 and
-9 to 16 for the same clients but requests, through a session 0 to 4 and 0 to 3, and over the Unix
-socket 4 to 16 and 9 to 14. Node's fetch tunnels through CONNECT and loses its answer to a reset of
-the tunnel instead, 7 and 10 over the TCP listener and 2 and 2 through a session. The ranges of the two trees overlap on both
-kernels, so this branch does not lower the loss. Every lost run read 502. Before this branch the client read
-Jetty's 500 instead of 502 in 41 to 53 runs of each set where that was counted. Keeping the answer
-would take a change to Jetty's client, or answering the parsed status without the origin's body,
-and this branch makes neither: `namesTheStatusTheOriginAnsweredBeforeTheUploadToItFailed`,
+came. The price: on both kernels clients lose their answer this way in a share of runs, over the TCP
+listener, through a session and over the Unix socket, where a direct connection loses none, and every
+lost run reads 502. How large a share is in the last section. Node's fetch tunnels
+through CONNECT and loses its answer to a reset of the tunnel instead. Keeping the answer would take
+a change to Jetty's client, or answering the parsed status without the origin's body, and warden
+makes neither: `namesTheStatusTheOriginAnsweredBeforeTheUploadToItFailed`,
 `namesNoAnswerWhereNoFinalAnswerHeadArrivedBeforeTheUploadToItFailed`. **The upstream
 client fails the client's request once, and never while it is being read**: Jetty's client fails
 the request body from the thread that saw the origin's reset and again from its sender woken by
@@ -802,8 +796,8 @@ tunnel writes nothing more.
   `writesOneLineForaConnectionEndedInsideaHeadAndNoneForOneThatSentNothing`. **A FIN inside a head
   gets either no answer or `400 Early EOF`, decided by which of Jetty's two threads runs first**,
   the one that shuts the connection's output or the one that writes the error page, and the line
-  names which one the client read. Measured over 960 runs each: 39 answered 400 in the Linux guest on
-  this branch and 37 before the drain became the only reader, none on a macOS host:
+  names which one the client read. warden does not choose the order, so a client has to handle
+  both:
   `answersNothingToaHeadItsClientEndedInsideWhenJettyShutsItsOutputBeforeItsErrorPageRuns`,
   `answersEarlyEofToaHeadItsClientEndedInsideWhenJettysErrorPageIsWrittenBeforeItShutsItsOutput`,
   `forcesThePageFirstThroughItsOwnLatchNotThroughTheTimeout`.
@@ -1404,9 +1398,8 @@ close, so a client that already sent its head reads the 503 and not a reset. Eac
 `refused=connection-cap served=<n> refusing=<k>`. A channel refused at accept is not an exchange, so no
 decision or exchange line follows. Past those 64, a connection is closed at accept and counted, and the
 count is written as `closed-at-accept=<k>` from the session's pool, and once more when the proxy closes.
-With the pool free it came within a second. It waits for the pool like any line, so behind a line
-consumer taking 1.5 seconds a line it came 4.4 seconds after the closure. No line is written from an
-acceptor thread.
+It waits for the pool like any line, so a slow line consumer delays it by as long as the lines ahead of it
+take. No line is written from an acceptor thread.
 
 > `refusesTheConnectionPastTheBoundAtOnceWhateverTheServedOnesHold`,
 > `boundsTheSessionOnItsOneListenerAndServesNoAddressItOnlyHolds`, `deliversTheRefusalToaClientThatSentItsHead`,
@@ -1437,8 +1430,8 @@ what the pool holds for itself: 1 acceptor and 2 selectors on the session's list
 threads, and 1 selector each for the forward client and the CONNECT handler, 9 threads in all, so 7 are
 left for exchanges at 16. These counts are warden's own, whatever the CPU count,
 `JETTY_AVAILABLE_PROCESSORS` or the pool size, and they are not configuration, because the fixed share
-below is derived from them. Behind a line consumer taking half a second a line, a pool of 16 answered 64
-refusals in 6.6 seconds and a pool of 32 in 2.0 seconds. The ceiling holds 247 threads free for handler
+below is derived from them. Behind a slow line consumer a smaller pool answers a burst of refusals more
+slowly. The ceiling holds 247 threads free for handler
 tasks, which do not block: a tunnel pumps in selector callbacks and lookups and asks run on virtual
 threads, so a larger pool would buy no exchange. On Linux, where the JVM-wide thread budget is not
 enforced, the ceiling bounds each session, not their sum.
@@ -1490,12 +1483,12 @@ launch refuses, or, once the launch returns a process, until that process closes
 whole setup, which `SandboxTimeouts.setupCeiling` bounds at 1554 seconds by default, and a launch
 waiting on a long setup counts against the budget for that whole time. That the reservation is held
 while the capture waits is held by the payloadStart row below. That it is held up to the ceiling is held
-by no test. On Linux the fixed share is an interim 72 descriptors and 12 threads, and the thread ceiling
-is not enforced yet. The 12 are the two schedulers, the payload's process reaper and the control-plane
+by no test. On Linux the fixed share is 72 descriptors and 12 threads, and the thread ceiling
+is not enforced. The 12 are the two schedulers, the payload's process reaper and the control-plane
 relay at four host-side connections: its accept thread and two threads per connection. The relay's
 accept thread, server socket and Unix listener do not grow, while its threads and descriptors per
-connection do, so past four host-side connections the relay's share sits outside the reservation until
-the control-plane slice bounds it. The JVM's first-use threads, the virtual-thread carriers and pollers,
+connection do, so past four host-side connections the relay's share sits outside the reservation. The
+JVM's first-use threads, the virtual-thread carriers and pollers,
 start once per JVM and sit outside every session, and their number follows the CPU count.
 
 > `refusesaLaunchWhoseReservationPassesTheHalfKeptForSessions`,
@@ -1653,8 +1646,8 @@ in the code with nothing failing when it stops being true.
   validated address, and each of the three ranges the JDK predicates miss as an address of its own.
   The lookup seam holds resolving once and rejecting on any returned address. A test would resolve
   a fixture name to each range and assert the refusal, with a public address as the control.
-- **What the mutation pass left standing.** Each of these survived a mutant that no test can tell
-  apart, so it rests on reading the code. The ASCII boundary of a host spelling sits at 0x80, and
+- **Code no test tells apart from its alternative.** Each of these rests on reading the code. The
+  ASCII boundary of a host spelling sits at 0x80, and
   U+0080 is refused on either side of it. The deny spellings skip ICU for a label that is no
   Punycode, and the raw host layer skips a head that is all ASCII, two shortcuts that answer as the
   full path does. A tunnel's socket sets `TCP_NODELAY` as Jetty's own connect step does. The raw host
@@ -1703,5 +1696,12 @@ in the code with nothing failing when it stops being true.
   status alike.
 - **The idle timeouts, upstream included, and the ask timeout's property, fallback, lower bound and
   malformed-value failure.**
+- **How often an upload reset costs the client its answer.** In the Linux and macOS 26 guests, 200
+  runs per client of a 413 and a 256 KiB upload, Linux lost 21 to 42 over the TCP listener for curl,
+  curl with `Expect`, a raw client, http.client, requests, perl and wget, 19 to 41 through a session
+  and 39 to 47 over the Unix socket for curl and a raw client. macOS lost 7 to 17 over the TCP
+  listener for the same clients but requests, 0 to 4 through a session and 4 to 16 over the Unix
+  socket. Node's fetch lost 7 over the TCP listener and 2 through a session. A direct connection lost
+  none. A test would compare the loss through the proxy with a direct connection over many runs.
 - **Teardown without in-flight tracking.** A test would close a launch with a relayed request in
   flight and assert both pumps end.

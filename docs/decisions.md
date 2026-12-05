@@ -12,14 +12,18 @@ directory and execute it while the caller's `deny /tmp/** wx,` is in force.
 A generated profile is an addition to the caller's policy, not an override of part of it. So a caller
 rule that would out-rank one of warden's own clauses refuses the launch instead, naming the path,
 which the caller can act on. Clauses warden derives from a caller's deny, such as its locks, are that
-deny's own cost. Of the clauses warden writes for itself, the one that beats a caller's rule is its
-deny over the encrypted-home private region on Linux: an allow naming the region is refused, and one
+deny's own cost. Of the clauses warden writes for itself, two beat a caller's rule. On Linux it is
+the deny over the encrypted-home private region: an allow naming the region is refused, and one
 reaching it only through a wildcard is carried and loses there without a word, see
-[limits.md](limits.md). `ALLOW_EXCEPTION` remains the one decision that out-ranks a deny, and the
-caller writes it themselves.
+[limits.md](limits.md). On macOS every profile denies, after the caller's rules, writes to an entry of
+its reserved profile and probe names and changes to their parent, so a caller's write grant over that
+place loses there, see [macos-seatbelt.md](macos-seatbelt.md#the-host-tools-and-the-profile).
+`ALLOW_EXCEPTION` remains the one decision that out-ranks a deny, and the caller writes it
+themselves.
 
 > `refusesTheCallerDenyThatCoversWhatWardenItselfNeeds`,
-> `refusesTheCallerExceptionOverWhatWardenNeedsBecauseItOutRanksWardensOwnClauses`
+> `refusesTheCallerExceptionOverWhatWardenNeedsBecauseItOutRanksWardensOwnClauses`,
+> `profileTooLargeToGoAsTextStartsUnderWriteGrantOverItsPlaceWithTheProfileNameDeniedAfterTheGrant`
 
 ## The ancestor lock is charged by every deny, whatever kinds it names
 

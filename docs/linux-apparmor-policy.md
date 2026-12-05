@@ -73,7 +73,7 @@ and `load` never replaces a loaded name.
 | exit | meaning |
 |------|---------|
 | 0    | `unload`: the three profiles are gone, removed by this call or already absent. `load`: loaded and its origin published |
-| 75   | `unload`: a live task carries the session's label, or the session's lock is held by a process that is not the caller |
+| 75   | `unload`: a live task carries the session's label, or the session's lock is held by a process that is not an ancestor of the helper |
 | 77   | `unload`: this caller cannot tell. `load` or `unload`: the per-session lock stayed taken until the deadline |
 | 73   | `load` refused, with one stderr line `warden-load-refused: <reason>` (below) |
 | 64   | invalid input (`refusesEveryArgumentThatIsNotShapedLikeItsOwnSessionId`) |
@@ -174,8 +174,8 @@ but `INT`). A signal after `mktemp` and before the shell's traps, or after the h
 before perl's handlers, ends the helper by the signal and leaves the directory, held by no test. A `HUP`
 its caller ignored stays ignored, and the helper finishes its action
 (`helperWhoseParentIgnoresHupFinishesItsActionWhenaHupArrives`, which sets the ignore after `sudo`).
-sudo-rs 0.2.13 passes that ignore on to the helper and resets a `PIPE` its caller ignored, measured on
-a Linux guest and held by no test, so the helper handles `PIPE` either way. `SIGKILL` leaves the
+sudo-rs 0.2.13 passes that ignore on to the helper and resets a `PIPE` its caller ignored, which no
+test holds, so the helper handles `PIPE` either way. `SIGKILL` leaves the
 directory, and so does every other signal whose default action ends a process and that neither phase
 handles, for example `QUIT`, `ALRM`, `USR1` and `USR2`. No row sends any of them but `SIGKILL`.
 `run-gates.sh` counts what is left.
@@ -205,8 +205,8 @@ What will bite you:
   listed by no host sweep at all. No row holds the container case.
 - **Every unload scans every task.** No row bounds the cost.
 - **A distribution reload of AppArmor.** On Ubuntu 26.04 a `systemctl reload` and a `systemctl restart`
-  of `apparmor.service` kept a profile loaded the way the helper loads a session's, outside
-  `/etc/apparmor.d`, and its read denied. That was measured once and is held by no row.
+  of `apparmor.service` keep a profile loaded the way the helper loads a session's, outside
+  `/etc/apparmor.d`, and its read denied. No row holds this.
 - **Upgrading.** Once the install step of a contract 5 release has run, an older warden release refuses
   to launch, and a contract 5 release refuses until that install step has run (`rejectsTheContractThatUnloadedWithoutAskingWhetherTheSessionStillRuns`,
   `acceptsTheHelperTheInstallScriptOfThisReleaseWrites`). A session still live from an older release

@@ -20,25 +20,28 @@ existing kernel. It does not virtualize one.
 
 How it differs from the alternatives:
 
-- it is a JVM library with no non-JDK runtime dependency, embedded in the host process, where most
-  tools in this space ship a separate CLI with its own language ecosystem
+- it is a JVM library embedded in the host process, with Jetty, ICU4J and the `slf4j-api` Jetty
+  brings as its runtime dependencies, where most tools in this space ship a separate CLI with its own
+  language ecosystem
 - it uses the OS primitives directly rather than a container runtime, so there is no daemon and the
   confinement is per process rather than per container
 - on Linux it does genuine per-session AppArmor profile stacking rather than globally unconfining the
   namespace-creation binary, which is the shortcut that reopens the gap for every process on the
   machine - see [docs/decisions.md](docs/decisions.md)
-- **name every host tool by its absolute path.** warden searches no `PATH`. Each tool, every
-  directory on the way and every link it passes through must be root-owned with no group or world
-  write, checked at every launch. A root-owned sticky directory such as `/tmp` passes before an entry
-  that root or the launching user owns. On Linux `bwrap`, `socat`, `sleep` and the shell may instead
-  come from a tree the launching user owns when the embedder gives their sha256, which warden checks
-  on the bytes it copies. On macOS every hop of both tools and of the fixed `/usr/bin/getconf` must
-  lie on the read-only volume mounted at `/`, and warden starts the file each one resolves to -
+- **name every host tool by its absolute path.** warden searches no `PATH`. Each tool and every
+  directory on the way must be root-owned with no group or world write, and every symbolic link it
+  passes through must be root-owned, its mode not read, checked at every launch. A root-owned sticky
+  directory such as `/tmp` passes before an entry that root or the launching user owns. On Linux
+  `bwrap`, `socat`, `sleep` and the shell may instead come from a tree the launching user owns when
+  the embedder gives their sha256, which warden checks on the bytes it copies. On macOS every hop of
+  both tools and of the fixed `/usr/bin/getconf` must lie on the read-only volume mounted at `/`, and
+  warden starts the file each one resolves to -
   [docs/linux-apparmor.md](docs/linux-apparmor.md#the-host-tools) and
   [docs/macos-seatbelt.md](docs/macos-seatbelt.md#the-host-tools-and-the-profile)
-- its egress control is a real network namespace with no route out except the proxy relay it builds,
-  so a subprocess that ignores `HTTP_PROXY` still reaches nothing - see
-  [docs/network-egress.md](docs/network-egress.md)
+- its egress control leaves no route out except its own proxy, so a subprocess that ignores
+  `HTTP_PROXY` still reaches nothing: on Linux a network namespace whose only way out is the relay
+  warden builds, on macOS a profile that lets outbound traffic reach the proxy's loopback port alone -
+  see [docs/network-egress.md](docs/network-egress.md)
 
 ## Requirements
 
@@ -100,7 +103,7 @@ What bites callers, each covered where it belongs:
 
 - **resolve your paths** with `toRealPath()`. Both kernels match the one name they resolve a path to,
   so a rule written in another spelling of the same object mediates nothing. On macOS an `ALLOW`
-  written through a link grants nothing at all today, and the data-volume prefix is a shape
+  written through a link grants nothing at all, and the data-volume prefix is a shape
   `toRealPath()` cannot resolve away - [docs/limits.md](docs/limits.md)
 - **every path the process touches needs a grant**. The log file is the launching JVM's to open, and
   on Linux a test holds that output reaches one in the host's temp directory, outside the sandbox root
@@ -109,10 +112,10 @@ What bites callers, each covered where it belongs:
   filesystem - [docs/rule-model.md](docs/rule-model.md)
 - **say whether you mean a glob or a path.** `RulePath.glob`, `RulePath.literal` and `RulePath.tree`
   are separate because only you know which - [docs/rule-model.md](docs/rule-model.md)
-- **a payload inherits only the listed variables.** A payload no longer gets the launching JVM's
+- **a payload inherits only the listed variables.** A payload gets none of the launching JVM's
   environment beyond the names in `SandboxLaunchRequest.DEFAULT_INHERITED_ENVIRONMENT_VARIABLES`.
-  Name anything else it needs with `inheritEnvironment`, a key, a toolchain home or `TMPDIR` among
-  them -
+  Name anything else it needs with `SandboxLaunchRequestBuilder.inheritEnvironment`, a key, a
+  toolchain home or `TMPDIR` among them -
   [docs/network-egress.md](docs/network-egress.md#what-a-payloads-environment-holds)
 
 A deny beats every allow it overlaps wherever either is written, and it costs more than the path it
@@ -160,7 +163,9 @@ holds each and the ones nothing holds, is in [docs/limits.md](docs/limits.md).
 
 - `warden-api` - the public contract: `SandboxedProcessLauncher`, `SandboxedProcess`,
   `SandboxLaunchRequest`, `FilesystemRule`, `RulePath`, `NetworkRule`, `PathMount`,
-  `NetworkAskHandler`. No platform-specific code.
+  `NetworkAskHandler`, and the host tool types `LinuxHostTools` and `MacOsHostTools`. Its one
+  platform rule is the request's refusal on macOS of `DYLD_` and `MallocStackLogging` names, both
+  inherited and in the caller's own environment map, held by `SandboxLaunchRequestHostRefusalTest`.
 - `warden-core` - the implementation: `OsSandboxedProcessLauncher`, profile generation, the loopback
   forward proxy, network-namespace bridging.
 - `examples/warden-example-simple` - a minimal runnable sample, also exercised as a regression test.
@@ -171,6 +176,16 @@ holds each and the ones nothing holds, is in [docs/limits.md](docs/limits.md).
 **Jetty** (`org.eclipse.jetty`) - the loopback forward proxy and the Linux Unix-domain-socket bridge
 are built on `jetty-server`, `jetty-proxy` and `jetty-unixdomain-server` rather than hand-rolled
 socket relays. Apache-2.0 and EPL-2.0 dual-licensed.
+
+**ICU4J** (`com.ibm.icu:icu4j`) - warden-api turns a host name into its ASCII form through ICU's
+UTS 46 processing (`CanonicalHost`), so a rule and a request meet in one spelling, held by
+`CanonicalHostTest`. warden-core turns ASCII labels back into Unicode to fold the spellings a network
+deny covers (`NetworkDenySpellings`), held by `NetworkRuleResolverTest`. Unicode License.
+
+**SLF4J** (`org.slf4j:slf4j-api` 2.0.17) - Jetty brings it, and warden declares no logging
+dependency of its own. An embedder with no SLF4J provider on its class path gets three `SLF4J(W):`
+lines on standard error the first time Jetty asks for a logger, and Jetty's own log lines are then
+dropped. An embedder who wants them supplies a provider. No test holds this. MIT License.
 
 [OpenCode](https://opencode.ai) is not a dependency. It is the third-party CLI
 `examples/warden-example-opencode` targets.

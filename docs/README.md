@@ -28,19 +28,20 @@ A claim with no test is not written as though it were held. It goes in that docu
 kernel it needs. Those sections are the most useful part of these documents, because they are the
 only place a reader learns what warden has not proved.
 
-Before committing a change here, run the check below. It reads every backticked lowerCamelCase name
-of thirteen characters or more on each page as a test method and lists the ones no test file
-declares, so a page you changed should print `missing: none`. A name it lists that is not meant as a
-test, such as a task or a field, is spelled wrongly for this contract: write it qualified, as above.
-The check does not read whether a cited test holds the sentence it is cited for.
+Before committing a change here, run the check below. It reads every backticked lowerCamelCase name of
+thirteen characters or more on each page as a test method and lists the ones no test file declares,
+Java or Kotlin, in any test source set of the build, `build-logic` included, so a page you changed
+should print `missing: none`. A name it lists that is not meant as a test, such as a task or a field,
+is spelled wrongly for this contract: write it qualified, as above. The check does not read whether a
+cited test holds the sentence it is cited for.
 
 ```
 python3 - <<'PY'
 import glob, io, re
 methods = set()
-for path in glob.glob('warden-*/src/test/java/**/*.java', recursive=True):
+for path in glob.glob('**/src/test/**/*.java', recursive=True) + glob.glob('**/src/test/**/*.kt', recursive=True):
     for line in io.open(path, encoding='utf-8'):
-        m = re.match(r'\s*(?:static\s+)?(?:public\s+)?void\s+([a-zA-Z][A-Za-z0-9]*)\s*\(', line)
+        m = re.match(r'\s*(?:static\s+)?(?:public\s+)?(?:void|fun)\s+([a-zA-Z][A-Za-z0-9]*)\s*\(', line)
         if m and 'private' not in line:
             methods.add(m.group(1))
 for doc in sorted(glob.glob('docs/*.md')):
