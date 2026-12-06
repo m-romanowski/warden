@@ -16,12 +16,18 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +51,9 @@ class LaunchGateEnforcementTest {
   private static final String NEVER_LABELLED_SECONDS = "30";
   private static final Duration NEVER_LABELLED_BOUND = Duration.ofSeconds(10);
   private static final String LOADER_REFUSED = "the launcher ended or refused before it let the payload go";
+  private static final int LOADER_GATE_EXIT = 71;
+  private static final Duration WALK_LIMIT = Duration.ofSeconds(90);
+  private static final int PAYLOAD_WAIT_STEPS = 2400;
   private static final Path POLICY_PROFILES = Path.of("/sys/kernel/security/apparmor/policy/profiles");
 
   @TempDir
@@ -137,14 +146,16 @@ class LaunchGateEnforcementTest {
   }
 
   @Test
-  void siblingHoldingTheInputOfKilledLaunchersHeldStartRunsNoPayloadAndItsSandboxEndsOnceTheSiblingLetsGo() throws Exception {
+  void siblingHoldingTheGateOfKilledLaunchersHeldStartRunsNoPayloadAndItsSandboxEndsOnceTheSiblingLetsGo() throws Exception {
     Path root = root("sibling");
     List<String> payload = LabelWriter.command(LabelWriter.compiledIn(root), root);
     HeldStart held = HeldStart.of(scratch, root, holder(), payload);
     boolean aliveWhileHeld;
     List<String> whileHeld;
     boolean ended;
-    try (OutputStream sibling = Files.newOutputStream(Path.of("/proc", String.valueOf(held.outer()), "fd", "0"))) {
+    try (OutputStream sibling = Files.newOutputStream(BwrapSessionStore.SESSIONS_DIRECTORY.resolve(held.sessionId())
+        .resolve("tools")
+        .resolve(FifoLaunchGate.FILE_NAME), StandardOpenOption.WRITE)) {
       held.killTheLauncher();
       HeldStart.resume(held.outer());
       SandboxedPayloadRows.pause(SIBLING_HOLDS);
@@ -224,6 +235,309 @@ class LaunchGateEnforcementTest {
   }
 
   @Test
+  void bytesWrittenToTheOutersInputBeforeItsGateReleaseNothingAndReachThePayloadOnceTheGateLetsItGo() throws Exception {
+    Path root = root("input-first");
+    Path read = root.resolve("read");
+    Path marker = root.resolve("ran");
+    List<String> beforeTheByte = new ArrayList<>();
+    SeamedCaptureLaunchHost[] host = new SeamedCaptureLaunchHost[1];
+    host[0] = SeamedCaptureLaunchHost.started(outer -> {
+      try {
+        OutputStream input = outer.getOutputStream();
+        input.write("ab\n".getBytes(StandardCharsets.US_ASCII));
+        input.flush();
+      } catch (IOException refused) {
+        throw new UncheckedIOException(refused);
+      }
+    })
+        .gatedThrough(real -> WrittenGate.pausedBeforeTheByte(real, () -> {
+          try {
+            beforeTheByte.add("loader reading " + PayloadLoaderEnforcementTest.awaitTheLoaderReading(host[0].session())
+                .isPresent());
+          } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+          }
+          SandboxedPayloadRows.pause(SETTLE);
+          beforeTheByte.add("ran " + Files.exists(marker));
+        }));
+    Optional<Integer> exit;
+    try (SandboxedProcess process = launcher(host[0])
+        .launch(HeldStartProbe.request(root, List.of("/bin/sh", "-c", "echo ran > \"$0\"; /bin/cat > \"$1\"", marker.toString(),
+            read.toString())))) {
+      host[0].outer()
+          .getOutputStream()
+          .close();
+      process.waitFor(END_LIMIT);
+      exit = process.exitCode();
+    }
+    System.out.println("OBSERVED before the byte " + beforeTheByte + " exit " + exit);
+
+    assertThat(beforeTheByte)
+        .containsExactly("loader reading true", "ran false");
+    assertThat(exit)
+        .contains(0);
+    assertThat(read)
+        .hasContent("ab");
+  }
+
+  @Test
+  void payloadHoldsNeitherTheGatesDescriptorNorTheEnvironmentsWhileItHoldsItsOwnStandardOnes() throws Exception {
+    Path root = root("descriptors");
+    Path held = root.resolve("held");
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {});
+    Optional<Integer> exit;
+    try (SandboxedProcess process = launcher(host)
+        .launch(HeldStartProbe.request(root, List.of("/bin/sh", "-c", "for fd in 0 1 2 3 4; do if [ -e /proc/self/fd/$fd ]; then"
+            + " echo \"$fd held\"; else echo \"$fd free\"; fi; done > \"$0\"", held.toString())))) {
+      process.waitFor(END_LIMIT);
+      exit = process.exitCode();
+    }
+
+    assertThat(exit)
+        .contains(0);
+    assertThat(held)
+        .hasContent("0 held\n1 held\n2 held\n3 free\n4 free");
+  }
+
+  @Test
+  void writerOfTheGateLeakedIntoTheOuterIsClosedBeforeTheGateOpensSoTheLoaderEndsOnaGateClosedWithoutTheByte() throws Exception {
+    Path root = root("leaked-writer");
+    Path marker = root.resolve("ran");
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {})
+        .startingThrough(argv -> {
+          List<String> leaking = new ArrayList<>(List.of("/bin/sh", "-c", "exec 5> \"${0%/*}/" + FifoLaunchGate.FILE_NAME
+              + "\"; exec \"$0\" \"$@\""));
+          leaking.addAll(argv);
+          return leaking;
+        })
+        .gatedThrough(WrittenGate::closedWithoutTheByte);
+    boolean ended;
+    Optional<Integer> exit;
+    try (SandboxedProcess process = launcher(host)
+        .launch(HeldStartProbe.request(root, List.of("/bin/sh", "-c", "echo ran > \"$0\"", marker.toString())))) {
+      ended = process.waitFor(END_LIMIT);
+      exit = process.exitCode();
+    }
+    System.out.println("OBSERVED ended " + ended + " exit " + exit + " log " + logOf(root));
+
+    assertThat(ended)
+        .isTrue();
+    assertThat(exit)
+        .contains(LOADER_GATE_EXIT);
+    assertThat(refusedByTheLoader(root))
+        .isTrue();
+    assertThat(marker)
+        .doesNotExist();
+  }
+
+  @Test
+  void launchWhoseGateIsGoneBeforeTheStartIsRefusedNamingTheTrampolinesExitAndLeavesNothing() throws Exception {
+    Path root = root("no-gate");
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.beforeTheStart(session -> {
+      try {
+        Files.delete(session.toolsDirectory()
+            .resolve(FifoLaunchGate.FILE_NAME));
+      } catch (IOException refused) {
+        throw new UncheckedIOException(refused);
+      }
+    });
+    Throwable refused = catchThrowable(() -> launcher(host)
+        .launch(HeldStartProbe.request(root, List.of("/bin/true"))));
+    System.out.println("OBSERVED " + refused);
+
+    assertThat(refused)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining("ended with exit 117. Warden's start of it reports that it could not open the session's gate");
+    assertThat(logOf(root))
+        .contains("warden sandbox start: the session's gate could not be opened (errno 2), so the sandbox is not started");
+    assertThat(SessionEndLimitProbe.carriers(host.sessionId()))
+        .isEqualTo(SandboxEndScanKind.EMPTY);
+    assertThat(LinuxSessionState.sessionEntries())
+        .doesNotContain(host.sessionId());
+    assertThat(profilesOf(host.sessionId()))
+        .isEmpty();
+  }
+
+  @Test
+  void gatesPathIsGoneOnceTheLaunchReturnedWhileItsPayloadRunsOnTheByte() throws Exception {
+    Path root = root("unlinked");
+    Path read = root.resolve("read");
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {});
+    boolean named;
+    Optional<Integer> exit;
+    try (SandboxedProcess process = launcher(host)
+        .launch(HeldStartProbe.request(root, List.of("/bin/sh", "-c", "/bin/cat > \"$0\"", read.toString())))) {
+      named = Files.exists(host.session()
+          .toolsDirectory()
+          .resolve(FifoLaunchGate.FILE_NAME), LinkOption.NOFOLLOW_LINKS);
+      try (OutputStream input = host.outer()
+          .getOutputStream()) {
+        input.write("ab".getBytes(StandardCharsets.US_ASCII));
+      }
+      process.waitFor(END_LIMIT);
+      exit = process.exitCode();
+    }
+
+    assertThat(named)
+        .isFalse();
+    assertThat(exit)
+        .contains(0);
+    assertThat(read)
+        .hasContent("ab");
+  }
+
+  @Test
+  void toolsDirectoriesAndGatesOfItsOwnAndOfAnotherLiveSessionAreUnreachableFromaSandboxWhoseStoreHoldsOnlyItsOwnBinds()
+      throws Exception {
+    Path root = root("unreached");
+    Path reached = root.resolve("reached");
+    Path ready = root.resolve("ready");
+    Path done = root.resolve("done");
+    HeldStart other = HeldStart.of(scratch, root("other"), holder(), List.of("/bin/true"));
+    Path otherEntry = BwrapSessionStore.SESSIONS_DIRECTORY.resolve(other.sessionId());
+    Path otherGate = otherEntry.resolve("tools")
+        .resolve(FifoLaunchGate.FILE_NAME);
+    final Object otherGateKey = fileKey(otherGate);
+    Path bridgeTools = Path.of(AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY, "..", "tools");
+    BwrapSession[] own = new BwrapSession[1];
+    Object[] ownGateKey = new Object[1];
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.beforeTheStart(session -> {
+      own[0] = session;
+      List<Path> asked = List.of(root, BwrapSessionStore.SESSIONS_DIRECTORY, session.root(), session.toolsDirectory(),
+          session.toolsDirectory()
+              .resolve(FifoLaunchGate.FILE_NAME), bridgeTools, otherEntry, otherEntry.resolve("tools"), otherGate);
+      try {
+        ownGateKey[0] = fileKey(session.toolsDirectory()
+            .resolve(FifoLaunchGate.FILE_NAME));
+        Files.write(root.resolve("asked"), asked.stream()
+            .map(Path::toString)
+            .toList());
+      } catch (IOException refused) {
+        throw new UncheckedIOException(refused);
+      }
+    });
+    Path plantedDirectory = Files.createDirectories(root.resolve("planted"));
+    FifoLaunchGate.createIn(plantedDirectory)
+        .close();
+    final Object plantedKey = fileKey(plantedDirectory.resolve(FifoLaunchGate.FILE_NAME));
+    String script = "while IFS= read -r p; do if [ -e \"$p\" ]; then echo \"reached $p\"; else echo \"absent $p\"; fi; done < asked"
+        + " > \"$0\"; : > \"$1\"; i=0; while [ ! -e \"$2\" ] && [ $i -lt " + PAYLOAD_WAIT_STEPS + " ]; do /bin/sleep 0.05;"
+        + " i=$((i + 1)); done; exit 0";
+    Optional<Integer> exit;
+    List<String> lines;
+    Map<String, List<String>> seenByTheNamespace = new LinkedHashMap<>();
+    NamespaceWalk walked;
+    try {
+      try (SandboxedProcess process = launcher(host)
+          .launch(HeldStartProbe.request(root, List.of("/bin/sh", "-c", script, reached.toString(), ready.toString(),
+              done.toString())))) {
+        awaitFile(ready);
+        Path namespaceRoot = Path.of("/proc", String.valueOf(processInTheNamespaceNaming(ready)), "root");
+        for (Path directory : List.of(BwrapSessionStore.SESSIONS_DIRECTORY, own[0].root(), own[0].sessionDirectory())) {
+          seenByTheNamespace.put(directory.toString(), listing(namespaceRoot, directory));
+        }
+        for (Path absent : List.of(own[0].toolsDirectory(), otherEntry)) {
+          seenByTheNamespace.put(absent.toString(), List.of(String.valueOf(Files.exists(namespaceRoot.resolve(relative(absent)),
+              LinkOption.NOFOLLOW_LINKS))));
+        }
+        walked = NamespaceWalk.over(namespaceRoot, List.of(plantedKey, otherGateKey, ownGateKey[0]), WALK_LIMIT);
+        Files.createFile(done);
+        process.waitFor(END_LIMIT);
+        exit = process.exitCode();
+      }
+      lines = Files.readAllLines(reached);
+    } finally {
+      other.killTheLauncher();
+      HeldStart.resume(other.outer());
+      other.outerEndsWithin(END_LIMIT);
+      other.endWhatIsLeft();
+      swept(other.sessionId())
+          .release();
+    }
+    final Path ownTools = own[0].toolsDirectory();
+    System.out.println("OBSERVED " + lines + " namespace " + seenByTheNamespace + " walk visited " + walked.visited() + " in "
+        + walked.took()
+        .toMillis() + " ms, bounded " + walked.bounded() + ", found " + walked.found());
+
+    assertThat(otherGateKey)
+        .isNotNull();
+    assertThat(ownGateKey[0])
+        .isNotNull();
+    assertThat(exit)
+        .contains(0);
+    assertThat(lines)
+        .contains("reached " + root, "absent " + ownTools, "absent " + ownTools.resolve(FifoLaunchGate.FILE_NAME), "absent " + bridgeTools,
+            "absent " + otherEntry, "absent " + otherEntry.resolve("tools"), "absent " + otherGate);
+    assertThat(seenByTheNamespace)
+        .containsExactly(Map.entry(BwrapSessionStore.SESSIONS_DIRECTORY.toString(), List.of(String.valueOf(own[0].root()
+                .getFileName()))),
+            Map.entry(own[0].root()
+                .toString(), List.of("session")),
+            Map.entry(own[0].sessionDirectory()
+                .toString(), List.of(BwrapSessionPaths.PAYLOAD_SHELL_FILE_NAME, BwrapSessionPaths.TARGET_BINARY_FILE_NAME)),
+            Map.entry(ownTools.toString(), List.of("false")),
+            Map.entry(otherEntry.toString(), List.of("false")));
+    assertThat(walked.bounded())
+        .isFalse();
+    assertThat(walked.found())
+        .containsExactly(plantedKey);
+  }
+
+  private static Object fileKey(Path file) throws IOException {
+    return Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+        .fileKey();
+  }
+
+  private static long processInTheNamespaceNaming(Path argument) throws IOException {
+    try (Stream<Path> entries = Files.list(Path.of("/proc"))) {
+      for (Path entry : entries.toList()) {
+        String name = entry.getFileName()
+            .toString();
+        if (!name.matches("[0-9]+")) {
+          continue;
+        }
+        String commandLine = readOrEmpty(entry.resolve("cmdline"));
+        String status = readOrEmpty(entry.resolve("status"));
+        boolean inside = status.lines()
+            .anyMatch(line -> line.startsWith("NSpid:") && line.split("\t").length > 2);
+        if (inside && commandLine.contains(argument.toString())) {
+          return Long.parseLong(name);
+        }
+      }
+    }
+    throw new IllegalStateException("no process of the namespace names " + argument);
+  }
+
+  private static String readOrEmpty(Path file) {
+    try {
+      return Files.readString(file, StandardCharsets.ISO_8859_1);
+    } catch (IOException gone) {
+      return "";
+    }
+  }
+
+  private static List<String> listing(Path namespaceRoot, Path directory) throws IOException {
+    try (Stream<Path> entries = Files.list(namespaceRoot.resolve(relative(directory)))) {
+      return entries.map(entry -> entry.getFileName()
+              .toString())
+          .sorted()
+          .toList();
+    }
+  }
+
+  private static String relative(Path absolute) {
+    return absolute.toString()
+        .substring(1);
+  }
+
+  private static void awaitFile(Path file) {
+    long deadline = System.nanoTime() + END_LIMIT.toNanos();
+    while (!Files.exists(file) && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(20));
+    }
+  }
+
+  @Test
   void outerThatNeverCarriesTheSessionsLabelIsRefusedWithinTheCapturesBoundAndEnds() throws Exception {
     Path root = root("never-labelled");
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {})
@@ -271,8 +585,9 @@ class LaunchGateEnforcementTest {
   @Test
   void outerThatCarriesTheLabelOnlyAfterFiftyMillisecondsAndEndedBeforeTheCaptureIsRefusedAndLeavesNothing() throws Exception {
     Path root = root("delayed");
-    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.before(outer -> {
-      PayloadGate.open(outer);
+    SeamedCaptureLaunchHost[] seamed = new SeamedCaptureLaunchHost[1];
+    seamed[0] = SeamedCaptureLaunchHost.before(outer -> {
+      PayloadGate.open(seamed[0].session());
       try {
         outer.waitFor();
       } catch (InterruptedException interrupted) {
@@ -281,6 +596,7 @@ class LaunchGateEnforcementTest {
       }
     })
         .startingThrough(HeldStart.through(HeldStart.delayer(scratch.resolve("delayer"))));
+    SeamedCaptureLaunchHost host = seamed[0];
     Throwable refused = catchThrowable(() -> launcher(host)
         .launch(HeldStartProbe.request(root, List.of("/bin/sh", "-c", "exit 3"))));
     System.out.println("OBSERVED " + refused);

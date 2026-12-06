@@ -216,9 +216,10 @@ class ReleaseAfterArmedInitEnforcementTest {
           }
           return real.read(file);
         })
-        .startedAs(real -> new WrittenInputProcess(real, () -> {
-          real.destroyForcibly();
-          awaitEnd(real);
+        .gatedThrough(real -> new WrittenGate(real, () -> {
+          Process outer = host[0].outer();
+          outer.destroyForcibly();
+          awaitEnd(outer);
           sent(descriptors[0], SIGCONT);
           sent(descriptors[1], SIGCONT);
         }));
@@ -309,7 +310,7 @@ class ReleaseAfterArmedInitEnforcementTest {
       outcome = Files.exists(marker) ? "accepted, marker" : "accepted, no marker";
     } catch (SandboxEstablishmentException refused) {
       String message = refused.getMessage();
-      boolean atTheByte = message.startsWith("writing the byte that lets the payload go to bwrap pid " + host[0].outer()
+      boolean atTheByte = message.startsWith("writing the byte that lets the payload go to the gate of bwrap pid " + host[0].outer()
           .pid() + " failed") && message.endsWith("so warden let no payload go");
       outcome = (atTheByte ? "refused at the byte" : "refused: " + message) + (Files.exists(marker) ? ", marker" : ", no marker");
     }

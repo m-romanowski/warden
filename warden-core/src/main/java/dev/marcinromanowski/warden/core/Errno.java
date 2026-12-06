@@ -12,10 +12,11 @@ final class Errno {
   static final int EINVAL = 22;
   static final int ENFILE = 23;
   static final int EMFILE = 24;
+  static final int EPIPE = 32;
   static final int ENOSYS = 38;
 
   private static final Map<Integer, String> NAMES = Map.of(EPERM, "EPERM", ESRCH, "ESRCH", EINTR, "EINTR", EBADF, "EBADF", ENOMEM,
-      "ENOMEM", EINVAL, "EINVAL", ENFILE, "ENFILE", EMFILE, "EMFILE", ENOSYS, "ENOSYS");
+      "ENOMEM", EINVAL, "EINVAL", ENFILE, "ENFILE", EMFILE, "EMFILE", EPIPE, "EPIPE", ENOSYS, "ENOSYS");
 
   private Errno() {
   }

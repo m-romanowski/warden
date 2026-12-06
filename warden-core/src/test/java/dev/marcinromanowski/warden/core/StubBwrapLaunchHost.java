@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -25,6 +26,8 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
   private final List<String> calls = new ArrayList<>();
   private List<String> arguments = List.of();
   private PayloadLoader loader = PayloadLoader.forArch("aarch64");
+  private Function<Path, LaunchGate> gates = _ -> RecordedGate.into(new CopyOnWriteArrayList<>());
+  private Function<List<String>, Process> starting;
 
   StubBwrapLaunchHost(Path sessionsDirectory, Runnable unload, Runnable policy, Supplier<Process> process) {
     this(sessionsDirectory, unload, policy, process, _ -> SandboxEndScanOutcome.empty());
@@ -91,6 +94,22 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
     return this;
   }
 
+  StubBwrapLaunchHost startingWith(Function<List<String>, Process> given) {
+    starting = given;
+    return this;
+  }
+
+  StubBwrapLaunchHost gatedBy(Function<Path, LaunchGate> given) {
+    gates = given;
+    return this;
+  }
+
+  @Override
+  public LaunchGate gate(Path toolsDirectory) {
+    calls.add("gate");
+    return gates.apply(toolsDirectory);
+  }
+
   @Override
   public PayloadLoader payloadLoader(Path bwrapExecutable) {
     return loader;
@@ -133,7 +152,7 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
   public Process start(SandboxLaunchRequest request, List<String> argv) {
     calls.add("start");
     arguments = List.copyOf(argv);
-    return process.get();
+    return starting == null ? process.get() : starting.apply(arguments);
   }
 
   @Override

@@ -15,10 +15,46 @@ final class LoaderHelpers {
       #include <sys/mman.h>
       #include <unistd.h>
 
+      static int gate_at_four(const char *how) {
+        int given;
+        if (!strcmp(how, "closed")) {
+          close(4);
+          return 0;
+        }
+        if (!strcmp(how, "directory")) {
+          given = open("/", O_RDONLY);
+        } else if (!strcmp(how, "input")) {
+          given = dup(0);
+          int null = open("/dev/null", O_RDONLY);
+          dup2(null, 0);
+          close(null);
+        } else {
+          int ends[2];
+          if (pipe(ends)) {
+            return 95;
+          }
+          if (!strcmp(how, "byte") && write(ends[1], "X", 1) != 1) {
+            return 96;
+          }
+          if (strcmp(how, "held")) {
+            close(ends[1]);
+          }
+          given = ends[0];
+        }
+        if (given < 0) {
+          return 97;
+        }
+        if (given != 4) {
+          dup2(given, 4);
+          close(given);
+        }
+        return 0;
+      }
+
       int main(int argc, char **argv) {
         int given = -1;
         static char bytes[4 << 20];
-        if (argc < 5) {
+        if (argc < 6) {
           return 90;
         }
         if (!strcmp(argv[1], "closed")) {
@@ -50,7 +86,11 @@ final class LoaderHelpers {
           dup2(given, 3);
           close(given);
         }
-        execv(argv[4], argv + 4);
+        int gated = gate_at_four(argv[4]);
+        if (gated) {
+          return gated;
+        }
+        execv(argv[5], argv + 5);
         return 94;
       }
       """;
@@ -76,7 +116,8 @@ final class LoaderHelpers {
             : strcmp(argv[1], "fcntl") == 0 ? __NR_fcntl
             : strcmp(argv[1], "write") == 0 ? __NR_write
             : strcmp(argv[1], "prlimit64") == 0 ? __NR_prlimit64
-            : strcmp(argv[1], "rt_sigaction") == 0 ? __NR_rt_sigaction : __NR_close_range;
+            : strcmp(argv[1], "rt_sigaction") == 0 ? __NR_rt_sigaction
+            : strcmp(argv[1], "openat") == 0 ? __NR_openat : __NR_close_range;
         unsigned error = (unsigned) atoi(argv[2]);
         unsigned argument = (unsigned) atoi(argv[3]);
         unsigned value = (unsigned) strtoul(argv[5], 0, 0);
@@ -163,6 +204,11 @@ final class LoaderHelpers {
         ssize_t named = readlink("/proc/self/fd/3", link, sizeof link - 1);
         link[named > 0 ? named : 0] = 0;
         printf("link %s\\n", link);
+        struct stat gate;
+        printf("gate fifo %d nonblocking %d\\n", fstat(4, &gate) == 0 && S_ISFIFO(gate.st_mode), (fcntl(4, F_GETFL) & O_NONBLOCK) != 0);
+        named = readlink("/proc/self/fd/4", link, sizeof link - 1);
+        link[named > 0 ? named : 0] = 0;
+        printf("gate-link %s\\n", link);
         int open = 0;
         for (int at = 0; at < 1024; at++) {
           open += fcntl(at, F_GETFD) != -1;

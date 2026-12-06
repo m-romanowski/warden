@@ -16,16 +16,17 @@ class PayloadLetGoTest {
     long[] now = {0};
     List<String> events = new CopyOnWriteArrayList<>();
     SessionEnd end = new SessionEnd(new FakeInitPidfd(events, () -> PollOutcome.CLEAN, () -> KillAnswer.SENT));
-    StoppedOuterRefusingItsInput outer = new StoppedOuterRefusingItsInput(now, Duration.ofSeconds(12), Duration.ofMillis(150));
+    StoppedOuter outer = new StoppedOuter(now, Duration.ofSeconds(12), Duration.ofMillis(150));
 
-    Throwable thrown = catchThrowable(() -> BwrapSandboxedProcessLauncher.letThePayloadGo(outer, end, () -> now[0]));
+    Throwable thrown = catchThrowable(() -> BwrapSandboxedProcessLauncher.letThePayloadGo(RecordedGate.refusingInto(events), outer, end,
+        () -> now[0]));
 
     assertThat(thrown)
         .isInstanceOf(SandboxEstablishmentException.class)
-        .hasMessage("writing the byte that lets the payload go to bwrap pid " + StoppedOuterRefusingItsInput.PID + " failed (Broken pipe),"
-            + " and bwrap pid " + StoppedOuterRefusingItsInput.PID + " ended with exit " + StoppedOuterRefusingItsInput.EXIT
+        .hasMessage("writing the byte that lets the payload go to the gate of bwrap pid " + StoppedOuter.PID + " failed with EPIPE (32),"
+            + " and bwrap pid " + StoppedOuter.PID + " ended with exit " + StoppedOuter.EXIT
             + ", so warden let no payload go");
     assertThat(events)
-        .startsWith("KILL init");
+        .startsWith(RecordedGate.LET_GO, "KILL init");
   }
 }

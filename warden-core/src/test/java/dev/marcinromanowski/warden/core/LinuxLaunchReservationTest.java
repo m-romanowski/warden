@@ -67,9 +67,11 @@ class LinuxLaunchReservationTest {
               throw new StubError();
             })), null),
         Arguments.of(Named.<Function<LinuxLaunchReservationTest, StubBwrapLaunchHost>>of("byte refused, outer ended",
-            test -> test.capturing(test::ended, LinuxLaunchReservationTest::killable)), "so warden let no payload go"),
-        Arguments.of(Named.<Function<LinuxLaunchReservationTest, StubBwrapLaunchHost>>of("byte refused, input closed",
-            test -> test.capturing(test::closedInput, LinuxLaunchReservationTest::killable)), "so warden let no payload go")
+            test -> test.capturing(test::ended, LinuxLaunchReservationTest::killable)
+                .gatedBy(FifoLaunchGate::createIn)), "so warden let no payload go"),
+        Arguments.of(Named.<Function<LinuxLaunchReservationTest, StubBwrapLaunchHost>>of("byte refused, live outer holding no gate",
+            test -> test.capturing(test::holdingNoGate, LinuxLaunchReservationTest::killable)
+                .gatedBy(FifoLaunchGate::createIn)), "so warden let no payload go")
     );
   }
 
@@ -142,12 +144,9 @@ class LinuxLaunchReservationTest {
     }
   }
 
-  private Process closedInput(List<String> events) {
+  private Process holdingNoGate(List<String> events) {
     try {
-      Process process = TestProcesses.start(List.of("/bin/sh", "-c", "exec 0<&-; exec /bin/sleep 30"));
-      process.getOutputStream()
-          .close();
-      return process;
+      return TestProcesses.start(List.of("/bin/sleep", "30"));
     } catch (IOException failed) {
       throw new UncheckedIOException(failed);
     }

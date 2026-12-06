@@ -25,6 +25,7 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
   private volatile Consumer<BwrapSession> beforeStart = _ -> {};
   private volatile UnaryOperator<List<String>> arguments = UnaryOperator.identity();
   private volatile UnaryOperator<Process> processes = UnaryOperator.identity();
+  private volatile UnaryOperator<LaunchGate> gates = UnaryOperator.identity();
   private volatile UnaryOperator<ProcFile> reads = UnaryOperator.identity();
   private volatile BwrapSession session;
   private volatile Process outer;
@@ -91,6 +92,11 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
     return this;
   }
 
+  SeamedCaptureLaunchHost gatedThrough(UnaryOperator<LaunchGate> seamed) {
+    gates = seamed;
+    return this;
+  }
+
   SeamedCaptureLaunchHost startedAs(UnaryOperator<Process> started) {
     processes = started;
     return this;
@@ -140,6 +146,11 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
       Path sudo
   ) {
     kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
+  }
+
+  @Override
+  public LaunchGate gate(Path toolsDirectory) {
+    return gates.apply(kernel.gate(toolsDirectory));
   }
 
   @Override

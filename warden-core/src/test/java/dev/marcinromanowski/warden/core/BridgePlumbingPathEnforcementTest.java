@@ -220,8 +220,8 @@ class BridgePlumbingPathEnforcementTest {
       List<String> lines = new ArrayList<>();
       for (String line : Files.readAllLines(script)) {
         boolean listener = line.contains("TCP-LISTEN:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT) && line.endsWith(" &");
-        lines.add(listener ? "(/bin/sleep " + LISTENER_DELAY.toSeconds() + BwrapNetworkBridgeScript.WITHOUT_THE_ENVIRONMENT + " && exec "
-            + line.substring(0, line.length() - 2) + ") &"
+        lines.add(listener ? "(/bin/sleep " + LISTENER_DELAY.toSeconds() + BwrapNetworkBridgeScript.WITHOUT_THE_LOADERS_DESCRIPTORS
+            + " && exec " + line.substring(0, line.length() - 2) + ") &"
             : line);
       }
       Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rw-------"));

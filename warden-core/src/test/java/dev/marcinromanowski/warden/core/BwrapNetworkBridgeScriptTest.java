@@ -25,7 +25,7 @@ class BwrapNetworkBridgeScriptTest {
   private static final Set<String> RESERVED_WORDS = Set.of("if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "{",
       "}");
   private static final String SHELL = "/bin/sh";
-  private static final String CLOSED = " 3<&-";
+  private static final String CLOSED = " 3<&- 4<&-";
 
   @Test
   void keepsaHalfClosedEgressConnectionOpenForTheProxysIdleTimeoutOf300Seconds() {
@@ -112,7 +112,7 @@ class BwrapNetworkBridgeScriptTest {
   }
 
   @Test
-  void everyPlumbingCommandRunsWithoutTheEnvironmentsDescriptorAndOnlyTheLoadersExecKeepsItInEveryShape() {
+  void everyPlumbingCommandRunsWithoutTheEnvironmentAndGateDescriptorsAndOnlyTheLoadersExecKeepsThemInEveryShape() {
     List<String> outsideTheRule = new ArrayList<>();
     for (boolean withControlSocket : new boolean[] {false, true}) {
       for (Optional<Integer> controlPlanePort : List.of(Optional.<Integer>empty(), Optional.of(4096))) {

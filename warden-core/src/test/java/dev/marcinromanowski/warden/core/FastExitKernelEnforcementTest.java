@@ -302,9 +302,9 @@ class FastExitKernelEnforcementTest {
 
   private String killedOutcome(SeamedCaptureLaunchHost seamed, int run, List<String> wrong, boolean killedOnceItRan)
       throws IOException {
-    WrittenInputProcess[] recorded = new WrittenInputProcess[1];
-    SeamedCaptureLaunchHost host = seamed.startedAs(real -> {
-      recorded[0] = new WrittenInputProcess(real);
+    WrittenGate[] recorded = new WrittenGate[1];
+    SeamedCaptureLaunchHost host = seamed.gatedThrough(real -> {
+      recorded[0] = new WrittenGate(real);
       return recorded[0];
     });
     String outcome;

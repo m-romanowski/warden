@@ -24,6 +24,7 @@ import java.net.URI;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -911,14 +912,17 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void launchOfCapturedLiveInitWritesOneByteToItsSandboxAfterTheStartedReport(@TempDir Path scratch) throws Exception {
+  void launchOfCapturedLiveInitDropsTheLaunchersReaderOnceCapturedAndLetsItsGateGoAfterTheStartedReportWritingNothingToItsInput(
+      @TempDir Path scratch
+  ) throws Exception {
     List<String> events = new CopyOnWriteArrayList<>();
     SessionEnd live = NoNamespace.endOf(new FakeInitPidfd(new CopyOnWriteArrayList<>(), () -> PollOutcome.CLEAN, () -> KillAnswer.SENT));
     StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.running(events),
-        _ -> {
-          events.add("captured");
-          return live;
-        });
+            _ -> {
+              events.add("captured");
+              return live;
+            })
+        .gatedBy(_ -> RecordedGate.into(events));
     Path root = scratch.toRealPath();
 
     Throwable thrown = launched(root, host, line -> {
@@ -930,24 +934,31 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     assertThat(thrown)
         .isNull();
     assertThat(events)
-        .containsExactly("captured", "reported", RecordedInputProcess.WROTE + "1");
+        .containsExactly("captured", RecordedGate.DROPPED, "reported", RecordedGate.LET_GO);
+    assertThat(host.calls())
+        .containsSubsequence("policy", "gate", "start", "capture");
   }
 
   @Test
-  void launchWhoseOuterEndedBeforeTheByteIsRefusedNamingItsExitAndKillsItsInitThroughItsPidfdFirst(@TempDir Path scratch)
+  void launchWhoseOuterHeldItsGateAndEndedBeforeTheByteIsRefusedNamingItsExitAndKillsItsInitThroughItsPidfdFirst(@TempDir Path scratch)
       throws Exception {
     List<String> events = new CopyOnWriteArrayList<>();
-    Process ended = TestProcesses.start(List.of("/bin/sh", "-c", "exit 0"));
-    ended.waitFor();
+    Process[] ended = new Process[1];
     SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(events, () -> PollOutcome.READABLE, () -> KillAnswer.SENT));
-    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> ended, _ -> end);
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> null, _ -> end)
+        .gatedBy(FifoLaunchGate::createIn)
+        .startingWith(argv -> {
+          ended[0] = readingTheGateOf(argv, "exit 0");
+          awaitEnd(ended[0]);
+          return ended[0];
+        });
 
     Throwable thrown = launched(scratch, host, _ -> {});
 
     assertThat(thrown)
         .isInstanceOf(SandboxEstablishmentException.class)
-        .hasMessageStartingWith("writing the byte that lets the payload go to bwrap pid " + ended.pid() + " failed (")
-        .hasMessageEndingWith("), and bwrap pid " + ended.pid() + " ended with exit 0, so warden let no payload go");
+        .hasMessage("writing the byte that lets the payload go to the gate of bwrap pid " + ended[0].pid() + " failed with EPIPE (32),"
+            + " and bwrap pid " + ended[0].pid() + " ended with exit 0, so warden let no payload go");
     assertThat(events)
         .first()
         .isEqualTo("KILL init");
@@ -956,63 +967,106 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void launchWhoseLiveOuterClosedItsInputIsRefusedAndKillsItsInitThroughItsPidfdBeforeTheTermRound(@TempDir Path scratch)
+  void launchWhoseLiveOuterClosedItsGateIsRefusedAndKillsItsInitThroughItsPidfdBeforeTheTermRound(@TempDir Path scratch)
       throws Exception {
     List<String> events = new CopyOnWriteArrayList<>();
     long[] captured = new long[1];
     List<Duration> kills = new CopyOnWriteArrayList<>();
-    Path ready = scratch.resolve("input-closed");
-    Process closing = TestProcesses.start(List.of("/bin/sh", "-c", "exec 0<&-; : > " + ready + "; exec /bin/sleep 30"));
+    Path ready = scratch.resolve("gate-closed");
+    Process[] closing = new Process[1];
     SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(events, () -> PollOutcome.READABLE, () -> {
-      events.add(closing.isAlive() ? "the outer runs" : "the outer ended");
+      events.add(closing[0].isAlive() ? "the outer runs" : "the outer ended");
       kills.add(Duration.ofNanos(System.nanoTime() - captured[0]));
       return KillAnswer.SENT;
     }));
-    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> closing, _ -> {
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> null, _ -> {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       while (!Files.exists(ready) && System.nanoTime() - deadline < 0) {
         LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
       }
       captured[0] = System.nanoTime();
       return end;
-    });
+    })
+        .gatedBy(FifoLaunchGate::createIn)
+        .startingWith(argv -> {
+          closing[0] = readingTheGateOf(argv, "exec 4<&-; : > '" + ready + "'; exec /bin/sleep 30");
+          return closing[0];
+        });
 
     Throwable thrown = launched(scratch, host, _ -> {});
 
     assertThat(thrown)
         .isInstanceOf(SandboxEstablishmentException.class)
-        .hasMessageStartingWith("writing the byte that lets the payload go to bwrap pid " + closing.pid() + " failed (")
-        .hasMessageEndingWith("), so warden let no payload go");
+        .hasMessageStartingWith("writing the byte that lets the payload go to the gate of bwrap pid " + closing[0].pid()
+            + " failed with EPIPE (32)")
+        .hasMessageEndingWith(", so warden let no payload go");
     assertThat(events)
         .startsWith("KILL init", "the outer runs");
     assertThat(kills.getFirst())
         .isLessThan(SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN.dividedBy(5));
-    assertThat(closing.isAlive())
+    assertThat(closing[0].isAlive())
         .isFalse();
   }
 
   @Test
+  void launchWhoseOuterStillHoldsItsGateGetsTheByteThroughItAndNothingThroughItsInput(@TempDir Path scratch) throws Exception {
+    Path read = scratch.resolve("read");
+    Path ready = scratch.resolve("gate-open");
+    Process[] holding = new Process[1];
+    SessionEnd live = NoNamespace.endOf(new FakeInitPidfd(new CopyOnWriteArrayList<>(), () -> PollOutcome.CLEAN, () -> KillAnswer.SENT));
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> null, _ -> {
+      awaitFile(ready);
+      return live;
+    })
+        .gatedBy(FifoLaunchGate::createIn)
+        .startingWith(argv -> {
+          holding[0] = readingTheGateOf(argv, ": > '" + ready + "'; gate=$(/usr/bin/od -An -tx1 <&4 | /usr/bin/tr -d ' \\n');"
+              + " input=$(/usr/bin/wc -c | /usr/bin/tr -d ' '); echo \"$gate $input\" > '" + read + "'");
+          return holding[0];
+        });
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+    final boolean gateNamed = Files.exists(Path.of(host.arguments()
+        .getFirst())
+        .resolveSibling(FifoLaunchGate.FILE_NAME), LinkOption.NOFOLLOW_LINKS);
+    holding[0].getOutputStream()
+        .close();
+    boolean ended = holding[0].waitFor(5, TimeUnit.SECONDS);
+
+    assertThat(thrown)
+        .isNull();
+    assertThat(gateNamed)
+        .isFalse();
+    assertThat(ended)
+        .isTrue();
+    assertThat(read)
+        .hasContent("01 0");
+  }
+
+  @Test
   void launchWhoseOuterEndsWithinTheWaitAfterItsByteFailedIsRefusedNamingThatExit(@TempDir Path scratch) throws Exception {
-    Process ending = new EndingInTheTimedWaitProcess(4244, true);
+    Process ending = new EndingInTheTimedWaitProcess(4244);
     SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(new CopyOnWriteArrayList<>(), () -> PollOutcome.READABLE,
         () -> KillAnswer.SENT));
-    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> ending, _ -> end);
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> ending, _ -> end)
+        .gatedBy(_ -> RecordedGate.refusingInto(new CopyOnWriteArrayList<>()));
 
     Throwable thrown = launched(scratch, host, _ -> {});
 
     assertThat(thrown)
         .isInstanceOf(SandboxEstablishmentException.class)
-        .hasMessage("writing the byte that lets the payload go to bwrap pid 4244 failed (Broken pipe), and bwrap pid 4244 ended with exit"
-            + " 0, so warden let no payload go");
+        .hasMessage("writing the byte that lets the payload go to the gate of bwrap pid 4244 failed with EPIPE (32), and bwrap pid 4244"
+            + " ended with exit 0, so warden let no payload go");
   }
 
   @Test
-  void launchRefusedAtItsCaptureWritesNothingToItsSandbox(@TempDir Path scratch) throws Exception {
+  void launchRefusedAtItsCaptureClosesItsGateWithoutTheByteAndWritesNothingToItsInput(@TempDir Path scratch) throws Exception {
     List<String> events = new CopyOnWriteArrayList<>();
     StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.ended(events),
-        _ -> {
-          throw new SandboxEstablishmentException("the seam refused the capture");
-        });
+            _ -> {
+              throw new SandboxEstablishmentException("the seam refused the capture");
+            })
+        .gatedBy(_ -> RecordedGate.into(events));
 
     Throwable thrown = launched(scratch, host, _ -> {});
 
@@ -1020,14 +1074,15 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessage("the seam refused the capture");
     assertThat(events)
-        .isEmpty();
+        .containsExactly(RecordedGate.CLOSED);
   }
 
   @Test
-  void launchWhoseStartedReportFailsWritesNothingToItsSandbox(@TempDir Path scratch) throws Exception {
+  void launchWhoseStartedReportFailsClosesItsGateWithoutTheByteAndWritesNothingToItsInput(@TempDir Path scratch) throws Exception {
     List<String> events = new CopyOnWriteArrayList<>();
     StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.running(events),
-        _ -> NoNamespace.end());
+            _ -> NoNamespace.end())
+        .gatedBy(_ -> RecordedGate.into(events));
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
 
     Throwable thrown = launched(scratch, host, line -> {
@@ -1039,23 +1094,100 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     assertThat(thrown)
         .isSameAs(startedFailure);
     assertThat(events)
-        .isEmpty();
+        .containsExactly(RecordedGate.DROPPED, RecordedGate.CLOSED);
   }
 
   @Test
-  void launchWhoseInitCannotBeCapturedWritesNothingToItsSandbox(@TempDir Path scratch) throws Exception {
+  void launchWhoseInitCannotBeCapturedClosesItsGateWithoutTheByteAndWritesNothingToItsInput(@TempDir Path scratch) throws Exception {
     List<String> events = new CopyOnWriteArrayList<>();
     SandboxEstablishmentException refusal = new SandboxEstablishmentException("bwrap started no pid-namespace init within 5000 ms");
     StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> RecordedInputProcess.running(events), _ -> {
       throw refusal;
-    });
+    })
+        .gatedBy(_ -> RecordedGate.into(events));
 
     Throwable thrown = launched(scratch, host, _ -> {});
 
     assertThat(thrown)
         .isSameAs(refusal);
     assertThat(events)
-        .isEmpty();
+        .containsExactly(RecordedGate.CLOSED);
+  }
+
+  @Test
+  void launchWhoseStartFailsClosesItsGateWithoutTheByte(@TempDir Path scratch) throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      throw new SandboxEstablishmentException("the seam refused the start");
+    })
+        .gatedBy(_ -> RecordedGate.into(events));
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .hasMessage("the seam refused the start");
+    assertThat(events)
+        .containsExactly(RecordedGate.CLOSED);
+  }
+
+  @Test
+  void launchRefusedBeforeItsStartMakesNoGate(@TempDir Path scratch) throws Exception {
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {
+      throw new SandboxEstablishmentException("policy refused");
+    }, () -> {
+      throw new IllegalStateException("no process expected");
+    });
+
+    Throwable thrown = launched(scratch, host, _ -> {});
+
+    assertThat(thrown)
+        .hasMessage("policy refused");
+    assertThat(host.calls())
+        .doesNotContain("gate");
+  }
+
+  @Test
+  void outerIsGivenTheSessionsToolsDirectoryOnlyAsItsProgramAndBindsNothingOfIt(@TempDir Path scratch) throws Exception {
+    Path[] tools = new Path[1];
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      throw new IllegalStateException("stop at the start");
+    })
+        .gatedBy(given -> {
+          tools[0] = given;
+          return RecordedGate.into(new CopyOnWriteArrayList<>());
+        });
+
+    launched(scratch, host, _ -> {});
+    List<String> arguments = host.arguments();
+
+    assertThat(tools[0].getFileName())
+        .hasToString("tools");
+    assertThat(arguments.getFirst())
+        .isEqualTo(tools[0].resolve(BwrapSandboxedProcessLauncher.TRAMPOLINE_FILE_NAME)
+            .toString());
+    assertThat(arguments.subList(1, arguments.size()))
+        .noneMatch(argument -> argument.contains(tools[0].toString()))
+        .contains(tools[0].resolveSibling("session")
+            .toString());
+  }
+
+  private static void awaitEnd(Process process) {
+    try {
+      process.waitFor(5, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread()
+          .interrupt();
+    }
+  }
+
+  private static Process readingTheGateOf(List<String> argv, String then) {
+    Path gate = Path.of(argv.getFirst())
+        .resolveSibling(FifoLaunchGate.FILE_NAME);
+    try {
+      return TestProcesses.start(List.of("/bin/sh", "-c", "exec 4< \"$0\"; " + then, gate.toString()));
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    }
   }
 
   @Test

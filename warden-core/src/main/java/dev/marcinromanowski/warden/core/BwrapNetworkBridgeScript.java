@@ -17,7 +17,7 @@ final class BwrapNetworkBridgeScript {
 
   static final String BIT_BUCKET = "/dev/null";
 
-  static final String WITHOUT_THE_ENVIRONMENT = " 3<&-";
+  static final String WITHOUT_THE_LOADERS_DESCRIPTORS = " 3<&- 4<&-";
 
   private static final int READINESS_POLL_ATTEMPTS = 40;
   private static final double READINESS_POLL_INTERVAL_SECONDS = 0.25;
@@ -46,7 +46,7 @@ final class BwrapNetworkBridgeScript {
     script.append("#!/bin/sh\n")
         .append("set -e\n\n")
         .append(String.join(" ", egressBridge(socat, EGRESS_BRIDGE_PORT, proxySocketPath)))
-        .append(WITHOUT_THE_ENVIRONMENT)
+        .append(WITHOUT_THE_LOADERS_DESCRIPTORS)
         .append(" &\n");
     controlPlanePort.ifPresent(
         port -> {
@@ -68,7 +68,7 @@ final class BwrapNetworkBridgeScript {
                 .append(' ')
                 .append(CONTROL_PLANE_RECONNECT_DELAY_SECONDS)
                 .append("; done")
-                .append(WITHOUT_THE_ENVIRONMENT)
+                .append(WITHOUT_THE_LOADERS_DESCRIPTORS)
                 .append(" &\n");
           }
         }
@@ -87,7 +87,7 @@ final class BwrapNetworkBridgeScript {
         .append(EGRESS_BRIDGE_PORT)
         .append(" 2>")
         .append(BIT_BUCKET)
-        .append(WITHOUT_THE_ENVIRONMENT);
+        .append(WITHOUT_THE_LOADERS_DESCRIPTORS);
     controlPlanePort.ifPresent(port -> script.append(" && [ -S ")
         .append(controlSocketPath)
         .append(" ]"));
@@ -100,7 +100,7 @@ final class BwrapNetworkBridgeScript {
         .append(sleep)
         .append(' ')
         .append(READINESS_POLL_INTERVAL_SECONDS)
-        .append(WITHOUT_THE_ENVIRONMENT)
+        .append(WITHOUT_THE_LOADERS_DESCRIPTORS)
         .append('\n')
         .append("done\n\n")
         .append("if [ \"$ready\" -ne 1 ]; then\n")

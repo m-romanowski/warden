@@ -23,8 +23,8 @@ class PayloadLoaderTest {
 
   private static final Map<String, Integer> ELF_MACHINE = Map.of("amd64", 62, "aarch64", 183);
   private static final Map<String, String> BUILT = Map.of(
-      "amd64", "3d91e30fecf4f63864aae34e9eb077fff9b79096bc4c4f285ea5e74b641edb1f",
-      "aarch64", "07bf306e356f5673ed1aa157976bbec65fedd03f8b1532836efd4325d12349f8"
+      "amd64", "e4c0a03244691e495bd902f5746d30cdb01648f5a9de70c87e701600ed565388",
+      "aarch64", "5c2833a25662c7534d08f63081ceba940a5279213c27df0dfd5557be4455d6f5"
   );
   private static final int ELF_HEADER = 64;
   private static final int MACHINE_OFFSET = 18;

@@ -1,12 +1,11 @@
 package dev.marcinromanowski.warden.core;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
-final class StoppedOuterRefusingItsInput extends Process {
+final class StoppedOuter extends Process {
 
   static final long PID = 990_002;
   static final int EXIT = 9;
@@ -17,7 +16,7 @@ final class StoppedOuterRefusingItsInput extends Process {
   private int waits;
   private boolean alive = true;
 
-  StoppedOuterRefusingItsInput(long[] now, Duration stopped, Duration stoppedForReal) {
+  StoppedOuter(long[] now, Duration stopped, Duration stoppedForReal) {
     this.now = now;
     this.stopped = stopped.toNanos();
     this.stoppedForReal = stoppedForReal;
@@ -72,12 +71,7 @@ final class StoppedOuterRefusingItsInput extends Process {
 
   @Override
   public OutputStream getOutputStream() {
-    return new OutputStream() {
-      @Override
-      public void write(int value) throws IOException {
-        throw new IOException("Broken pipe");
-      }
-    };
+    return OutputStream.nullOutputStream();
   }
 
   @Override

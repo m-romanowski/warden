@@ -291,7 +291,7 @@ class SessionEndKernelEnforcementTest {
         }
       } catch (SandboxEstablishmentException refused) {
         if (!refused.getMessage()
-            .startsWith("writing the byte that lets the payload go to bwrap pid " + host.outer()
+            .startsWith("writing the byte that lets the payload go to the gate of bwrap pid " + host.outer()
                 .pid() + " failed")) {
           wrong.add("run " + run + " was refused before the byte: " + refused.getMessage());
         }

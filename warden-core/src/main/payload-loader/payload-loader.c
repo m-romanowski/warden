@@ -1,10 +1,10 @@
 /*
  * Two roles, told apart by the file name in argv[0] alone:
  *   <tools>/start <bwrap's arguments after argv[0]>
- *     seals its environment in a memfd at descriptor 3 and execs <tools>/bwrap, as long a path,
- *     in the same process with an environment built from nothing
+ *     seals its environment in a memfd at descriptor 3, opens the FIFO <tools>/gate at descriptor 4
+ *     and execs <tools>/bwrap, as long a path, in the same process with an environment built from nothing
  *   <session>/payload-shell <absolute path of the final shell> <the final shell's arguments>
- *     waits for one byte on descriptor 0 and execs the final shell with the sealed environment
+ *     waits for one byte on descriptor 4 and execs the final shell with the sealed environment
  * The memfd holds the byte length and the count of the entries, eight bytes each, then the entries.
  * No libc: a libc's start-up reads its own environment, and this one must act on none of it.
  */
@@ -13,6 +13,7 @@ typedef unsigned long size_t;
 
 #if defined(__aarch64__)
 #define SYS_FCNTL 25
+#define SYS_OPENAT 56
 #define SYS_READ 63
 #define SYS_WRITE 64
 #define SYS_FSTAT 80
@@ -43,6 +44,7 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 #define SYS_EXECVE 59
 #define SYS_FCNTL 72
 #define SYS_EXIT_GROUP 231
+#define SYS_OPENAT 257
 #define SYS_PRLIMIT64 302
 #define SYS_MEMFD_CREATE 319
 #define SYS_CLOSE_RANGE 436
@@ -68,6 +70,9 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 #define MAP_PRIVATE_ANONYMOUS 0x22
 #define MFD_ALLOW_SEALING 2
 #define MFD_NOEXEC_SEAL 8
+#define AT_FDCWD (-100)
+#define O_RDONLY_NONBLOCK 04000
+#define F_SETFL 4
 #define F_ADD_SEALS 1033
 #define F_GET_SEALS 1034
 #define EVERY_SEAL 15
@@ -77,8 +82,8 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 #define STAT_SIZE_INDEX 6
 #define STAT_LONGS 32
 
-#define INPUT 0
 #define BLOCK 3
+#define GATE 4
 #define LAST_DESCRIPTOR 0xffffffffL
 #define HEADER_LONGS 2
 #define HEADER_BYTES (HEADER_LONGS * sizeof(unsigned long))
@@ -86,6 +91,7 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 
 #define LAUNCHER_NAME "/start"
 #define OUTER_NAME "/bwrap"
+#define GATE_NAME "/gate"
 #define LAST_ERRNO_TOLD 40
 
 enum launch_status {
@@ -96,14 +102,17 @@ enum launch_status {
   LAUNCH_LIMIT = 113,
   LAUNCH_WRITE = 114,
   LAUNCH_FILE_SIZE = 115,
-  LAUNCH_SEAL = 116
+  LAUNCH_SEAL = 116,
+  LAUNCH_GATE = 117,
+  LAUNCH_GATE_NUMBER = 118,
+  LAUNCH_GATE_BLOCKING = 119
 };
 
 enum load_status {
   LOAD_USAGE = 64,
   LOAD_MEMORY = 70,
   LOAD_GATE = 71,
-  LOAD_INPUT = 72,
+  LOAD_GATE_READ = 72,
   LOAD_DESCRIPTOR = 73,
   LOAD_LENGTH = 74,
   LOAD_COUNT = 75,
@@ -226,6 +235,28 @@ static void open_block(void) {
   }
 }
 
+static void named(char *name, const char *as) {
+  size_t index = 0;
+  do {
+    name[index] = as[index];
+  } while (as[index++]);
+}
+
+static void open_gate(char *program, char *name) {
+  named(name, GATE_NAME);
+  long gate = sys(SYS_OPENAT, AT_FDCWD, (long) program, O_RDONLY_NONBLOCK, 0, 0, 0);
+  if (failed(gate)) {
+    launch_refused("the session's gate could not be opened", -gate, LAUNCH_GATE);
+  }
+  if (gate != GATE) {
+    launch_refused("the session's gate is not descriptor 4", 0, LAUNCH_GATE_NUMBER);
+  }
+  long blocking = sys(SYS_FCNTL, GATE, F_SETFL, 0, 0, 0, 0);
+  if (failed(blocking)) {
+    launch_refused("the session's gate could not be made to block", -blocking, LAUNCH_GATE_BLOCKING);
+  }
+}
+
 static void write_block(char **environment) {
   unsigned long header[HEADER_LONGS] = {0, 0};
   for (char **entry = environment; *entry; entry++) {
@@ -287,10 +318,9 @@ static __attribute__((noreturn)) void launch(char **arguments, char **environmen
   }
   fixed[at] = 0;
   char *program = arguments[0];
-  char *name = program + length_of(program) - length_of(OUTER_NAME);
-  for (size_t index = 0; OUTER_NAME[index]; index++) {
-    name[index] = OUTER_NAME[index];
-  }
+  char *name = program + length_of(program) - length_of(LAUNCHER_NAME);
+  open_gate(program, name);
+  named(name, OUTER_NAME);
   long result = sys(SYS_EXECVE, (long) program, (long) arguments, (long) fixed, 0, 0, 0);
   long error = -result;
   launch_refused("the session's bwrap could not be started", error, error <= LAST_ERRNO_TOLD ? LAUNCH_EXEC + (int) error : LAUNCH_EXEC);
@@ -308,10 +338,10 @@ static void await_the_launcher(void) {
   char opened;
   long got;
   do {
-    got = sys(SYS_READ, INPUT, (long) &opened, 1, 0, 0, 0);
+    got = sys(SYS_READ, GATE, (long) &opened, 1, 0, 0, 0);
   } while (got == -EINTR);
   if (failed(got)) {
-    load_refused("the launcher's byte could not be read", -got, LOAD_INPUT);
+    load_refused("the gate could not be read", -got, LOAD_GATE_READ);
   }
   if (got == 0) {
     load_refused("the launcher ended or refused before it let the payload go", 0, LOAD_GATE);

@@ -19,7 +19,10 @@ class TrampolineExitTest {
       "113 | it could not read or set the file size limit or its signal",
       "114 | it could not write the payload's environment",
       "115 | the hard file size limit is below the size of the payload's environment",
-      "116 | it could not seal the payload's environment"
+      "116 | it could not seal the payload's environment",
+      "117 | it could not open the session's gate",
+      "118 | the session's gate is not descriptor 4",
+      "119 | it could not make the session's gate block"
   })
   void everyRefusalOfTheTrampolineHasItsReason(int exit, String reason) {
     assertThat(TrampolineExit.reasonOf(exit))
@@ -27,7 +30,7 @@ class TrampolineExitTest {
   }
 
   @ParameterizedTest(name = "exit {0}")
-  @ValueSource(ints = {0, 1, 63, 105, 109, 117, 137})
+  @ValueSource(ints = {0, 1, 63, 105, 109, 120, 137})
   void exitTheTrampolineNeverGivesHasNone(int exit) {
     assertThat(TrampolineExit.reasonOf(exit))
         .isEmpty();

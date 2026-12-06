@@ -150,7 +150,7 @@ class BwrapSessionReleaseEnforcementTest {
       BwrapSandboxedProcessLauncher launcher = launcher(host, message -> {
         if (message.startsWith("sandboxed process started")) {
           if (opened) {
-            PayloadGate.open(host.outer());
+            PayloadGate.open(host.session());
           }
           if (atTheFork) {
             awaitTheFirstChild(Long.parseLong(message.substring(message.indexOf("pid=") + "pid=".length())

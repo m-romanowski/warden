@@ -7,7 +7,6 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -36,7 +35,6 @@ final class BwrapSandboxedProcessLauncher {
   static final String TRAMPOLINE_FILE_NAME = "start";
   static final String BWRAP_TOOL_NAME = "bwrap";
 
-  private static final int LET_GO = 1;
   private static final Duration OUTER_END_BOUND = SessionEnd.END_BOUND;
   private static final Duration BYTE_EXIT_WAIT = Duration.ofMillis(100);
   private static final LongSupplier MONOTONIC = System::nanoTime;
@@ -108,6 +106,7 @@ final class BwrapSandboxedProcessLauncher {
     Path uniqueTargetBinary;
     SandboxProxyServer proxy = null;
     Optional<ControlPlaneRelay> controlPlaneRelay = Optional.empty();
+    LaunchGate gate = null;
     Process process = null;
     SessionEnd end = null;
     SandboxedProcess sandboxedProcess = null;
@@ -150,6 +149,7 @@ final class BwrapSandboxedProcessLauncher {
           payloadShell
       );
 
+      gate = host.gate(session.toolsDirectory());
       Optional<URI> resolvedControlPlaneUri = resolvedControlPlaneUri(request, controlPlaneRelay);
       ProcessView processView = host.processView();
       process = host.start(request, argv);
@@ -163,12 +163,14 @@ final class BwrapSandboxedProcessLauncher {
           resolvedControlPlaneUri,
           processView
       );
+      gate.dropTheLaunchersReader();
       sessionDiagnostics.accept("sandboxed process started pid=" + process.pid());
-      letThePayloadGo(process, end, MONOTONIC);
+      letThePayloadGo(gate, process, end, MONOTONIC);
       return sandboxedProcess;
     } catch (Throwable launchFailure) {
+      Optional<LaunchGate> openedGate = Optional.ofNullable(gate);
       if (sandboxedProcess != null) {
-        LaunchCleanup.releaseOnto(launchFailure, sandboxedProcess::close);
+        LaunchCleanup.releaseOnto(launchFailure, () -> openedGate.ifPresent(LaunchGate::close), sandboxedProcess::close);
         throw launchFailure;
       }
       SandboxProxyServer startedProxy = proxy;
@@ -180,6 +182,7 @@ final class BwrapSandboxedProcessLauncher {
       LaunchFailureScan scanned = new LaunchFailureScan();
       LaunchCleanup.releaseOnto(
           launchFailure,
+          () -> openedGate.ifPresent(LaunchGate::close),
           () -> startedRelay.ifPresent(ControlPlaneRelay::close),
           () -> Optional.ofNullable(startedProxy)
               .ifPresent(SandboxProxyServer::close),
@@ -192,19 +195,17 @@ final class BwrapSandboxedProcessLauncher {
     }
   }
 
-  static void letThePayloadGo(Process outer, SessionEnd end, LongSupplier time) {
+  static void letThePayloadGo(LaunchGate gate, Process outer, SessionEnd end, LongSupplier time) {
     try {
-      OutputStream input = outer.getOutputStream();
-      input.write(LET_GO);
-      input.flush();
+      gate.letGo();
     } catch (IOException failed) {
       end.killInit();
       InterruptRecord interrupts = new InterruptRecord();
       boolean exited = ExitWait.blockUntilExited(outer, BYTE_EXIT_WAIT, time, true, interrupts) == ExitWaitOutcome.EXITED;
       interrupts.restore();
       String ended = exited ? ", and bwrap pid " + outer.pid() + " ended with exit " + outer.exitValue() : "";
-      throw new SandboxEstablishmentException("writing the byte that lets the payload go to bwrap pid " + outer.pid() + " failed ("
-          + failed.getMessage() + ")" + ended + ", so warden let no payload go", failed);
+      throw new SandboxEstablishmentException("writing the byte that lets the payload go to the gate of bwrap pid " + outer.pid()
+          + " failed with " + failed.getMessage() + ended + ", so warden let no payload go", failed);
     }
   }
 

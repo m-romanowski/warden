@@ -496,14 +496,17 @@ setuid bwrap loses the setuid bit in the copy, which costs nothing on a kernel o
 user namespaces, the only kind this works on. The copies and the bridge script get explicit modes,
 because whoever may rewrite the script chooses what the payload's profile is entered to run.
 
-The store's `tools/bwrap`, which the `warden-bwrap-<id>` attachment names, belongs to the launching
-user, and warden leaves it in their reach. A profile-attached bwrap, the distribution's `bwrap` profile
-and `warden-bwrap-<id>` alike, runs code that user hands it through `LD_PRELOAD` or `LD_AUDIT` with
-that profile's `userns` and `mount` allowances, because attaching a profile to an exec from an
-unconfined task does not put it in secure mode. That user can therefore already lift the user
-namespace restriction through `/usr/bin/bwrap`, and the per-session copy adds nothing beyond it. A
-payload never reaches the store's `tools` directory, which no bind puts in its namespace, and every
-exec it makes goes through the stack. This is held by no test.
+The store's `tools/bwrap`, which the `warden-bwrap-<id>` attachment names, belongs to the launching user, and warden
+leaves it in their reach. A profile-attached bwrap, the distribution's `bwrap` profile and `warden-bwrap-<id>` alike,
+runs code that user hands it through `LD_PRELOAD` or `LD_AUDIT` with that profile's `userns` and `mount` allowances,
+because attaching a profile to an exec from an unconfined task does not put it in secure mode. That user can therefore
+already lift the user namespace restriction through `/usr/bin/bwrap`, and the per-session copy adds nothing beyond it. A
+payload never reaches the store's `tools` directory, which no bind puts in its namespace. What it finds at the store's
+path is what bwrap makes for the binds of its own target and payload shells: the store holds only its own entry, which
+holds only `session` with those two files, so neither its own `tools` directory and gate nor another live session's
+entry, `tools` directory and gate are there
+(`toolsDirectoriesAndGatesOfItsOwnAndOfAnotherLiveSessionAreUnreachableFromaSandboxWhoseStoreHoldsOnlyItsOwnBinds`).
+That every exec it makes goes through the stack is held by no test.
 
 > `HostToolChecksTest`, `HostToolsTest`, `LaunchHostToolsTest`: the checks, the refusals and their
 > order through a scripted file system and real files,
@@ -630,13 +633,47 @@ that tree, so the session close's scan ends it. A read that fails while the oute
 error, rather than waiting out the capture's bound. A launch whose init cannot be captured within
 `SandboxTimeouts.payloadStart` fails and leaves nothing, because a sandbox whose end cannot be told is not started.
 
-The payload waits in its loader for one byte on the sandbox's input, which the launcher writes as the last act of a
-launch, after the started report. Before the byte the launch waits until the captured init's `/proc/<init>/wchan` reads
-exactly `do_wait` or `kernel_wait4` and the flags of its `/proc/<init>/stat` lack PF_EXITING (0x4), both read in one
-poll, wchan first. bwrap's init arms its parent-death signal after it forks bwrap's command process and before its first
-wait, so an init stopped between the two can outlive a killed outer and one stopped in its wait does not
-(`InitParentDeathOrderEnforcementTest`). Through the launch, an init stopped at the capture's first wchan read is never
-let go and runs no payload though its outer dies at the byte
+The payload waits in its loader for one byte on descriptor 4, which the launcher writes as the last act of a launch,
+after the started report. Descriptor 4 is the read end of a FIFO, `tools/gate` in the session's store entry beside
+`start` and `bwrap`, which only its owner reads and writes (`gateIsaFifoBesideTheToolsThatOnlyItsOwnerReadsAndWrites`).
+Before it starts the outer, the launcher makes it and opens a read-write end and a write end of it
+(`launchOfCapturedLiveInitDropsTheLaunchersReaderOnceCapturedAndLetsItsGateGoAfterTheStartedReportWritingNothingToItsInput`,
+`launchRefusedBeforeItsStartMakesNoGate`). Both ends are close-on-exec, which is held by no test: a child the JDK starts
+closes every descriptor above 2 before its exec, so the flag matters only for a fork the JDK does not make. The start
+program closes every descriptor above 2, seals the environment at descriptor 3, then opens the FIFO, named from its own
+path as `bwrap` is, at descriptor 4 without blocking, makes it block, and becomes bwrap
+(`outerGetsOnlyTheFixedEntriesAndTheFirstPwdAndHomeAndTheSealedEntriesOfEveryVariableInTheirOrder`). A writer of the
+gate that reached the outer is closed before that open, so the loader still ends on a gate closed without the byte
+(`writerOfTheGateLeakedIntoTheOuterIsClosedBeforeTheGateOpensSoTheLoaderEndsOnaGateClosedWithoutTheByte`). A gate
+missing at the start ends the start program with 117, which the launch's refusal names
+(`launchWhoseGateIsGoneBeforeTheStartIsRefusedNamingTheTrampolinesExitAndLeavesNothing`,
+`missingGateStartsNothingAndSaysItsErrno`). bwrap passes descriptor 4 to its init and its command, and its outer and
+init close their own once they forked, the bridge closes it for socat and sleep, and the loader closes it before its
+final exec. So before the payload only the bridge and its forks hold it, neither bwrap's outer nor its init, and no
+process of the session holds it once the payload runs
+(`oneBridgeWithItsForksAloneHoldTheGateBeforeThePayloadNeitherBwrapsOuterNorItsInitNorSocatOrSleepAndNoProcessOnceItRuns`,
+`everyPlumbingCommandRunsWithoutTheEnvironmentAndGateDescriptorsAndOnlyTheLoadersExecKeepsThemInEveryShape`,
+`payloadHoldsNeitherTheGatesDescriptorNorTheEnvironmentsWhileItHoldsItsOwnStandardOnes`,
+`finalShellHoldsNoDescriptorOfTheEnvironmentNorOfTheGate`). `SandboxedProcess` exposes no input stream, so the payload's
+descriptor 0 is a pipe whose write end only warden's own `Process` holds, and warden writes nothing to it. Bytes written
+to it before the byte release nothing and reach the payload once it runs
+(`bytesWrittenToTheOutersInputBeforeItsGateReleaseNothingAndReachThePayloadOnceTheGateLetsItGo`,
+`bytesOnTheInputLetNothingGoWhileTheGateIsOpen`,
+`payloadReadsExactlyTheBytesWrittenToItsInputRightAfterTheLaunchReturned`). Once the capture returns, the launcher
+closes its read-write end and removes the gate's path, so the gate has a name only from its making to the capture, while
+the ends already open keep working (`gatesPathIsGoneOnceTheLaunchReturnedWhileItsPayloadRunsOnTheByte`,
+`readerHoldingTheGateGetsTheOneByteAndThenItsEndAfterTheLaunchersReaderAndTheGatesPathAreGone`). Every refusal and
+failure after the start closes both ends unwritten
+(`launchOfCapturedLiveInitDropsTheLaunchersReaderOnceCapturedAndLetsItsGateGoAfterTheStartedReportWritingNothingToItsInput`,
+`launchWhoseStartFailsClosesItsGateWithoutTheByte`,
+`launchRefusedAtItsCaptureClosesItsGateWithoutTheByteAndWritesNothingToItsInput`,
+`launchWhoseInitCannotBeCapturedClosesItsGateWithoutTheByteAndWritesNothingToItsInput`,
+`launchWhoseStartedReportFailsClosesItsGateWithoutTheByteAndWritesNothingToItsInput`). Before the byte the launch waits
+until the captured init's `/proc/<init>/wchan` reads exactly `do_wait` or `kernel_wait4` and the flags of its
+`/proc/<init>/stat` lack PF_EXITING (0x4), both read in one poll, wchan first. bwrap's init arms its parent-death signal
+after it forks bwrap's command process and before its first wait, so an init stopped between the two can outlive a
+killed outer and one stopped in its wait does not (`InitParentDeathOrderEnforcementTest`). Through the launch, an init
+stopped at the capture's first wchan read is never let go and runs no payload though its outer dies at the byte
 (`initStoppedAtTheCapturesFirstWchanReadIsNeverLetGoAndRunsNoPayloadThoughItsOuterDiesAtTheByte`), and an init stopped
 alone before it arms is refused for no progress
 (`stopOfTheInitAloneWhileTheLauncherSamplesIsRefusedForNoProgressWithNoPayload`). The match is exact, because other wait
@@ -653,16 +690,16 @@ refusal names, go on within their bounds, and the interrupt flag is restored on 
 `captureWhoseTaskIsCancelledWhileTheInitHasNotArmedCapturesItOnceItWaitsWithoutKillingItAndKeepsTheStatus`,
 `interruptedWaitWhoseOuterEndsDuringItIsRefusedNamingThatEndKilledThroughItsPidfdAndKeepsTheStatus`,
 `refusalWhoseLastPauseWasInterruptedStillWaitsForTheOuterAndNamesItsExit`,
-`interruptedWaitStillParksBetweenItsPollsAndKeepsTheStatus`). The policy load's wait on sudo refuses an
-interrupted launch. The cost is that an interrupted launch is
-held until its outcome. `/proc/<init>/syscall` is not read: the kernel opens it in ptrace attach mode, so Yama's
-`ptrace_scope` 3 would refuse every launch. wchan and stat are read mode, and no file the launch reads needs ptrace
-attach. The launch then reads the init's stat again and requires the outer as its parent, the start tick it captured and
-no zombie, then polls the pidfd clean, which ties those reads to the pidfd's process. Every failure on the way kills the
-init through its pidfd and refuses, saying warden let no payload go: an outer or an init that ended, a parent other than
-the outer, a changed tick, a readable or failed poll, and either bound passing, which names the bound and the last wchan
-and flags read. Both waits, for the init to appear and for it to arm, share one back-off: a poll every 100 us for the
-first 20 ms of the capture, then the interval doubled at each poll up to 5 ms (`PollBackOffTest`,
+`interruptedWaitStillParksBetweenItsPollsAndKeepsTheStatus`). The policy load's wait on sudo refuses an interrupted
+launch. The cost is that an interrupted launch is held until its outcome. `/proc/<init>/syscall` is not read: the kernel
+opens it in ptrace attach mode, so Yama's `ptrace_scope` 3 would refuse every launch. wchan and stat are read mode, and
+no file the launch reads needs ptrace attach. The launch then reads the init's stat again and requires the outer as its
+parent, the start tick it captured and no zombie, then polls the pidfd clean, which ties those reads to the pidfd's
+process. Every failure on the way kills the init through its pidfd and refuses, saying warden let no payload go: an
+outer or an init that ended, a parent other than the outer, a changed tick, a readable or failed poll, and either bound
+passing, which names the bound and the last wchan and flags read. Both waits, for the init to appear and for it to arm,
+share one back-off: a poll every 100 us for the first 20 ms of the capture, then the interval doubled at each poll up to
+5 ms (`PollBackOffTest`,
 `bothWaitsShareOneBackOffThatPausesOneHundredMicrosecondsWhileTheLaunchIsYoungThenDoublesToFiveMilliseconds`), so a long
 mount setup costs the launching thread one poll per 5 ms instead of one per 100 us. A refusal adds that this launch
 cannot tell when the sandbox ends only where a read needed to follow the init failed.
@@ -720,14 +757,16 @@ which a refusal at the byte, like every other refusal, waits up to 100 ms of sam
 counts at most one step, so the refusal still names the exit
 (`byteRefusalWhoseExitWaitIsStoppedForTwelveSecondsCountsOneStepOfItAndStillNamesTheOutersExit`), and the 100 ms bound
 itself is held by no test. A refusal that killed the init through its pidfd can name 137, the outer's exit after that
-kill. An end between the final poll and the byte fails the write once no process of the sandbox holds its input, and the
-launch is refused with the init killed through its pidfd
+kill. An end between the final poll and the byte fails the write once no process of the sandbox holds the gate's read
+end, since the launcher's own read-write end is closed by then, and the launch is refused with the init killed through
+its pidfd
 (`sandboxEndedAfterTheCaptureAndBeforeTheByteIsRefusedRunsNoPayloadAndLeavesNothingWhileTheSameLaunchUnendedRunsIt`,
-`launchWhoseOuterEndedBeforeTheByteIsRefusedNamingItsExitAndKillsItsInitThroughItsPidfdFirst`). An end after it is
+`launchWhoseOuterHeldItsGateAndEndedBeforeTheByteIsRefusedNamingItsExitAndKillsItsInitThroughItsPidfdFirst`,
+`byteAfterTheLastReaderEndedFailsWithEpipeOnceTheLaunchersReaderIsDroppedAndIsTakenWhileItIsHeld`). An end after it is
 accepted with its exit code, and these ends can come after the byte with no payload run: bwrap's own setup of its
 command process, exit 1, the network bridge's readiness, exit 1 after up to 10 s, the loader's refusals, 64, 70, 72 to
 75 and 126, and a kill that lands after the byte and before the payload's first instruction, 137. The loader's 71, its
-end on an input closed with no byte, follows a refusal or a launcher that died before the byte, so no accepted launch
+end on a gate closed with no byte, follows a refusal or a launcher that died before the byte, so no accepted launch
 shows it. So an accepted exit 1 can be bwrap's or the bridge's as well as the payload's, and no test tells them apart. A
 launch killed around the byte runs its payload only when it was let go
 (`outerKilledWithinThreeMillisecondsOfItsStartRunsNoPayloadUnlessItsLaunchLetItGoAndLeavesNothing`).
@@ -739,10 +778,18 @@ killed once the init waits leaves the init behind, which is how
 `initLeftWithoutItsOuterOnceItWaitsIsRefusedAndEndedThroughItsPidfdWhileTheSameLaunchUnkilledRunsItsPayload` holds the
 parent check, and how the descriptor-limit row builds an init that outlives its outer. A payload whose launcher died
 before the byte never runs, which keeps it from running on after another JVM unloaded its policy. The byte is guarded
-against the payload, not against host processes that hold the user's rights. Such a process can open the launcher's end
-of the sandbox's input through `/proc/<jvm>/fd` and write the byte before the init has armed, and the payload then runs
-without the launcher's checks, still inside its profile and namespaces. The payload cannot reach that entry, being in a
-pid namespace of its own.
+against the payload, not against host processes that hold the user's rights. Such a process can open the gate by its
+path and write the byte before the init has armed, and the payload then runs without the launcher's checks, still inside
+its profile and namespaces
+(`outerThatCarriesTheLabelOnlyAfterFiftyMillisecondsAndEndedBeforeTheCaptureIsRefusedAndLeavesNothing` writes it so
+before the capture). Opening the launcher's ends through `/proc/<jvm>/fd` does the same, which is held by no test. One
+that holds a writer of the gate keeps a held start waiting until it lets go, and the payload of a launcher killed
+meanwhile never runs
+(`siblingHoldingTheGateOfKilledLaunchersHeldStartRunsNoPayloadAndItsSandboxEndsOnceTheSiblingLetsGo`). The payload
+reaches neither the gate's path nor the store's tools directory, which no bind puts in its namespace
+(`toolsDirectoriesAndGatesOfItsOwnAndOfAnotherLiveSessionAreUnreachableFromaSandboxWhoseStoreHoldsOnlyItsOwnBinds`,
+`outerIsGivenTheSessionsToolsDirectoryOnlyAsItsProgramAndBindsNothingOfIt`). That it reaches none of the launcher's
+descriptors, being in a pid namespace of its own, is held by no test.
 
 `destroyForcibly()` shuts the TERM gate, kills the init through its pidfd, then the outer, and does not wait: blocking
 it on the end would hold its caller for as long as a starved init keeps its own kill pending. The init's death ends
@@ -752,8 +799,8 @@ for the pidfd to turn readable and the outer to end.
 No payload starts before the launcher has captured the live init under this session's label in enforce mode while it
 holds the session lock, because a payload that outlives the unload runs unconfined in effect, whatever its label
 shows. That is a statement about payloads and about warden's own events. warden's own init and socat can be left
-unconfined when the launcher dies while the sandbox starts, and a process of the same user can write to the started
-process's input, so it holds against neither. A lock taken by the starting program would make it true of every
+unconfined when the launcher dies while the sandbox starts, and a process of the same user can write to the session's
+gate, so it holds against neither. A lock taken by the starting program would make it true of every
 process, and is not taken. Removing all three profiles leaves its tasks reading `unconfined` or
 `unconfined//&warden-unpriv-<id>`, and `warden-unpriv` grants every file, so the payload reads what its rules denied.
 `rootRemovalUnderaLiveSessionLiftsItsDenies` holds this through a root `apparmor_parser -R`, which only a test does.
@@ -834,7 +881,7 @@ sweep never reports a false `could not lock`.
 > `outerKilledWithinThreeMillisecondsOfItsStartRunsNoPayloadUnlessItsLaunchLetItGoAndLeavesNothing`,
 > `launchWithNoReadableLabelIsRefusedWithoutWaitingForOneAndLeavesNothing`, `freshJvmLaunchesThreeHundredInstantExitsUnderLoadWithNoRefusal`.
 > `LaunchGateEnforcementTest`: `launcherKilledWhileItsStartIsHeldRunsNoPayloadThroughTheUnloadOfItsPolicy`,
-> `siblingHoldingTheInputOfKilledLaunchersHeldStartRunsNoPayloadAndItsSandboxEndsOnceTheSiblingLetsGo`,
+> `siblingHoldingTheGateOfKilledLaunchersHeldStartRunsNoPayloadAndItsSandboxEndsOnceTheSiblingLetsGo`,
 > `outerThatCarriesTheLabelOnlyAfterFiftyMillisecondsAndEndedBeforeTheCaptureIsRefusedAndLeavesNothing`,
 > `failedLaunchWhoseHeldOuterWasNotKilledAtTheDescriptorLimitKeepsItsSessionAndItsProfiles`.
 > `SessionEndKernelEnforcementTest`: `forcedDestroyAloneAtTheDescriptorLimitEndsTheSessionThroughItsPidfd`,
@@ -850,7 +897,7 @@ sweep never reports a false `could not lock`.
 > `failedLaunchWhoseSessionCannotBeProvedEmptyKeepsProfileAndDirectoryAndSaysSo`,
 > `failedLaunchWhoseScanIsEmptyWhileItsOuterHasNotEndedKeepsTheSessionForLaterOpen`,
 > `abandonedStartWhoseDestroyWasRefusedKeepsTheSessionForLaterOpen`,
-> `launchOfCapturedLiveInitWritesOneByteToItsSandboxAfterTheStartedReport`.
+> `launchOfCapturedLiveInitDropsTheLaunchersReaderOnceCapturedAndLetsItsGateGoAfterTheStartedReportWritingNothingToItsInput`.
 > `BwrapSessionStoreReleaseTest`: `sweepReportsReclaimedOnlyAfterCleanScanAndUnloadAndOtherwiseThatTheSessionIsKept`,
 > `closeWhoseScanThrowsReleasesTheLockAndNeverUnloads`, `closeReportsTheKeptSessionToItsDiagnosticsAndReleasesTheLock`.
 > `BwrapSessionStoreReleaseTest`: `sweepPastItsBoundSaysWhatItLeftAndKeptSessionIsTriedAgainLast`,

@@ -233,8 +233,9 @@ final class SessionEndLimitProbe {
   }
 
   private static void endedRefusal(Path scratch, String name) throws Exception {
-    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.before(outer -> {
-      PayloadGate.open(outer);
+    SeamedCaptureLaunchHost[] host = new SeamedCaptureLaunchHost[1];
+    host[0] = SeamedCaptureLaunchHost.before(outer -> {
+      PayloadGate.open(host[0].session());
       awaitEnd(outer);
     })
         .readingThrough(real -> file -> {
@@ -243,11 +244,11 @@ final class SessionEndLimitProbe {
           }
           return real.read(file);
         });
-    Throwable thrown = launchFailure(host, SandboxedPayloadRows.request(scratch, name, List.of("/bin/sh", "-c", "exit 3"), 0));
+    Throwable thrown = launchFailure(host[0], SandboxedPayloadRows.request(scratch, name, List.of("/bin/sh", "-c", "exit 3"), 0));
     BwrapSessionStore.sweep(LINES::add, TestHostTools.SUDO);
     System.out.println("run thrown=" + thrown.getClass()
         .getSimpleName() + " noPayload=" + String.valueOf(thrown.getMessage())
-        .contains(NO_PAYLOAD) + " left=" + carriers(host.sessionId()));
+        .contains(NO_PAYLOAD) + " left=" + carriers(host[0].sessionId()));
     System.out.println("message " + thrown.getMessage());
   }
 

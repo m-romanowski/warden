@@ -393,7 +393,8 @@ What bites:
 - The launcher hands its diagnostics lines, the started report among them, to the caller's consumer
   on the launching thread before it lets the payload go. A slow consumer delays the payload's start
   by its own time, and a consumer that waits for a sign of the payload never returns.
-  `launchOfCapturedLiveInitWritesOneByteToItsSandboxAfterTheStartedReport` holds the order.
+  `launchOfCapturedLiveInitDropsTheLaunchersReaderOnceCapturedAndLetsItsGateGoAfterTheStartedReportWritingNothingToItsInput`
+  holds the order.
 
 > `everyPlumbingProcessHoldsOnlyTheFixedEnvironmentAndTheBridgeScriptNoValue`,
 > `callerNamesNoShellTakesAsVariablesRefuseNoLaunchAndReachNoPayload`,

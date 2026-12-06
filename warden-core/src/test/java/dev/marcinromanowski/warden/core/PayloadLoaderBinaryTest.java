@@ -77,8 +77,8 @@ class PayloadLoaderBinaryTest {
   }
 
   @Test
-  void finalShellReadsEveryByteAfterTheFirstOfTheInput() throws IOException {
-    LoaderRun ran = load(block(), List.of(), List.of("/bin/cat"), bytes("Xab"), "memfd", EVERY_SEAL);
+  void finalShellReadsEveryByteOfItsInputSinceTheLoadersByteComesThroughTheGate() throws IOException {
+    LoaderRun ran = load(block(), List.of(), List.of("/bin/cat"), bytes("ab"), "memfd", EVERY_SEAL);
 
     assertThat(ran.exit())
         .isZero();
@@ -87,11 +87,12 @@ class PayloadLoaderBinaryTest {
   }
 
   @Test
-  void finalShellHoldsNoDescriptorOfTheEnvironment() throws IOException {
-    LoaderRun ran = load(block("A=1"), List.of(), List.of("/bin/sh", "-c", "[ -e /proc/self/fd/3 ] && echo held || echo free"));
+  void finalShellHoldsNoDescriptorOfTheEnvironmentNorOfTheGate() throws IOException {
+    LoaderRun ran = load(block("A=1"), List.of(), List.of("/bin/sh", "-c", "for fd in 2 3 4; do if [ -e /proc/self/fd/$fd ]; then"
+        + " echo \"$fd held\"; else echo \"$fd free\"; fi; done"));
 
     assertThat(ran.output())
-        .isEqualTo("free\n");
+        .isEqualTo("2 held\n3 free\n4 free\n");
   }
 
   static Stream<Arguments> refusedBlocks() {
@@ -126,30 +127,47 @@ class PayloadLoaderBinaryTest {
   @MethodSource("refusedBlocks")
   void environmentThatIsNotTheSealedOneStartsNothing(String shape, String kind, int seals, byte[] block, int status, String why)
       throws IOException {
-    assertLoadRefused(load(block, List.of(), PRINTING_THE_ENVIRONMENT, bytes("X"), kind, seals), status, why);
+    assertLoadRefused(load(block, List.of(), PRINTING_THE_ENVIRONMENT, new byte[0], kind, seals), status, why);
   }
 
   @Test
-  void endOfTheInputStartsNothing() throws IOException {
-    LoaderRun ran = load(block("A=" + DECOY), List.of(), PRINTING_THE_ENVIRONMENT, new byte[0], "memfd", EVERY_SEAL);
+  void gateClosedWithoutTheByteStartsNothingWhateverTheInputHolds() throws IOException {
+    LoaderRun ran = load(block("A=" + DECOY), List.of(), PRINTING_THE_ENVIRONMENT, bytes("X"), "memfd", EVERY_SEAL, "end");
 
     assertLoadRefused(ran, 71, "the launcher ended or refused before it let the payload go");
   }
 
-  @ParameterizedTest(name = "input {0}")
-  @ValueSource(strings = {"<&-", "< /"})
-  void inputThatCannotBeReadStartsNothing(String redirect) throws IOException {
-    List<String> command = new ArrayList<>(List.of("/bin/sh", "-c", "exec \"$0\" \"$@\" " + redirect));
-    command.addAll(loading(block("A=" + DECOY), PRINTING_THE_ENVIRONMENT, "memfd", EVERY_SEAL));
-    SandboxExecResult ran = TestProcesses.run(command);
+  @ParameterizedTest(name = "gate {0}")
+  @ValueSource(strings = {"closed", "directory"})
+  void gateThatCannotBeReadStartsNothing(String gate) throws IOException {
+    LoaderRun ran = load(block("A=" + DECOY), List.of(), PRINTING_THE_ENVIRONMENT, bytes("X"), "memfd", EVERY_SEAL, gate);
 
-    assertLoadRefused(new LoaderRun(ran.exitCode(), ran.output()), 72, "the launcher's byte could not be read (errno " + (redirect.equals(
-        "<&-") ? 9 : 21) + ")");
+    assertLoadRefused(ran, 72, "the gate could not be read (errno " + (gate.equals("closed") ? 9 : 21) + ")");
   }
 
   @Test
-  void loaderWaitsForAsLongAsTheInputIsOpenAndHoldsNothing() throws Exception {
-    List<String> command = loading(block(), List.of("/bin/echo", "started"), "memfd", EVERY_SEAL);
+  void bytesOnTheInputLetNothingGoWhileTheGateIsOpen() throws Exception {
+    List<String> command = loading(block(), List.of("/bin/echo", "started"), "memfd", EVERY_SEAL, "held");
+    Process process = TestProcesses.start(command);
+    process.getOutputStream()
+        .write(bytes("ab\n"));
+    process.getOutputStream()
+        .flush();
+    Thread.sleep(1000);
+    final boolean waited = process.isAlive();
+    process.toHandle()
+        .destroyForcibly();
+    SandboxExecResult result = TestProcesses.completed(process, LIMIT, command);
+
+    assertThat(waited)
+        .isTrue();
+    assertThat(result.output())
+        .isEmpty();
+  }
+
+  @Test
+  void loaderWaitsForAsLongAsTheGateIsOpenAndHoldsNothing() throws Exception {
+    List<String> command = loading(block(), List.of("/bin/echo", "started"), "memfd", EVERY_SEAL, "input");
     Process process = TestProcesses.start(command);
     Thread.sleep(1000);
     final boolean waited = process.isAlive();
@@ -194,7 +212,7 @@ class PayloadLoaderBinaryTest {
     assertThat(valuesOf(lines, "argument"))
         .containsExactly(outer(), "--one", "two");
     assertThat(lines)
-        .contains("seals 15", "unexecutable 1", "open 4", "length " + (given.stream()
+        .contains("seals 15", "unexecutable 1", "open 5", "gate fifo 1 nonblocking 0", "gate-link " + gate(), "length " + (given.stream()
             .mapToInt(String::length)
             .sum() + given.size()) + " count 6 size " + (given.stream()
             .mapToInt(String::length)
@@ -220,7 +238,7 @@ class PayloadLoaderBinaryTest {
     List<String> lines = report(launch(List.of(helper("limited"), "4096", "-1"), List.of("A=" + "x".repeat(16_384))));
 
     assertThat(lines)
-        .contains("limit 4096 ignored 0", "open 4")
+        .contains("limit 4096 ignored 0", "open 5")
         .contains("length 16387 count 1 size 16403");
   }
 
@@ -233,9 +251,18 @@ class PayloadLoaderBinaryTest {
 
   @Test
   void missingOuterStartsNothingAndSaysItsErrno() throws IOException {
-    LoaderRun ran = launchOf(List.of(), List.of("A=" + DECOY), false);
+    LoaderRun ran = launchOf(List.of(), List.of("A=" + DECOY), false, true);
 
     assertLaunchRefused(ran, 66, "the session's bwrap could not be started (errno 2)");
+  }
+
+  @Test
+  void missingGateStartsNothingAndSaysItsErrno() throws IOException {
+    LoaderRun ran = launchOf(List.of(), List.of("A=" + DECOY), true, false);
+
+    assertLaunchRefused(ran, 117, "the session's gate could not be opened (errno 2)");
+    assertThat(TrampolineExit.reasonOf(117))
+        .contains("it could not open the session's gate");
   }
 
   @Test
@@ -252,7 +279,9 @@ class PayloadLoaderBinaryTest {
         Arguments.of(List.of("prlimit64", "1", "1", "equals", "1"), 113, "the file size limit could not be read or set (errno 1)"),
         Arguments.of(List.of("rt_sigaction", "1", "0", "equals", "25"), 113, "the file size signal could not be set (errno 1)"),
         Arguments.of(List.of("write", "5", "0", "equals", "3"), 114, "the payload's environment could not be written (errno 5)"),
-        Arguments.of(List.of("fcntl", "1", "1", "equals", "1033"), 116, "the payload's environment could not be sealed (errno 1)")
+        Arguments.of(List.of("fcntl", "1", "1", "equals", "1033"), 116, "the payload's environment could not be sealed (errno 1)"),
+        Arguments.of(List.of("openat", "13", "2", "equals", "2048"), 117, "the session's gate could not be opened (errno 13)"),
+        Arguments.of(List.of("fcntl", "1", "1", "equals", "4"), 119, "the session's gate could not be made to block (errno 1)")
     );
   }
 
@@ -310,6 +339,12 @@ class PayloadLoaderBinaryTest {
         .toString();
   }
 
+  private String gate() {
+    return scratch.resolve("tools")
+        .resolve(FifoLaunchGate.FILE_NAME)
+        .toString();
+  }
+
   private String helper(String name) throws IOException {
     Path directory = scratch.resolve("helper");
     return switch (name) {
@@ -322,15 +357,20 @@ class PayloadLoaderBinaryTest {
   }
 
   private LoaderRun launch(List<String> prefix, List<String> environment) throws IOException {
-    return launchOf(prefix, environment, true);
+    return launchOf(prefix, environment, true, true);
   }
 
-  private LoaderRun launchOf(List<String> prefix, List<String> environment, boolean withTheOuter) throws IOException {
+  private LoaderRun launchOf(List<String> prefix, List<String> environment, boolean withTheOuter, boolean withTheGate)
+      throws IOException {
     Path tools = Files.createDirectories(scratch.resolve("tools"));
     final Path start = PayloadLoader.forThisMachine()
         .copyTo(tools.resolve("start"));
     if (withTheOuter) {
       Files.move(LoaderHelpers.reporting(tools), tools.resolve("bwrap"));
+    }
+    if (withTheGate) {
+      FifoLaunchGate.createIn(tools)
+          .close();
     }
     List<String> command = new ArrayList<>(List.of("/usr/bin/env", "-i"));
     command.addAll(environment);
@@ -341,14 +381,19 @@ class PayloadLoaderBinaryTest {
   }
 
   private LoaderRun load(byte[] block, List<String> environment, List<String> finalShell) throws IOException {
-    return load(block, environment, finalShell, bytes("X"), "memfd", EVERY_SEAL);
+    return load(block, environment, finalShell, new byte[0], "memfd", EVERY_SEAL);
   }
 
   private LoaderRun load(byte[] block, List<String> environment, List<String> finalShell, byte[] input, String kind, int seals)
       throws IOException {
+    return load(block, environment, finalShell, input, kind, seals, "byte");
+  }
+
+  private LoaderRun load(byte[] block, List<String> environment, List<String> finalShell, byte[] input, String kind, int seals,
+      String gate) throws IOException {
     List<String> command = new ArrayList<>(List.of("/usr/bin/env", "-i"));
     command.addAll(environment);
-    command.addAll(loading(block, finalShell, kind, seals));
+    command.addAll(loading(block, finalShell, kind, seals, gate));
     Process process = TestProcesses.start(command);
     try (OutputStream written = process.getOutputStream()) {
       written.write(input);
@@ -361,13 +406,13 @@ class PayloadLoaderBinaryTest {
     return new LoaderRun(result.exitCode(), result.output());
   }
 
-  private List<String> loading(byte[] block, List<String> finalShell, String kind, int seals) throws IOException {
+  private List<String> loading(byte[] block, List<String> finalShell, String kind, int seals, String gate) throws IOException {
     Path directory = Files.createDirectories(scratch.resolve("load-" + System.nanoTime()));
     Path file = Files.write(directory.resolve("block"), block);
     Path loader = PayloadLoader.forThisMachine()
         .copyTo(directory.resolve("payload-shell"));
     List<String> command = new ArrayList<>(List.of(LoaderHelpers.blockAtThree(directory)
-        .toString(), kind, String.valueOf(seals), file.toString(), loader.toString()));
+        .toString(), kind, String.valueOf(seals), file.toString(), gate, loader.toString()));
     command.addAll(finalShell);
     return command;
   }

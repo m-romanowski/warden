@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -34,6 +36,7 @@ class PayloadLoaderEnforcementTest {
   private static final int SANDBOX_CONTROL_PLANE_PORT = 9878;
   private static final Set<String> LOADER_ENVIRONMENT = Set.of("PATH", "PWD", "HOME");
   private static final String MEMFD = "memfd:";
+  private static final String UNLINKED = " (deleted)";
   private static final String ENFORCE = " (enforce)";
   private static final String BRIDGE = "bridge";
   private static final String FORK_OF_THE_BRIDGE = "fork of the bridge";
@@ -95,7 +98,24 @@ class PayloadLoaderEnforcementTest {
   @Test
   void outerAndInitBwrapAndOneBridgeWithItsForksHoldTheEnvironmentsDescriptorBeforeThePayloadNeverSocatOrSleepAndNoProcessOnceItRuns()
       throws Exception {
-    Path root = root("descriptors");
+    assertHeldOnlyByWardensOwnBeforeThePayloadAndByNoProcessOnceItRuns("descriptors", _ -> link -> link.contains(MEMFD),
+        List.of(BWRAP_OUTER, BWRAP_INIT, BRIDGE, FORK_OF_THE_BRIDGE));
+  }
+
+  @Test
+  void oneBridgeWithItsForksAloneHoldTheGateBeforeThePayloadNeitherBwrapsOuterNorItsInitNorSocatOrSleepAndNoProcessOnceItRuns()
+      throws Exception {
+    assertHeldOnlyByWardensOwnBeforeThePayloadAndByNoProcessOnceItRuns("gate", session -> {
+      String gate = session.toolsDirectory()
+          .resolve(FifoLaunchGate.FILE_NAME)
+          .toString();
+      return link -> link.equals(gate) || link.equals(gate + UNLINKED);
+    }, List.of(BRIDGE, FORK_OF_THE_BRIDGE));
+  }
+
+  private void assertHeldOnlyByWardensOwnBeforeThePayloadAndByNoProcessOnceItRuns(String name,
+      Function<BwrapSession, Predicate<String>> heldDescriptor, List<String> holderRoles) throws Exception {
+    Path root = root(name);
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.beforeTheStart(BridgePlumbingPathEnforcementTest::delayTheEgressListener);
     Set<String> seen = new TreeSet<>();
     Set<String> holding = new TreeSet<>();
@@ -106,13 +126,14 @@ class PayloadLoaderEnforcementTest {
         .launch(PlumbingEnvironmentEnforcementTest.request(root, Map.of(), "echo started > '" + root.resolve("started")
             + "'; /bin/sleep 5", Optional.of(URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT))))) {
       AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(host.sessionId());
+      Predicate<String> held = heldDescriptor.apply(host.session());
       long deadline = System.nanoTime() + END_LIMIT.toNanos();
       while (!Files.exists(root.resolve("started")) && System.nanoTime() - deadline < 0) {
-        scan(names, seen, holding, holders);
+        scan(names, held, seen, holding, holders);
       }
       SandboxedPayloadRows.pause(DRAINED);
       for (int sample = 0; sample < SAMPLES; sample++) {
-        scan(names, seenAfter, holdingAfter, new TreeSet<>());
+        scan(names, held, seenAfter, holdingAfter, new TreeSet<>());
       }
       process.destroyForcibly();
     }
@@ -125,7 +146,7 @@ class PayloadLoaderEnforcementTest {
         .map(holder -> holder.substring(holder.indexOf(' ') + 1))
         .toList())
         .containsOnlyOnce(BRIDGE)
-        .isSubsetOf(BWRAP_OUTER, BWRAP_INIT, BRIDGE, FORK_OF_THE_BRIDGE);
+        .isSubsetOf(holderRoles);
     assertThat(seenAfter)
         .contains(BwrapSessionPaths.SOCAT_FILE_NAME, BwrapSessionPaths.SLEEP_FILE_NAME, "bwrap");
     assertThat(holdingAfter)
@@ -184,8 +205,8 @@ class PayloadLoaderEnforcementTest {
     }
   }
 
-  private static void scan(AppArmorSessionProfileNames names, Set<String> seen, Set<String> holding, Set<String> holders)
-      throws IOException {
+  private static void scan(AppArmorSessionProfileNames names, Predicate<String> held, Set<String> seen, Set<String> holding,
+      Set<String> holders) throws IOException {
     for (long pid : SessionCarriers.of(names)) {
       List<String> descriptors = SessionCarriers.descriptorsOf(pid);
       String exe = SessionCarriers.exeOf(pid);
@@ -195,7 +216,7 @@ class PayloadLoaderEnforcementTest {
       }
       seen.add(name);
       if (descriptors.stream()
-          .anyMatch(link -> link.contains(MEMFD))) {
+          .anyMatch(held)) {
         holding.add(name);
         holders.add(pid + " " + roleOf(pid, name));
       }

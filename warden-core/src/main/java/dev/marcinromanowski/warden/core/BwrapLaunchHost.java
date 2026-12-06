@@ -29,6 +29,10 @@ interface BwrapLaunchHost {
 
   ProcessView processView();
 
+  default LaunchGate gate(Path toolsDirectory) {
+    return FifoLaunchGate.createIn(toolsDirectory);
+  }
+
   default InitPidfds initPidfds() {
     return LinuxSessionEnds.onThisJvm();
   }

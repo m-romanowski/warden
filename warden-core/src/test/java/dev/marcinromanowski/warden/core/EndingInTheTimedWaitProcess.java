@@ -1,6 +1,5 @@
 package dev.marcinromanowski.warden.core;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.TimeUnit;
@@ -10,15 +9,9 @@ final class EndingInTheTimedWaitProcess extends Process {
 
   private final AtomicBoolean alive = new AtomicBoolean(true);
   private final long pid;
-  private final boolean inputRefused;
 
   EndingInTheTimedWaitProcess(long pid) {
-    this(pid, false);
-  }
-
-  EndingInTheTimedWaitProcess(long pid, boolean inputRefused) {
     this.pid = pid;
-    this.inputRefused = inputRefused;
   }
 
   @Override
@@ -64,15 +57,7 @@ final class EndingInTheTimedWaitProcess extends Process {
 
   @Override
   public OutputStream getOutputStream() {
-    if (!inputRefused) {
-      return OutputStream.nullOutputStream();
-    }
-    return new OutputStream() {
-      @Override
-      public void write(int value) throws IOException {
-        throw new IOException("Broken pipe");
-      }
-    };
+    return OutputStream.nullOutputStream();
   }
 
   @Override
