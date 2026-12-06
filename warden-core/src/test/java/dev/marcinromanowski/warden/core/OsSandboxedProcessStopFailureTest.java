@@ -104,7 +104,7 @@ class OsSandboxedProcessStopFailureTest {
         "stop failure", NoOp::ignore, new SandboxSocketAddressResolver(), stopsBadlyOnce);
     ProxyReservation reservation = reserve();
     try {
-      OsSandboxedProcess process = process(new StubProcess(Optional.empty(), true), proxy, reservation);
+      OsSandboxedProcess process = process(new ForcedStubProcess(Optional.empty(), true), proxy, reservation);
 
       Throwable thrown = catchThrowable(process::close);
 
@@ -206,7 +206,7 @@ class OsSandboxedProcessStopFailureTest {
     AtomicInteger queries = new AtomicInteger();
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
-    OsSandboxedProcess process = process(new StubProcess(Optional.empty(), true), proxy, reservation,
+    OsSandboxedProcess process = process(new ForcedStubProcess(Optional.empty(), true), proxy, reservation,
         Optional.of(URI.create("http://127.0.0.1:9/")), () -> counting(queries));
     try {
       process.close();
@@ -226,7 +226,7 @@ class OsSandboxedProcessStopFailureTest {
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
     try {
-      OsSandboxedProcess process = process(new StubProcess(Optional.empty(), true), proxy, reservation);
+      OsSandboxedProcess process = process(new ForcedStubProcess(Optional.empty(), true), proxy, reservation);
 
       process.close();
 
@@ -259,7 +259,7 @@ class OsSandboxedProcessStopFailureTest {
   void launchWhoseProcessCannotBeHandedOverAndWhoseTreeEndsReleasesTheProxysHolds(@TempDir Path scratch) throws IOException {
     List<String> lines = new CopyOnWriteArrayList<>();
 
-    Throwable thrown = launchWhoseHandOverFails(scratch, () -> new StubProcess(Optional.empty(), true), lines);
+    Throwable thrown = launchWhoseHandOverFails(scratch, () -> new ForcedStubProcess(Optional.empty(), true), lines);
 
     assertThat(thrown)
         .hasMessage("the guard cannot ask who listens");

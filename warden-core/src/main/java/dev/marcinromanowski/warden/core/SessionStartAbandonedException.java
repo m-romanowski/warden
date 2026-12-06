@@ -6,7 +6,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
-final class SessionStartAbandonedException extends SandboxEstablishmentException {
+final class SessionStartAbandonedException extends SandboxEstablishmentException implements AbandonedStart {
 
   @Serial
   private static final long serialVersionUID = 1L;
@@ -18,7 +18,8 @@ final class SessionStartAbandonedException extends SandboxEstablishmentException
     this.startEnded = startEnded;
   }
 
-  void afterTheStartEnds(Consumer<Optional<Process>> then) {
+  @Override
+  public void afterTheStartEnds(Consumer<Optional<Process>> then) {
     startEnded.thenAccept(then);
   }
 }

@@ -47,6 +47,6 @@ final class CloseRound {
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", message -> {});
     return new BwrapSandboxedProcess(direct, NoNamespace.endOf(init), TestReservations.unbudgeted(proxy), Optional.empty(), session,
-        Optional.empty(), view);
+        Optional.empty(), OuterWatch.of(view));
   }
 }

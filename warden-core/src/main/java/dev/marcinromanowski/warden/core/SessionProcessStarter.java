@@ -54,8 +54,10 @@ final class SessionProcessStarter {
       while (true) {
         try {
           return request.outcomeWithin(LIVENESS_CHECK);
-        } catch (InterruptedException _) {
+        } catch (InterruptedException interruption) {
           interrupted = true;
+          request.abandon(begun -> new InterruptedSessionStart("The launching thread was interrupted while thread " + thread.getName()
+              + " started the sandboxed process. " + whatHappensNext(begun), interruption, request.ended()));
         } catch (TimeoutException _) {
           abandonIfOver(request, deadline);
         } catch (ExecutionException failed) {

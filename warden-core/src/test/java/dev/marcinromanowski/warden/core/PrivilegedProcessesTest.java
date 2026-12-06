@@ -83,17 +83,6 @@ class PrivilegedProcessesTest {
   }
 
   @Test
-  void commandWhoseWaitIsStoppedForTwelveSecondsCountsOnlyOneStepOfTheGapAndEndsWithinPrivilegedCommand() {
-    long[] now = {0};
-
-    int exitCode = PrivilegedProcesses.awaitExit(new StoppedDuringItsWaitProcess(now, STOPPED, Duration.ofMillis(400)), List.of("load"),
-        Duration.ofSeconds(1), () -> now[0]);
-
-    assertThat(exitCode)
-        .isZero();
-  }
-
-  @Test
   void releaseCommandWhoseWaitIsStoppedForTwelveSecondsCountsOnlyOneStepOfTheGapAndEndsWithinPrivilegedCommand() {
     long[] now = {0};
 
@@ -108,7 +97,7 @@ class PrivilegedProcessesTest {
   void commandStillRunningOnceItsCountedWaitReachesPrivilegedCommandIsTimedOutAfterOneStepOfTheGap() {
     long[] now = {0};
 
-    Throwable thrown = catchThrowable(() -> PrivilegedProcesses.awaitExit(new StoppedDuringItsWaitProcess(now, STOPPED,
+    Throwable thrown = catchThrowable(() -> PrivilegedProcesses.awaitExitThroughInterrupts(new StoppedDuringItsWaitProcess(now, STOPPED,
         Duration.ofSeconds(2)), List.of("load"), Duration.ofSeconds(1), () -> now[0]));
 
     assertThat(thrown)
@@ -120,23 +109,20 @@ class PrivilegedProcessesTest {
   }
 
   @Test
-  void loadCommandOnAnInterruptedThreadIsRefusedAtOnceWithTheInterruptAsItsCauseAndTheStatusKept() throws Exception {
+  void loadCommandOnAnInterruptedThreadRunsToItsOwnEndAndKeepsTheStatusForTheLaunchToRefuse() throws Exception {
     Process command = TestProcesses.start(List.of("/bin/sh", "-c", "/bin/sleep 0.3"));
     Thread.currentThread()
         .interrupt();
 
-    Throwable thrown = catchThrowable(() -> PrivilegedProcesses.awaitExit(command, List.of("load"), Duration.ofSeconds(5),
-        System::nanoTime));
+    int exitCode = PrivilegedProcesses.awaitExitThroughInterrupts(command, List.of("load"), Duration.ofSeconds(5), System::nanoTime);
     boolean kept = Thread.interrupted();
 
-    assertThat(thrown)
-        .isInstanceOf(PrivilegedOutcomeUnknownException.class)
-        .hasMessage("Interrupted while running privileged command: [load]")
-        .hasCauseInstanceOf(InterruptedException.class);
+    assertThat(exitCode)
+        .isZero();
     assertThat(kept)
         .isTrue();
-    assertThat(command.waitFor(5, TimeUnit.SECONDS))
-        .isTrue();
+    assertThat(command.isAlive())
+        .isFalse();
   }
 
   private static Process quickRelease() {

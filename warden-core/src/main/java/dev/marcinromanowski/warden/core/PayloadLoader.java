@@ -18,6 +18,7 @@ import java.util.Optional;
 final class PayloadLoader {
 
   static final String DIGESTS = "payload-loader.sha256";
+  static final String TERMINAL_ROLE = "--terminal";
   static final Map<String, String> BINARY_FOR_ARCH = Map.of(
       "amd64", "payload-loader-x86_64",
       "aarch64", "payload-loader-aarch64"

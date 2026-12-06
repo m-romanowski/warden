@@ -26,6 +26,19 @@ final class BwrapArgvGenerator {
   private BwrapArgvGenerator() {
   }
 
+  static List<String> withPayloadPtyPolicy(List<String> command, boolean ownPtyAllowed) {
+    List<String> result = new ArrayList<>(command);
+    if (ownPtyAllowed) {
+      return result;
+    }
+    int separator = result.indexOf("--");
+    if (separator < 0) {
+      throw new IllegalArgumentException("bwrap command requires an option separator");
+    }
+    result.addAll(separator, List.of("--tmpfs", "/dev/pts", "--ro-bind", "/dev/null", "/dev/pts/ptmx"));
+    return result;
+  }
+
   static Set<Path> pathsThisBootstrapMountsOver() {
     Set<Path> mounted = new LinkedHashSet<>();
     for (Path bootstrapPath : bootstrapPaths()) {

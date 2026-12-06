@@ -152,8 +152,7 @@ class TreeRootReadTest {
         .stream()
         .mapToLong(clause -> clause.length() + 1)
         .sum();
-    long fixedBytes = OsSandboxedProcessLauncher.argumentBytes(OsSandboxedProcessLauncher.processBuilder(
-        requestWith(trees, ""), List.of("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", "true"), "http://127.0.0.1:" + PROXY_PORT));
+    long fixedBytes = SizingSeatbeltHost.bytesOf(requestWith(trees, ""));
     long budget = OsSandboxedProcessLauncher.MACOS_ARGUMENT_LIMIT - OsSandboxedProcessLauncher.ARGUMENT_MARGIN;
 
     assertThat(linesEndingWith(profile, MAC_REASON))
@@ -179,7 +178,7 @@ class TreeRootReadTest {
   private static String flagHandedFor(SandboxLaunchRequest request) {
     List<String> flags = new CopyOnWriteArrayList<>();
     OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new RecordingSeatbeltHost(command -> flags.add(
-        command.get(1))));
+        SeatbeltArgv.flag(command))));
     catchThrowable(() -> launcher.launch(request));
     assertThat(flags)
         .hasSize(1);

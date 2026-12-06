@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.kernelguard.KernelEnvironment;
 import java.nio.file.Path;
@@ -49,7 +50,7 @@ class SessionProcessStarterTest {
   }
 
   private static Process stub() {
-    return new StubProcess(Optional.empty());
+    return new ForcedStubProcess(Optional.empty());
   }
 
   private void awaitRelease() {
@@ -126,25 +127,54 @@ class SessionProcessStarterTest {
   }
 
   @Test
-  void interruptedCallerWaitsForTheOutcomeAndKeepsItsStatus() {
+  void interruptedCallerIsRefusedAtOnceWhileTheStartRunsTheStartItThenMakesIsDestroyedAndTheCallerKeepsItsStatus()
+      throws Exception {
     SessionProcessStarter starter = starter(LONG_BOUND);
-    Process started = stub();
-    Thread.currentThread()
-        .interrupt();
+    AtomicReference<Process> late = new AtomicReference<>();
+    CountDownLatch finished = new CountDownLatch(1);
+    CountDownLatch began = new CountDownLatch(1);
+    Thread caller = Thread.currentThread();
+    Thread interrupter = Thread.ofPlatform()
+        .start(() -> {
+          try {
+            began.await();
+          } catch (InterruptedException _) {
+            return;
+          }
+          caller.interrupt();
+        });
+    long begun = System.nanoTime();
 
-    Process returned = starter.start(() -> {
+    Throwable thrown = catchThrowable(() -> starter.start(() -> {
+      began.countDown();
+      awaitRelease();
       try {
-        Thread.sleep(Duration.ofMillis(300));
-      } catch (InterruptedException e) {
+        late.set(TestProcesses.start(List.of("/bin/sleep", "30")));
+        return late.get();
+      } catch (Exception e) {
         throw new IllegalStateException(e);
+      } finally {
+        finished.countDown();
       }
-      return started;
-    });
+    }));
+    final boolean kept = Thread.interrupted();
+    final Duration took = Duration.ofNanos(System.nanoTime() - begun);
+    release.countDown();
+    interrupter.join();
 
-    assertThat(Thread.interrupted())
+    assertThat(thrown)
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .isInstanceOf(AbandonedStart.class)
+        .hasCauseInstanceOf(InterruptedException.class);
+    assertThat(took)
+        .isLessThan(Duration.ofSeconds(5));
+    assertThat(kept)
         .isTrue();
-    assertThat(returned)
-        .isSameAs(started);
+    assertThat(finished.await(10, TimeUnit.SECONDS))
+        .isTrue();
+    assertThat(late.get()
+        .waitFor(10, TimeUnit.SECONDS))
+        .isTrue();
   }
 
   @Test

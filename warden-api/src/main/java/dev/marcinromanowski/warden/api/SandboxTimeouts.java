@@ -44,6 +44,8 @@ import java.util.Optional;
  *     {@link #MAXIMUM_SETUP_CEILING}. Both bounds count only the time the launch spends sampling: each sample adds the time
  *     since the last one, but at most an eighth of {@code payloadStart} and at most 250 ms, so a JVM stopped or starved
  *     for any length loses no launch to that time, and a refusal comes later instead
+ * @param macOsProfileCheck on macOS, how long the profile check may take to apply the profile before the payload
+ *     launches
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
@@ -57,7 +59,8 @@ public record SandboxTimeouts(
     Duration bindGuardStillListeningWait,
     Optional<Duration> bindGuardCloseWait,
     Duration payloadStart,
-    Duration setupCeiling
+    Duration setupCeiling,
+    Duration macOsProfileCheck
 ) {
 
   /**
@@ -92,6 +95,8 @@ public record SandboxTimeouts(
   public static final Duration DEFAULT_SETUP_CEILING = Duration.ofSeconds(1554);
   /** The longest setup ceiling. The shortest is the payload start bound. */
   public static final Duration MAXIMUM_SETUP_CEILING = Duration.ofHours(24);
+  /** The macOS profile check timeout used unless overridden. */
+  public static final Duration DEFAULT_MAC_OS_PROFILE_CHECK = Duration.ofSeconds(10);
   /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
   public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
   /**
@@ -119,6 +124,7 @@ public record SandboxTimeouts(
         .map(wait -> positive(wait, "bindGuardCloseWait"));
     payloadStart = within(payloadStart, "payloadStart", MINIMUM_PAYLOAD_START, MAXIMUM_PAYLOAD_START);
     setupCeiling = within(setupCeiling, "setupCeiling", payloadStart, MAXIMUM_SETUP_CEILING);
+    macOsProfileCheck = positive(macOsProfileCheck, "macOsProfileCheck");
   }
 
   /**
@@ -148,7 +154,8 @@ public record SandboxTimeouts(
         DEFAULT_BIND_GUARD_STILL_LISTENING_WAIT,
         Optional.empty(),
         DEFAULT_PAYLOAD_START,
-        DEFAULT_SETUP_CEILING
+        DEFAULT_SETUP_CEILING,
+        DEFAULT_MAC_OS_PROFILE_CHECK
     );
   }
 
@@ -166,7 +173,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -184,7 +192,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -202,7 +211,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -220,7 +230,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -238,7 +249,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -256,7 +268,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -274,7 +287,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -292,7 +306,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -310,7 +325,8 @@ public record SandboxTimeouts(
         timeout,
         bindGuardCloseWait,
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -328,7 +344,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         Optional.of(Preconditions.nonNull(timeout, "bindGuardCloseWait")),
         payloadStart,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -346,7 +363,8 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         timeout,
-        setupCeiling
+        setupCeiling,
+        macOsProfileCheck
     );
   }
 
@@ -364,6 +382,26 @@ public record SandboxTimeouts(
         bindGuardStillListeningWait,
         bindGuardCloseWait,
         payloadStart,
+        timeout,
+        macOsProfileCheck
+    );
+  }
+
+  /** Returns a copy with the macOS profile check timeout replaced. */
+  public SandboxTimeouts withMacOsProfileCheck(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
         timeout
     );
   }

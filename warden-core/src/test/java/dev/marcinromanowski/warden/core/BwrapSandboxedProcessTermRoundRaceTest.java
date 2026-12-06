@@ -202,7 +202,7 @@ class BwrapSandboxedProcessTermRoundRaceTest {
     BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, BwrapSessions.REMOVED,
         sessionId -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(diagnostics)));
     return new BwrapSandboxedProcess(direct, NoNamespace.end(), TestReservations.unbudgeted(proxy), Optional.empty(), session,
-        Optional.empty(), NO_VIEW);
+        Optional.empty(), OuterWatch.of(NO_VIEW));
   }
 
   private static void awaitQuietly(CyclicBarrier barrier) {

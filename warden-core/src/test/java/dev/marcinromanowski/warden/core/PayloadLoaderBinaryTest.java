@@ -184,6 +184,26 @@ class PayloadLoaderBinaryTest {
   }
 
   @Test
+  void terminalRoleWhoseInputIsNoTerminalStartsNothingAndSaysTheForegroundWasRefused() throws IOException {
+    assertLoadRefused(load(block(), List.of(), List.of(PayloadLoader.TERMINAL_ROLE, "/bin/echo", "started")), 78,
+        "the payload's process group could not take the terminal's foreground (errno 25)");
+  }
+
+  @Test
+  void terminalRoleTouchesNoTerminalBeforeTheGatesByte() throws IOException {
+    LoaderRun ran = load(block(), List.of(), List.of(PayloadLoader.TERMINAL_ROLE, "/bin/echo", "started"), new byte[0], "memfd",
+        EVERY_SEAL, "end");
+
+    assertLoadRefused(ran, 71, "the launcher ended or refused before it let the payload go");
+  }
+
+  @Test
+  void terminalRoleWithTheFinalShellGivenAsRelativePathStartsNothing() throws IOException {
+    assertLoadRefused(load(block(), List.of(), List.of(PayloadLoader.TERMINAL_ROLE, "echo")), 64,
+        "the final shell is not given as an absolute path");
+  }
+
+  @Test
   void finalShellGivenAsRelativePathStartsNothing() throws IOException {
     assertLoadRefused(load(block(), List.of(), List.of("env", "-0")), 64, "the final shell is not given as an absolute path");
   }

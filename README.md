@@ -53,6 +53,9 @@ How it differs from the alternatives:
 - building warden-core needs zig 0.17.1 for the build host, as `zig-<arch>-<os>-0.17.1.tar.xz` in
   `<Gradle user home>/caches/warden-toolchains/zig/0.17.1/`. It is pinned by sha256 for aarch64-macos, aarch64-linux
   and x86_64-linux, the build refuses any other archive and downloads nothing
+- on macOS a payload starts under a session monitor that the system `/usr/bin/perl` runs through `/usr/bin/env`. Both,
+  with `/usr/bin/true`, `/bin/ls` and `/bin/chmod`, are checked at every launch like `/usr/bin/getconf`, and a missing
+  one refuses the launch before anything starts
 - on Linux, one root-owned install step per machine before any session can launch:
   `sudo ./scripts/install-apparmor-policy.sh "$(whoami)"` - see
   [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md). It needs `/usr/bin/perl`, and
@@ -123,6 +126,45 @@ names: it also locks the directories its pattern pins against being renamed or r
 costs is in [docs/rule-model.md](docs/rule-model.md#what-a-deny-costs-beyond-the-path-it-names).
 
 Runnable samples live in `examples/warden-example-simple` and `examples/warden-example-opencode`.
+
+## Terminal modes
+
+Requests default to `TerminalMode.NONE`. That mode starts a detached session with pipe stdin
+and the required stdout/stderr log. It does not borrow the embedder's terminal.
+
+Select `.terminalMode(TerminalMode.INHERIT)` for a terminal application such as Vim or less.
+On macOS the command inherits descriptors 0–2, and `logFile` is optional and unused. The launch
+refuses without a controlling terminal. The embedder must not read, write or change that terminal
+while the payload uses it. The [terminal contract](docs/macos-seatbelt.md#interactive-terminals)
+describes stop pass-through and its TOSTOP and external STOP limits. Linux currently refuses
+INHERIT because its shared foreground group can deliver Ctrl-C to the launcher JVM.
+
+Use `.embeddedTerminal(starter)` for an embedder-owned PTY. The public `EmbeddedTerminalStarter`
+receives an immutable `EmbeddedTerminalLaunch` containing the fully prepared command, complete
+environment and working directory. Start those with your PTY backend and return its `Process`
+with its native `pid()`. Warden does not require the backend to implement `toHandle()`.
+A pty4j backend can pass those fields to its process builder and retain the resulting PTY's
+streams and resize API. On macOS the backend must create a session leader and attach terminal
+standard streams. Warden keeps the proxy in the embedding JVM. The
+[Linux terminal contract](docs/linux-terminal-measurements.md#public-terminal-api) records the
+same public backend route and its terminal-state and continue-delivery limits. On Linux warden's
+payload loader makes the payload's own process group and gives it the terminal's foreground once the
+launch lets it go, then execs the shell named by `LinuxHostTools.shell`, any POSIX shell, which execs
+the command. No shell remains around the application, and Ctrl-Z stops it.
+
+An interrupt of the thread that calls `launch` before the payload is handed over refuses the launch
+with `SandboxLaunchInterruptedException` and leaves nothing behind. One that arrives after the
+handover changes nothing. A `Future.cancel(true)` that lands after the handover drops the process
+the launch returned, and `CompletableFuture.cancel(true)` never interrupts its worker at all, so an
+embedder that cancels a launch task closes what that task's launch returned, from inside the task.
+
+Payload-created PTYs require the separate, default-off option
+`.allowOwnPtyReadingUsersTerminals(true)`, accepted with every terminal mode. On macOS its price
+includes access to other terminals of this user opened after launch, including consuming their
+input. Existing terminal names are excluded except the terminal supplied to an attached launch.
+This option has [outstanding kernel release conditions](docs/macos-terminal-verification.md);
+the implementation is ready for verification, not cleared for release. See also the
+[major-version compatibility notes](docs/major-version-notes.md).
 
 ## Running the tests
 
@@ -218,3 +260,9 @@ in sync between local and CI enforcement.
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+macOS consumers must enable JDK native access for warden-core (on the classpath:
+`--enable-native-access=ALL-UNNAMED`). Launch refuses before payload exec if native identity and
+sandbox inspection are unavailable. See [macOS session ownership and recovery](docs/macos-session-ownership.md)
+for process lifetime, recovery after JVM death, the probabilistic membership bound and measured ABI.
+The Gradle example applications include this JVM setting.

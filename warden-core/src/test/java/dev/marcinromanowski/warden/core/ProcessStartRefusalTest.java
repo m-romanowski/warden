@@ -67,7 +67,7 @@ class ProcessStartRefusalTest {
                     .toString(),
                 "load"
             ))
-        ), "PrivilegedProcesses starting sudo", UNREACHABLE.resolve("sudo")),
+        ), "PrivilegedProcesses starting sudo", ranNothing(UNREACHABLE.resolve("sudo"))),
         Arguments.of(Named.of(
             "sandbox-exec",
             (ThrowingCallable) () -> OsSandboxedProcessLauncher.startProcess(
@@ -80,9 +80,13 @@ class ProcessStartRefusalTest {
                         .toString(),
                     "/bin/sh"
                 ),
-                "http://127.0.0.1:1080"
+                "http://127.0.0.1:1080",
+                UNREACHABLE,
+                _ -> {}
             )
-        ), "OsSandboxedProcessLauncher starting sandbox-exec", UNREACHABLE.resolve("sandbox-exec")),
+        ), "OsSandboxedProcessLauncher starting sandbox-exec",
+            UNREACHABLE.resolve(MacOsSessionMetadata.CONTROL_DIRECTORY)
+                .toString()),
         Arguments.of(Named.of(
             "bwrap",
             (ThrowingCallable) () -> BwrapSandboxedProcessLauncher.startProcess(
@@ -94,8 +98,12 @@ class ProcessStartRefusalTest {
                     UNREACHABLE.toString()
                 )
             )
-        ), "BwrapSandboxedProcessLauncher starting bwrap", UNREACHABLE.resolve("bwrap"))
+        ), "BwrapSandboxedProcessLauncher starting bwrap", ranNothing(UNREACHABLE.resolve("bwrap")))
     );
+  }
+
+  private static String ranNothing(Path tool) {
+    return "Cannot run program \"" + tool + "\"";
   }
 
   @Test
@@ -112,9 +120,20 @@ class ProcessStartRefusalTest {
         .isEqualTo(KernelEnvironment.REFUSE_PROCESS_START);
   }
 
+  @Test
+  void refusesTheProfileCheckBeforeStartingItsHelperWhileProcessStartIsRefused() {
+    System.setProperty(PROCESS_START, KernelEnvironment.REFUSE_PROCESS_START);
+
+    assertThatThrownBy(() -> SeatbeltProfileValidator.verify(SeatbeltCommand.byFile(UNREACHABLE.resolve("sandbox-exec"), UNREACHABLE),
+        UNREACHABLE.getParent(), Duration.ofSeconds(1)))
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("warden.processStart=refuse forbids SeatbeltProfileValidator starting sandbox-exec")
+        .hasNoCause();
+  }
+
   @ParameterizedTest
   @MethodSource("startSites")
-  void refusesBeforeStartingAnythingWhileProcessStartIsRefused(ThrowingCallable start, String siteAndTool, Path tool) {
+  void refusesBeforeStartingAnythingWhileProcessStartIsRefused(ThrowingCallable start, String siteAndTool, String refusal) {
     System.setProperty(PROCESS_START, KernelEnvironment.REFUSE_PROCESS_START);
 
     assertThatThrownBy(start)
@@ -128,9 +147,9 @@ class ProcessStartRefusalTest {
   void triesTheStartOfAnUnreachableToolWhenNothingSetsTheProperty(
       ThrowingCallable start,
       String siteAndTool,
-      Path tool
+      String refusal
   ) {
-    assertThat(tool)
+    assertThat(UNREACHABLE)
         .doesNotExist();
     System.clearProperty(PROCESS_START);
 
@@ -139,7 +158,7 @@ class ProcessStartRefusalTest {
         .hasMessageStartingWith("Failed to start")
         .cause()
         .isInstanceOf(IOException.class)
-        .hasMessageStartingWith("Cannot run program \"" + tool + "\"");
+        .hasMessageStartingWith(refusal);
   }
 
   @ParameterizedTest

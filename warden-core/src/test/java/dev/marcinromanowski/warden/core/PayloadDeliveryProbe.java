@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -221,6 +222,7 @@ final class PayloadDeliveryProbe {
     List<String> refused = new ArrayList<>();
     List<String> lost = new ArrayList<>();
     int sent = 0;
+    int refusedAsInterrupted = 0;
     Thread launching = Thread.currentThread();
     for (int run = 0; run < INTERRUPTED_RUNS; run++) {
       long delay = LATEST_INTERRUPT_MICROS * run / INTERRUPTED_RUNS;
@@ -244,6 +246,11 @@ final class PayloadDeliveryProbe {
           lost.add("run " + run + " after " + delay + " us");
         }
         process.destroyForcibly();
+      } catch (SandboxLaunchInterruptedException interrupted) {
+        refusedAsInterrupted++;
+        if (!Thread.interrupted()) {
+          lost.add("run " + run + " refused after " + delay + " us");
+        }
       } catch (RuntimeException failed) {
         refused.add("run " + run + " after " + delay + " us " + failed.getMessage());
       }
@@ -251,7 +258,7 @@ final class PayloadDeliveryProbe {
       Thread.interrupted();
     }
     return Map.of("exit", "done", "bytes", bytes, "refused", String.valueOf(refused), "kept-flag", String.valueOf(sent), "lost-flag",
-        String.valueOf(lost));
+        String.valueOf(lost), "refused-as-interrupted", String.valueOf(refusedAsInterrupted));
   }
 
   private static void joinedThroughInterrupts(Thread thread) {

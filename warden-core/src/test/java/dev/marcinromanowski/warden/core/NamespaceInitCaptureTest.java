@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -41,6 +42,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 class NamespaceInitCaptureTest {
+
+  private static final String WAITING = "the launching thread was interrupted while warden waited for the pid-namespace init ";
 
   private static final long SELF = ProcessHandle.current()
       .pid();
@@ -157,7 +160,7 @@ class NamespaceInitCaptureTest {
   }
 
   @Test
-  void captureOnAnInterruptedThreadWaitsForTheInitThatAppearsLaterCapturesItAndKeepsTheStatus() throws Exception {
+  void captureOnAnInterruptedThreadIsRefusedAtItsFirstPauseBeforeAnyInitAppearsAndKeepsTheStatus() throws Exception {
     outer = sleeping();
     children(outer.pid(), "");
     process(186, "186 1", 'S', outer.pid(), 9400, sessionLabel());
@@ -175,19 +178,24 @@ class NamespaceInitCaptureTest {
 
     Thread.currentThread()
         .interrupt();
-    SessionEnd end = capture.capture(outer, names, LineSink.over(lines::add));
+    Throwable thrown = catchThrowable(() -> capture.capture(outer, names, LineSink.over(lines::add)));
     boolean kept = Thread.interrupted();
 
-    assertThat(end.initPid())
-        .isEqualTo(186);
+    assertThat(thrown)
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasCauseInstanceOf(InterruptedException.class)
+        .hasMessageStartingWith("the launching thread was interrupted while warden waited for the pid-namespace init of bwrap pid "
+            + outer.pid());
     assertThat(listings.get())
-        .isGreaterThan(20);
+        .isEqualTo(1);
     assertThat(kept)
         .isTrue();
+    assertThat(events)
+        .isEmpty();
   }
 
   @Test
-  void captureWhoseTaskIsCancelledWhileTheInitHasNotArmedCapturesItOnceItWaitsWithoutKillingItAndKeepsTheStatus() throws Exception {
+  void captureWhoseTaskIsCancelledWhileTheInitHasNotArmedIsRefusedKillsTheInitThroughItsPidfdAndKeepsTheStatus() throws Exception {
     outer = sleeping();
     children(outer.pid(), "172");
     process(172, "172 1", 'S', outer.pid(), 8100, sessionLabel());
@@ -224,17 +232,18 @@ class NamespaceInitCaptureTest {
     }
 
     assertThat(thrown[0])
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasMessageStartingWith("the launching thread was interrupted while warden waited for the pid-namespace init 172");
+    assertThat(captured[0])
         .isNull();
-    assertThat(captured[0].initPid())
-        .isEqualTo(172);
     assertThat(kept[0])
         .isTrue();
     assertThat(events)
-        .isEmpty();
+        .containsExactly("KILL init", "CLOSE REFUSED_BEFORE_PUBLISH");
   }
 
   @Test
-  void interruptedWaitForAnInitThatNeverWaitsIsRefusedAtPayloadStartKilledThroughItsPidfdAndKeepsTheStatus() throws IOException {
+  void interruptedWaitForAnInitThatHasNotWaitedIsRefusedAtOnceKilledThroughItsPidfdAndKeepsTheStatus() throws IOException {
     outer = sleeping();
     children(outer.pid(), "187");
     process(187, "187 1", 'S', outer.pid(), 9500, sessionLabel());
@@ -243,14 +252,14 @@ class NamespaceInitCaptureTest {
 
     Thread.currentThread()
         .interrupt();
-    Throwable thrown = catchThrowable(() -> capture(Duration.ofMillis(300)));
+    Throwable thrown = catchThrowable(() -> capture(Duration.ofSeconds(5)));
     boolean kept = Thread.interrupted();
 
     assertThat(thrown)
-        .hasMessage("the pid-namespace init 187 did not wait on bwrap's command process, and its CPU time did not change for 300 ms"
-            + " (SandboxTimeouts.payloadStart), its wchan last reading 0 and its stat flags 0x0" + NONE_LET_GO);
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasMessage(WAITING + "187 to wait on bwrap's command process" + NONE_LET_GO);
     assertThat(Duration.ofNanos(System.nanoTime() - begun))
-        .isBetween(Duration.ofMillis(300), Duration.ofSeconds(2));
+        .isLessThan(Duration.ofSeconds(2));
     assertThat(kept)
         .isTrue();
     assertThat(events)
@@ -258,7 +267,7 @@ class NamespaceInitCaptureTest {
   }
 
   @Test
-  void interruptedWaitWhoseOuterEndsDuringItIsRefusedNamingThatEndKilledThroughItsPidfdAndKeepsTheStatus() throws Exception {
+  void interruptedWaitIsRefusedBeforeItsOuterEndsKilledThroughItsPidfdAndKeepsTheStatus() throws Exception {
     outer = sleeping();
     children(outer.pid(), "188");
     process(188, "188 1", 'S', outer.pid(), 9600, sessionLabel());
@@ -277,8 +286,8 @@ class NamespaceInitCaptureTest {
     ender.join();
 
     assertThat(thrown)
-        .hasMessageStartingWith("bwrap pid " + outer.pid() + " ended while its pid-namespace init 188 had not waited on bwrap's command"
-            + " process, and bwrap pid " + outer.pid() + " ended with exit ");
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasMessageStartingWith(WAITING + "188 to wait on bwrap's command process");
     assertThat(kept)
         .isTrue();
     assertThat(events)
@@ -1641,7 +1650,7 @@ class NamespaceInitCaptureTest {
   }
 
   @Test
-  void refusalWhoseLastPauseWasInterruptedStillWaitsForTheOuterAndNamesItsExit() throws IOException {
+  void interruptArrivingDuringaPauseIsRefusedAtThatPauseWaitsForTheOuterAndNamesItsExit() throws IOException {
     outer = sleeping();
     children(outer.pid(), "189");
     process(189, "189 1", 'S', outer.pid(), 9700, sessionLabel());
@@ -1657,8 +1666,8 @@ class NamespaceInitCaptureTest {
     boolean kept = Thread.interrupted();
 
     assertThat(thrown)
-        .hasMessageStartingWith("the pid-namespace init 189 did not wait on bwrap's command process, and its CPU time did not change for"
-            + " 300 ms")
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasMessageStartingWith(WAITING + "189 to wait on bwrap's command process")
         .hasMessageContaining(", and bwrap pid " + outer.pid() + " ended with exit ");
     assertThat(kept)
         .isTrue();
@@ -1667,7 +1676,7 @@ class NamespaceInitCaptureTest {
   }
 
   @Test
-  void refusalWhosePassWasInterruptedDuringItsReadsStillWaitsForTheOuterAndNamesItsExit() throws IOException {
+  void interruptArrivingDuringaPassesReadsIsRefusedAtItsNextPauseWaitsForTheOuterAndNamesItsExit() throws IOException {
     outer = sleeping();
     children(outer.pid(), "194");
     process(194, "194 1", 'S', outer.pid(), 10200, sessionLabel());
@@ -1686,8 +1695,8 @@ class NamespaceInitCaptureTest {
     boolean kept = Thread.interrupted();
 
     assertThat(thrown)
-        .hasMessageStartingWith("the pid-namespace init 194 did not wait on bwrap's command process, and its CPU time did not change for"
-            + " 300 ms")
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasMessageStartingWith(WAITING + "194 to wait on bwrap's command process")
         .hasMessageContaining(", and bwrap pid " + outer.pid() + " ended with exit ");
     assertThat(kept)
         .isTrue();
@@ -1737,7 +1746,7 @@ class NamespaceInitCaptureTest {
   }
 
   @Test
-  void interruptedWaitStillParksBetweenItsPollsAndKeepsTheStatus() throws IOException {
+  void interruptedWaitParksNoLongerThanOnePauseBeforeItsRefusalAndKeepsTheStatus() throws IOException {
     outer = sleeping();
     children(outer.pid(), "192");
     process(192, "192 1", 'S', outer.pid(), 10000, sessionLabel());
@@ -1755,10 +1764,10 @@ class NamespaceInitCaptureTest {
     boolean kept = Thread.interrupted();
 
     assertThat(thrown)
-        .hasMessageStartingWith("the pid-namespace init 192 did not wait on bwrap's command process, and its CPU time did not change for"
-            + " 300 ms");
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasMessageStartingWith(WAITING + "192 to wait on bwrap's command process");
     assertThat(Duration.ofNanos(parked.get()))
-        .isGreaterThan(Duration.ofMillis(200));
+        .isLessThan(Duration.ofMillis(200));
     assertThat(kept)
         .isTrue();
   }

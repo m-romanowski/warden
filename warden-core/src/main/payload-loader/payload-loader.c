@@ -3,8 +3,10 @@
  *   <tools>/start <bwrap's arguments after argv[0]>
  *     seals its environment in a memfd at descriptor 3, opens the FIFO <tools>/gate at descriptor 4
  *     and execs <tools>/bwrap, as long a path, in the same process with an environment built from nothing
- *   <session>/payload-shell <absolute path of the final shell> <the final shell's arguments>
- *     waits for one byte on descriptor 4 and execs the final shell with the sealed environment
+ *   <session>/payload-shell [--terminal] <absolute path of the final shell> <the final shell's arguments>
+ *     waits for one byte on descriptor 4 and execs the final shell with the sealed environment. With --terminal it first
+ *     makes its own process group and puts that group in the foreground of the terminal on descriptor 0, so the payload
+ *     leads a group the terminal's job control stops and resumes
  * The memfd holds the byte length and the count of the entries, eight bytes each, then the entries.
  * No libc: a libc's start-up reads its own environment, and this one must act on none of it.
  */
@@ -13,12 +15,15 @@ typedef unsigned long size_t;
 
 #if defined(__aarch64__)
 #define SYS_FCNTL 25
+#define SYS_IOCTL 29
 #define SYS_OPENAT 56
 #define SYS_READ 63
 #define SYS_WRITE 64
 #define SYS_FSTAT 80
 #define SYS_EXIT_GROUP 94
 #define SYS_RT_SIGACTION 134
+#define SYS_SETPGID 154
+#define SYS_GETPID 172
 #define SYS_EXECVE 221
 #define SYS_MMAP 222
 #define SYS_PRLIMIT64 261
@@ -41,8 +46,11 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 #define SYS_FSTAT 5
 #define SYS_MMAP 9
 #define SYS_RT_SIGACTION 13
+#define SYS_IOCTL 16
+#define SYS_GETPID 39
 #define SYS_EXECVE 59
 #define SYS_FCNTL 72
+#define SYS_SETPGID 109
 #define SYS_EXIT_GROUP 231
 #define SYS_OPENAT 257
 #define SYS_PRLIMIT64 302
@@ -78,6 +86,11 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 #define EVERY_SEAL 15
 #define RLIMIT_FSIZE 1
 #define SIGXFSZ 25
+#define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
+#define TIOCSPGRP 0x5410
+#define TERMINAL 0
 #define SIGNAL_SET_BYTES 8
 #define STAT_SIZE_INDEX 6
 #define STAT_LONGS 32
@@ -89,6 +102,7 @@ static long sys(long number, long a, long b, long c, long d, long e, long f) {
 #define HEADER_BYTES (HEADER_LONGS * sizeof(unsigned long))
 #define MOST_FIXED_ENTRIES 5
 
+#define TERMINAL_ROLE "--terminal"
 #define LAUNCHER_NAME "/start"
 #define OUTER_NAME "/bwrap"
 #define GATE_NAME "/gate"
@@ -116,6 +130,9 @@ enum load_status {
   LOAD_DESCRIPTOR = 73,
   LOAD_LENGTH = 74,
   LOAD_COUNT = 75,
+  LOAD_TERMINAL_SIGNAL = 76,
+  LOAD_TERMINAL_GROUP = 77,
+  LOAD_TERMINAL_FOREGROUND = 78,
   LOAD_EXEC = 126
 };
 
@@ -348,6 +365,34 @@ static void await_the_launcher(void) {
   }
 }
 
+static void terminal_signal(int number, void *handler) {
+  struct kernel_sigaction given = {handler, 0, 0, 0};
+  long result = sys(SYS_RT_SIGACTION, number, (long) &given, 0, SIGNAL_SET_BYTES, 0, 0);
+  if (failed(result)) {
+    load_refused("a terminal signal could not be set", -result, LOAD_TERMINAL_SIGNAL);
+  }
+}
+
+static void take_the_terminal(void) {
+  terminal_signal(SIGTTOU, (void *) 1);
+  long grouped = sys(SYS_SETPGID, 0, 0, 0, 0, 0, 0);
+  if (failed(grouped)) {
+    load_refused("the payload's process group could not be made", -grouped, LOAD_TERMINAL_GROUP);
+  }
+  int group = (int) sys(SYS_GETPID, 0, 0, 0, 0, 0, 0);
+  long foreground = sys(SYS_IOCTL, TERMINAL, TIOCSPGRP, (long) &group, 0, 0, 0);
+  if (failed(foreground)) {
+    load_refused("the payload's process group could not take the terminal's foreground", -foreground, LOAD_TERMINAL_FOREGROUND);
+  }
+  terminal_signal(SIGTSTP, 0);
+  terminal_signal(SIGTTIN, 0);
+  terminal_signal(SIGTTOU, 0);
+}
+
+static int same(const char *text, const char *other) {
+  return starts_with(text, other) && length_of(text) == length_of(other);
+}
+
 static size_t sealed_size(void) {
   long seals = sys(SYS_FCNTL, BLOCK, F_GET_SEALS, 0, 0, 0, 0);
   if (failed(seals)) {
@@ -365,10 +410,19 @@ static size_t sealed_size(void) {
 }
 
 static __attribute__((noreturn)) void load(long count_of_arguments, char **arguments, char **own) {
+  int terminal = count_of_arguments > 1 && same(arguments[1], TERMINAL_ROLE);
+  if (terminal) {
+    arguments[1] = arguments[0];
+    arguments++;
+    count_of_arguments--;
+  }
   if (count_of_arguments < 2 || arguments[1][0] != '/') {
     load_refused("the final shell is not given as an absolute path", 0, LOAD_USAGE);
   }
   await_the_launcher();
+  if (terminal) {
+    take_the_terminal();
+  }
   size_t size = sealed_size();
   if (size < HEADER_BYTES) {
     load_refused("the payload's environment is cut short", 0, LOAD_LENGTH);

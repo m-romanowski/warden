@@ -7,7 +7,7 @@ import java.util.function.BiFunction;
 
 record SeatbeltFilePlace(Path directory, LaunchingUser user) {
 
-  private static final String DENIED_WRITES = "file-write* file-write-acl file-write-create file-write-data file-write-flags"
+  static final String DENIED_WRITES = "file-write* file-write-acl file-write-create file-write-data file-write-flags"
       + " file-write-mode file-write-mount file-write-owner file-write-setugid file-write-times file-write-unlink file-write-unmount"
       + " file-write-xattr";
   private static final String DENIED_LINKS = "file-link file-clone";

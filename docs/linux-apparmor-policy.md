@@ -226,7 +226,6 @@ the time since the last, but at most a step of 250 ms or an eighth of the timeou
 smaller. A stop of the launcher's job while the parser runs would otherwise time the call out once
 the job continues, and the launch would fail with its policy's outcome unknown
 (`stopOfTheLaunchersJobDuringItsPolicyLoadForLongerThanPrivilegedCommandIsAcceptedWithItsPayloadAfterTheContinue`,
-`commandWhoseWaitIsStoppedForTwelveSecondsCountsOnlyOneStepOfTheGapAndEndsWithinPrivilegedCommand`,
 `releaseCommandWhoseWaitIsStoppedForTwelveSecondsCountsOnlyOneStepOfTheGapAndEndsWithinPrivilegedCommand`).
 A helper still running once the counted time reaches the timeout is timed out as before
 (`commandStillRunningOnceItsCountedWaitReachesPrivilegedCommandIsTimedOutAfterOneStepOfTheGap`).

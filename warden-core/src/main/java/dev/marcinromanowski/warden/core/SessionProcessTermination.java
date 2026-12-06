@@ -1,0 +1,215 @@
+package dev.marcinromanowski.warden.core;
+
+import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+final class SessionProcessTermination {
+  private final Process process;
+  private final Duration grace;
+  private boolean interrupted;
+  private Throwable failure;
+  private boolean groupFailed;
+
+  private SessionProcessTermination(Process process, Duration grace) {
+    this.process = process;
+    this.grace = grace;
+  }
+
+  static void stop(Process process, Duration grace) {
+    SessionProcessTermination termination = new SessionProcessTermination(process, grace);
+    termination.interrupted = Thread.interrupted();
+    try {
+      ResourceCleanup.runAll(termination::stop, () -> {
+        if (process instanceof MacOsSessionProcess session) {
+          session.finish();
+        }
+      });
+    } finally {
+      if (termination.interrupted | Thread.interrupted()) {
+        Thread.currentThread()
+            .interrupt();
+      }
+    }
+  }
+
+  private void stop() {
+    Set<ProcessHandle> observed = new LinkedHashSet<>();
+    discoverInitiallyInto(observed);
+    terminateKnownProcesses(observed);
+    if (failure instanceof Error error) {
+      throw error;
+    }
+    if (failure instanceof RuntimeException exception) {
+      throw exception;
+    }
+  }
+
+  private void terminateKnownProcesses(Set<ProcessHandle> observed) {
+    if (!possiblyAlive(process::isAlive) && observed.isEmpty()) {
+      return;
+    }
+    if (process instanceof MacOsSessionProcess session) {
+      attempt(session::resumeEmbeddedBeforeTermination);
+    }
+    long gracefulDeadline = System.nanoTime() + grace.toNanos();
+    observed.forEach(handle -> signalKnownHandle(handle, false));
+    allowParentToReap(observed, gracefulDeadline);
+    discoverInto(observed);
+    if (possiblyAlive(process::isAlive)) {
+      attempt(process::destroy);
+    }
+    awaitTermination(observed, false, gracefulDeadline);
+    discoverInto(observed);
+    if (process instanceof MacOsSessionProcess session) {
+      attempt(() -> signalGroup(session, "-KILL"));
+    }
+    awaitTermination(observed, true, System.nanoTime() + grace.toNanos());
+  }
+
+  private void discoverInto(Set<ProcessHandle> observed) {
+    attempt(() -> observed.addAll(descendants()));
+  }
+
+  private void discoverInitiallyInto(Set<ProcessHandle> observed) {
+    if (!(process instanceof MacOsSessionProcess session)) {
+      discoverInto(observed);
+      return;
+    }
+    Duration limit = grace.compareTo(Duration.ofMillis(100)) < 0 ? grace : Duration.ofMillis(100);
+    attempt(() -> observed.addAll(session.payloadDescendantsForTermination(limit)));
+  }
+
+  private void allowParentToReap(Set<ProcessHandle> observed, long gracefulDeadline) {
+    long deadline = Math.min(gracefulDeadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100));
+    while (possiblyAlive(process::isAlive) && observed.stream()
+        .anyMatch(handle -> possiblyAlive(handle::isAlive)) && System.nanoTime() < deadline) {
+      pause(deadline - System.nanoTime());
+    }
+  }
+
+  private void awaitTermination(Set<ProcessHandle> observed, boolean force, long deadline) {
+    interrupted |= Thread.interrupted();
+    long nextDiscovery = 0;
+    long nextHandlePoll = 0;
+    boolean descendantsAlive = !observed.isEmpty();
+    boolean groupAlive = false;
+    while (true) {
+      long now = System.nanoTime();
+      if (now >= nextDiscovery) {
+        observed.removeIf(handle -> !possiblyAlive(handle::isAlive));
+        discoverInto(observed);
+        nextDiscovery = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(50);
+      }
+      if (now >= nextHandlePoll) {
+        descendantsAlive = pollObserved(observed, force);
+        groupAlive = probeGroup(force);
+        nextHandlePoll = now + TimeUnit.MILLISECONDS.toNanos(5);
+      }
+      if (!possiblyAlive(process::isAlive) && !descendantsAlive && !groupAlive) {
+        return;
+      }
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        return;
+      }
+      pause(remaining);
+    }
+  }
+
+  private boolean pollObserved(Set<ProcessHandle> observed, boolean force) {
+    if (force) {
+      forceObservedProcesses(observed);
+    }
+    return observed.stream()
+        .anyMatch(handle -> possiblyAlive(handle::isAlive));
+  }
+
+  private boolean probeGroup(boolean force) {
+    if (!force || groupFailed || !(process instanceof MacOsSessionProcess session)) {
+      return false;
+    }
+    boolean[] exists = {false};
+    attempt(() -> exists[0] = signalGroup(session, "-0"));
+    return exists[0];
+  }
+
+  private void pause(long remaining) {
+    try {
+      TimeUnit.NANOSECONDS.sleep(Math.max(0, Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(1))));
+    } catch (InterruptedException _) {
+      interrupted = true;
+    }
+  }
+
+  private boolean signalGroup(MacOsSessionProcess session, String signal) {
+    try {
+      return session.signalGroup(signal);
+    } catch (RuntimeException | Error thrown) {
+      groupFailed = true;
+      throw thrown;
+    } finally {
+      interrupted |= Thread.interrupted();
+    }
+  }
+
+  private void forceObservedProcesses(Set<ProcessHandle> observed) {
+    observed.forEach(handle -> signalKnownHandle(handle, true));
+    if (possiblyAlive(process::isAlive)) {
+      attempt(process::destroyForcibly);
+    }
+  }
+
+  private void signalKnownHandle(ProcessHandle handle, boolean force) {
+    attempt(() -> {
+      if (!handle.isAlive()) {
+        return;
+      }
+      if (force) {
+        handle.destroyForcibly();
+      } else {
+        handle.destroy();
+      }
+    });
+  }
+
+  private void attempt(Runnable step) {
+    try {
+      step.run();
+    } catch (RuntimeException | Error thrown) {
+      recordFailure(thrown);
+    } finally {
+      interrupted |= Thread.interrupted();
+    }
+  }
+
+  private boolean possiblyAlive(BooleanSupplier observation) {
+    try {
+      return observation.getAsBoolean();
+    } catch (RuntimeException | Error thrown) {
+      recordFailure(thrown);
+      return true;
+    } finally {
+      interrupted |= Thread.interrupted();
+    }
+  }
+
+  private void recordFailure(Throwable thrown) {
+    if (failure == null) {
+      failure = thrown;
+    } else if (failure != thrown) {
+      failure.addSuppressed(thrown);
+    }
+  }
+
+  private List<ProcessHandle> descendants() {
+    if (process instanceof MacOsSessionProcess session) {
+      return session.payloadDescendants();
+    }
+    return process.descendants()
+        .toList();
+  }
+}

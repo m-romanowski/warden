@@ -5,6 +5,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 final class FlagNotingSeatbeltHost implements SeatbeltLaunchHost {
 
@@ -17,9 +18,10 @@ final class FlagNotingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-    flag.set(wrappedCommand.get(1));
-    return kernel.start(request, wrappedCommand, proxyUrl);
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot) {
+    flag.set(SeatbeltArgv.flag(wrappedCommand));
+    return kernel.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
   }
 
   @Override

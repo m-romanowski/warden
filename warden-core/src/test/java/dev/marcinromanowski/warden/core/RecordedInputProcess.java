@@ -21,15 +21,15 @@ final class RecordedInputProcess extends Process {
   }
 
   static RecordedInputProcess ended(List<String> events) {
-    return new RecordedInputProcess(new StubProcess(Optional.empty()), events, true);
+    return new RecordedInputProcess(new ForcedStubProcess(Optional.empty()), events, true);
   }
 
   static RecordedInputProcess running(List<String> events) {
-    return new RecordedInputProcess(new StubProcess(Optional.empty(), true), events, true);
+    return new RecordedInputProcess(new ForcedStubProcess(Optional.empty(), true), events, true);
   }
 
   static RecordedInputProcess unkillable(List<String> events) {
-    return new RecordedInputProcess(new StubProcess(Optional.empty(), true), events, false);
+    return new RecordedInputProcess(new ForcedStubProcess(Optional.empty(), true), events, false);
   }
 
   @Override

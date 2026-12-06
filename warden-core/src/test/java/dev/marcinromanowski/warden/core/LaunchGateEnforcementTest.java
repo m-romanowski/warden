@@ -6,14 +6,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.SandboxEndScanKind;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -46,7 +45,6 @@ class LaunchGateEnforcementTest {
   private static final Duration SETTLE = Duration.ofSeconds(1);
   private static final Duration SIBLING_HOLDS = Duration.ofSeconds(3);
   private static final Duration NEVER_LABELLED_MARGIN = Duration.ofMillis(1500);
-  private static final double INTERRUPTED_CPU_TIMES = 2.5;
   private static final int MACHINE_OFFSET = 18;
   private static final String NEVER_LABELLED_SECONDS = "30";
   private static final Duration NEVER_LABELLED_BOUND = Duration.ofSeconds(10);
@@ -561,25 +559,29 @@ class LaunchGateEnforcementTest {
   }
 
   @Test
-  void interruptedLaunchOfAnOuterThatNeverCarriesTheLabelSpendsTheCpuOfAnUninterruptedOneAndKeepsTheFlag() throws Exception {
-    List<Double> ratios = new ArrayList<>();
-    List<Boolean> kept = new ArrayList<>();
+  void interruptedLaunchOfAnOuterThatNeverCarriesTheLabelIsRefusedAtOnceAsInterruptedEndsTheOuterAndKeepsTheFlag() throws Exception {
+    List<String> outcomes = new ArrayList<>();
     for (int run = 0; run < INTERRUPTED_RUNS; run++) {
-      long plain = cpuOfNeverLabelledLaunch("plain-" + run, false);
-      kept.add(Thread.interrupted());
-      long interrupted = cpuOfNeverLabelledLaunch("interrupted-" + run, true);
-      kept.add(Thread.interrupted());
-      ratios.add((double) interrupted / plain);
-      System.out.println("OBSERVED cpu ms plain " + Duration.ofNanos(plain)
-          .toMillis() + " interrupted " + Duration.ofNanos(interrupted)
-          .toMillis());
+      SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> Thread.currentThread()
+          .interrupt())
+          .startingThrough(_ -> List.of("/bin/sleep", NEVER_LABELLED_SECONDS));
+      Path root = root("interrupted-" + run);
+      long began = System.nanoTime();
+      Throwable refused = catchThrowable(() -> launcher(host)
+          .launch(HeldStartProbe.request(root, List.of("/bin/true"), SandboxTimeouts.defaults()
+              .withPayloadStart(NEVER_LABELLED_BOUND))));
+      Duration took = Duration.ofNanos(System.nanoTime() - began);
+      boolean kept = Thread.interrupted();
+      outcomes.add((refused instanceof SandboxLaunchInterruptedException) + " " + kept + " " + took.compareTo(NEVER_LABELLED_BOUND)
+          + " " + host.outer()
+          .isAlive() + " " + LinuxSessionState.sessionEntries()
+          .contains(host.sessionId()));
+      System.out.println("OBSERVED took " + took.toMillis() + " ms " + refused);
     }
 
-    assertThat(kept)
-        .containsExactly(false, true, false, true, false, true, false, true, false, true);
-    assertThat(ratios)
-        .allSatisfy(ratio -> assertThat(ratio)
-            .isLessThanOrEqualTo(INTERRUPTED_CPU_TIMES));
+    assertThat(outcomes)
+        .hasSize(INTERRUPTED_RUNS)
+        .containsOnly("true true -1 false false");
   }
 
   @Test
@@ -678,27 +680,6 @@ class LaunchGateEnforcementTest {
         .filter(line -> line.startsWith("run "))
         .toList())
         .containsExactly("run emfile=true scan=EMPTY outerAlive=true session=true profiles=3 afterTheOuterEnded=swept");
-  }
-
-  private long cpuOfNeverLabelledLaunch(String name, boolean interrupted) throws IOException {
-    ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-    long[] began = new long[1];
-    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {
-      if (interrupted) {
-        Thread.currentThread()
-            .interrupt();
-      }
-      began[0] = threads.getCurrentThreadCpuTime();
-    })
-        .startingThrough(_ -> List.of("/bin/sleep", NEVER_LABELLED_SECONDS));
-    Throwable refused = catchThrowable(() -> launcher(host)
-        .launch(HeldStartProbe.request(root(name), List.of("/bin/true"), SandboxTimeouts.defaults()
-            .withPayloadStart(NEVER_LABELLED_BOUND))));
-    final long spent = threads.getCurrentThreadCpuTime() - began[0];
-
-    assertThat(refused)
-        .isInstanceOf(SandboxEstablishmentException.class);
-    return spent;
   }
 
   private void resumeUntilThePayloadRunsOrTheOuterEnded(HeldStart held) {

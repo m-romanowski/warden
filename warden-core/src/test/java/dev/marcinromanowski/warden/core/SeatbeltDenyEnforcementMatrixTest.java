@@ -52,13 +52,13 @@ class SeatbeltDenyEnforcementMatrixTest {
     Path subjectRoot = DenyEnforcementShapes.plant(subject, shape);
     if (expected.contains(DenyOutcome.RULE_REFUSED)) {
       assertThatThrownBy(() -> profileFor(
-          DenyEnforcementShapes.rules(subject, subjectRoot, shape, true)))
+          SeatbeltDenyMatrixRules.rules(subject, subjectRoot, shape, true)))
           .isInstanceOf(SandboxRuleRejectedException.class);
       return;
     }
 
     String withoutTheDeny = run(base, controlRoot,
-        DenyEnforcementShapes.rules(control, controlRoot, shape, false), shape);
+        SeatbeltDenyMatrixRules.rules(control, controlRoot, shape, false), shape);
 
     assertThat(DenyOutcomes.markersOf(DenyOutcomes.everyProbe(UNPROBEABLE_FOR_WANT_OF_A_LOCK_TOOL_ON_THIS_PLATFORM)))
         .allSatisfy(marker -> assertThat(withoutTheDeny)
@@ -67,7 +67,7 @@ class SeatbeltDenyEnforcementMatrixTest {
         .contains(DenyEnforcementShapes.RAN);
 
     String denied = run(base, subjectRoot,
-        DenyEnforcementShapes.rules(subject, subjectRoot, shape, true), shape);
+        SeatbeltDenyMatrixRules.rules(subject, subjectRoot, shape, true), shape);
 
     assertThat(denied)
         .contains(DenyEnforcementShapes.RAN);

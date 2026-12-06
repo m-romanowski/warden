@@ -81,6 +81,6 @@ class ProxyFixedShareTest {
         .startsWith("linux")) {
       return BwrapSandboxedProcessLauncher.startProcess(request, WAITS);
     }
-    return OsSandboxedProcessLauncher.startProcess(request, WAITS, "http://127.0.0.1:1");
+    return OsSandboxedProcessLauncher.startProcess(request, WAITS, "http://127.0.0.1:1", null, _ -> {});
   }
 }

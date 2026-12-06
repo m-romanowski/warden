@@ -7,7 +7,9 @@ import java.util.Optional;
 /**
  * A launched, sandboxed process. Deliberately does not expose the raw {@code java.lang.Process}
  * it wraps - calling {@code Process.destroy()} directly would bypass the sandbox-specific
- * teardown {@link #close()} is responsible for.
+ * teardown {@link #close()} is responsible for. EMBEDDED exposes
+ * {@link #embeddedTerminalControl()} for observed stop state and group continuation.
+ * The embedder JVM continues running; NONE and INHERIT have no embedded control.
  */
 public interface SandboxedProcess extends AutoCloseable {
 
@@ -21,7 +23,10 @@ public interface SandboxedProcess extends AutoCloseable {
   /** The process's own operating-system process id. */
   long pid();
 
-  /** The process's exit code, once {@link #isAlive()} is false. */
+  /**
+   * The process's exit code, once {@link #isAlive()} is false. Empty while it runs, and on macOS
+   * after the loss of its session monitor's exit report.
+   */
   Optional<Integer> exitCode();
 
   /**
@@ -57,8 +62,13 @@ public interface SandboxedProcess extends AutoCloseable {
    */
   Optional<URI> controlPlaneUri();
 
+  default Optional<EmbeddedTerminalControl> embeddedTerminalControl() {
+    return Optional.empty();
+  }
+
   /**
-   * Tears down the sandbox (proxy, generated profile, and any bridging processes) and the process itself.
+   * Tears down the sandbox (proxy, generated profile, and any bridging processes) and the process itself, and on
+   * macOS the session socket directory.
    *
    * <p>On Linux every call ends with a verdict on the sandbox's end, and throws {@link SandboxEndUnconfirmedException}
    * when the end cannot be confirmed: its pid-namespace init or the process itself did not end within the close's bound,

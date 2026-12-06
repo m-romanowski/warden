@@ -32,8 +32,9 @@ kernel reaps it with the namespace.
 `--die-with-parent` is `PR_SET_PDEATHSIG`, which fires when the thread that started bwrap ends, not the JVM. A launch from an
 executor's thread would die whenever that thread ended and leave an orphan unconfined. So one dedicated daemon
 thread starts every session process, per class loader that loads warden. Dropping the flag would leave a session running
-after every JVM exit. The caller's wait does not return before the outcome: an interrupt is kept and restored, and 30 s is
-the bound, after which that start is refused and the thread destroys what it makes if it ever finishes. A dead thread is a
+after every JVM exit. An interrupt of the caller ends its wait at once and refuses the launch as interrupted, and 30 s is
+the bound otherwise. Either way that start is abandoned, the thread destroys what it makes if it ever finishes, and the
+session is released only once that start ended. A dead thread is a
 refusal naming it.
 
 What bites: starts run one at a time. A start blocked in the kernel, such as one blocked in `open(2)` on a FIFO log
@@ -226,7 +227,7 @@ the destroy's TERM as new and send it a TERM.
 > `NamespaceInitTest`: `namespacePidsLineDecidesTheInitByItsInnermostLevel`, `processWhoseStatusCannotBeReadIsNoInit`.
 
 > `SessionProcessStarterTest`: `everyStartRunsOnTheOneNamedDaemonThreadWhateverCallsIt`,
-> `failureOfTheStartComesOutAsItselfAndTheThreadGoesOn`, `interruptedCallerWaitsForTheOutcomeAndKeepsItsStatus`,
+> `failureOfTheStartComesOutAsItselfAndTheThreadGoesOn`, `interruptedCallerIsRefusedAtOnceWhileTheStartRunsTheStartItThenMakesIsDestroyedAndTheCallerKeepsItsStatus`,
 > `interruptingTheThreadItselfDoesNotEndIt`, `blockedStartIsRefusedAtTheBoundAndTheThreadDestroysWhatItThenStarted`,
 > `startAbandonedWhileItRunsReportsItsEndOnlyOnceItReturns`, `startAbandonedBeforeItBeganReportsItsEndAtOnce`,
 > `BwrapSandboxedProcessLauncherReleaseTest.sessionOfTheStartAbandonedAtItsBoundIsReleasedOnlyOnceThatStartHasEnded`,
@@ -488,6 +489,14 @@ inside the namespace, and the libraries the dynamic loader finds through `ld.so.
 checked. On the supported floor every one of them lies in root's `/usr/lib/<triple>`, which is held by
 no test.
 
+The bridge starts its existing relay jobs in a short-lived subshell before the main shell execs
+the payload. Those jobs are reparented to the PID namespace's init rather than becoming children
+of the payload. A payload that waits for its children must not wait for the network listener.
+The readiness checks and final direct exec stay in the main shell. Namespace cleanup remains
+responsible for the relay jobs after the payload ends.
+
+> `BwrapNetworkBridgeScriptTest#thePayloadDoesNotInheritTheBridgeListenerAsItsOwnChild`
+
 The per-session bwrap and shell are copies at a path no other session shares, because the path is
 the only thing scoping a profile to one session and a profile attaches by resolved exec path. The
 program that starts bwrap is a file beside it and carries no profile, so the launcher cannot tell the
@@ -561,15 +570,33 @@ runtime needs and the label the kernel renders are in the unheld section.
 
 ## The session policy and its store
 
+An interrupt of the launching thread before the byte refuses the launch with `SandboxLaunchInterruptedException`, whose
+cause is the interruption, and keeps the thread's flag. The waits warden can leave cleanly end at it: the session
+start's wait, which abandons that start as its bound does, and the capture's, which kills the init through its pidfd
+and then waits for the outer within its bound. The steps whose halfway stop would leave something behind finish first,
+then the launch refuses and releases them: the sudo load, which is unloaded at once rather than left to a sweep, the
+writes of the session's files and the proxy's start. An interrupt after the byte changes nothing. A
+`Future.cancel(true)` that lands after the byte drops the process the launch returned, and
+`CompletableFuture.cancel(true)` never interrupts its worker, so an embedder closes what a cancelled launch task
+returned.
+
+> `LinuxLaunchInterruptEnforcementTest`: `interruptWhileTheSessionsStartIsBlockedRefusesAtOnceKeepsTheFlagAndReleasesTheSessionOnceThatStartEnds`,
+> `interruptWhileTheCaptureWaitsForAnInitRefusesAtOnceEndsTheOuterKeepsTheFlagAndLeavesNoSession`,
+> `interruptDuringTheSudoLoadLetsTheLoadEndThenRefusesUnloadsAtOnceAndKeepsTheFlag`,
+> `interruptedLaunchOfAnOuterThatNeverCarriesTheLabelIsRefusedAtOnceAsInterruptedEndsTheOuterAndKeepsTheFlag`,
+> `interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesOnlyAsInterruptedAndKeepsTheFlag`,
+> `loadCommandOnAnInterruptedThreadRunsToItsOwnEndAndKeepsTheStatusForTheLaunchToRefuse`,
+> `theProxySharedByLinuxAndMacOsFinishesAnInterruptedStartAndKeepsTheFlagForTheLaunchToRefuse`
+
 One session loads three profiles as a unit: a confinement profile attached to the session's own bwrap
 copy, which lets an unprivileged bwrap build its namespaces, a capability-stripping profile stacked
 with it, and the caller's profile, which the payload shell transitions into. Removing them belongs to
 the session directory
-rather than to a handle from the load: a load interrupted after the kernel took the policy leaves no
+rather than to a handle from the load: a load that timed out, or whose JVM died, after the kernel took the policy leaves no
 handle, and the profiles would outlive every session. So closing a session removes the policy its
 own directory names, by name, whether or not the load reached the kernel, because the profile the
 kernel holds outlives the file it was parsed from. A load whose outcome is
-unknown, because it timed out or was interrupted, is not removed at once: the session is abandoned
+unknown, because it timed out, is not removed at once: the session is abandoned
 with its lock released, and a later sweep reclaims it. Nothing is shared between
 sessions, so nothing needs a lock across them, and nothing outside warden's own state directory is
 written or reloaded.
@@ -684,14 +711,15 @@ refuses it. An outer that has ended, a wchan or stat read that fails other than 
 poll each refuse at once and kill the init through its pidfd, because after any of them the launch can no longer follow
 the init it saw, even where a later read would show it armed
 (`initWhoseWchanReadFailsOnceAtTheDescriptorLimitBeforeItWaitsIsRefusedAtOnceAsNoLongerFollowable`). An interrupt of the
-launching thread refuses nothing in the capture: both of its waits, and the 100 ms wait for the outer's exit that a
-refusal names, go on within their bounds, and the interrupt flag is restored on every outcome
-(`interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesNothing`,
-`captureWhoseTaskIsCancelledWhileTheInitHasNotArmedCapturesItOnceItWaitsWithoutKillingItAndKeepsTheStatus`,
-`interruptedWaitWhoseOuterEndsDuringItIsRefusedNamingThatEndKilledThroughItsPidfdAndKeepsTheStatus`,
-`refusalWhoseLastPauseWasInterruptedStillWaitsForTheOuterAndNamesItsExit`,
-`interruptedWaitStillParksBetweenItsPollsAndKeepsTheStatus`). The policy load's wait on sudo refuses an interrupted
-launch. The cost is that an interrupted launch is held until its outcome. `/proc/<init>/syscall` is not read: the kernel
+launching thread ends the capture's wait at its next poll: the init it found is killed through its pidfd, the 100 ms
+wait for the outer that a refusal names still runs, and the flag is kept
+(`captureOnAnInterruptedThreadIsRefusedAtItsFirstPauseBeforeAnyInitAppearsAndKeepsTheStatus`,
+`captureWhoseTaskIsCancelledWhileTheInitHasNotArmedIsRefusedKillsTheInitThroughItsPidfdAndKeepsTheStatus`,
+`interruptedWaitForAnInitThatHasNotWaitedIsRefusedAtOnceKilledThroughItsPidfdAndKeepsTheStatus`,
+`interruptedWaitIsRefusedBeforeItsOuterEndsKilledThroughItsPidfdAndKeepsTheStatus`,
+`interruptArrivingDuringaPauseIsRefusedAtThatPauseWaitsForTheOuterAndNamesItsExit`,
+`interruptArrivingDuringaPassesReadsIsRefusedAtItsNextPauseWaitsForTheOuterAndNamesItsExit`,
+`interruptedWaitParksNoLongerThanOnePauseBeforeItsRefusalAndKeepsTheStatus`). `/proc/<init>/syscall` is not read: the kernel
 opens it in ptrace attach mode, so Yama's `ptrace_scope` 3 would refuse every launch. wchan and stat are read mode, and
 no file the launch reads needs ptrace attach. The launch then reads the init's stat again and requires the outer as its
 parent, the start tick it captured and no zombie, then polls the pidfd clean, which ties those reads to the pidfd's
@@ -765,11 +793,30 @@ its pidfd
 `byteAfterTheLastReaderEndedFailsWithEpipeOnceTheLaunchersReaderIsDroppedAndIsTakenWhileItIsHeld`). An end after it is
 accepted with its exit code, and these ends can come after the byte with no payload run: bwrap's own setup of its
 command process, exit 1, the network bridge's readiness, exit 1 after up to 10 s, the loader's refusals, 64, 70, 72 to
-75 and 126, and a kill that lands after the byte and before the payload's first instruction, 137. The loader's 71, its
+78 and 126, and a kill that lands after the byte and before the payload's first instruction, 137. The loader's 71, its
 end on a gate closed with no byte, follows a refusal or a launcher that died before the byte, so no accepted launch
 shows it. So an accepted exit 1 can be bwrap's or the bridge's as well as the payload's, and no test tells them apart. A
 launch killed around the byte runs its payload only when it was let go
 (`outerKilledWithinThreeMillisecondsOfItsStartRunsNoPayloadUnlessItsLaunchLetItGoAndLeavesNothing`).
+
+An `EMBEDDED` launch takes the same gate. The embedder's `EmbeddedTerminalStarter` starts the same start program on its
+own PTY, so descriptor 0 is that terminal and never carries the byte, and bytes typed on it before the release let
+nothing go and reach the payload after it. The bridge runs the loader with `--terminal`, and once the byte came the
+loader ignores SIGTTOU, makes its own process group, gives that group the terminal's foreground with `TIOCSPGRP` on
+descriptor 0, puts TSTP, TTIN and TTOU back to their defaults and execs the shell as for `NONE`. So the payload leads a
+group in the terminal's foreground, which Ctrl-Z stops and a resume continues, under any POSIX shell, and the shell
+reads no startup file. A failure of those steps ends the loader with 76, 77 or 78. Inside the pid namespace the
+outer's session and group read as 0, so a shell's own job control cannot take the terminal there, which is why the
+loader does it.
+
+> `LinuxEmbeddedGateEnforcementTest`: `bytesTypedOnTheTerminalBeforeTheReleaseLetNothingGoAndReachThePayloadAfterIt`,
+> `payloadOnTheTerminalHoldsNeitherTheGatesDescriptorNorTheEnvironmentsWhileItHoldsItsOwnStandardOnes`,
+> `payloadOnTheTerminalLeadsItsOwnGroupAndHoldsTheTerminalsForegroundUnderaPosixShell`,
+> `payloadOnTheTerminalIsStoppedByControlZedAndGoesOnOnceResumedUnderaPosixShell`,
+> `payloadOnTheTerminalReadsNoStartupFileUnderaPosixShell`,
+> `embeddedLaunchWhoseOuterEndedBeforeTheReleaseIsRefusedAndLetsNoPayloadGo`,
+> `terminalRoleWhoseInputIsNoTerminalStartsNothingAndSaysTheForegroundWasRefused`,
+> `terminalRoleTouchesNoTerminalBeforeTheGatesByte`, `terminalRoleWithTheFinalShellGivenAsRelativePathStartsNothing`
 
 Once the byte is written, a killed outer ends the init by its parent-death signal, and a launcher killed right after the
 byte leaves no process and a session the next sweep reclaims
@@ -994,3 +1041,12 @@ Each is in the code and nothing fails when it stops being true.
   `exceptionNamingTheDeniedContainerItselfStillDoesNotListIt` and
   `exceptionInsideTheDeniedTreeStillDoesNotListOneDirectoryThere`. A test would add each operation on
   a granted sibling.
+
+Linux close records and clears the interrupt while releasing resources, attempts process stop,
+control-plane relay stop, proxy stop and session release, then restores the flag. Session release
+attempts AppArmor unload, removes the directory only after successful unload, and always releases
+the lock. A failed unload keeps the directory for the sweep. The first failure is reported and later
+failures are suppressed onto it.
+
+> `BwrapCloseInterruptionTest#theUnloadRefusalKeepsTheSessionReleasesItsLockAndRestoresInterruption`,
+> `LinuxCloseReleaseEnforcementTest#anInterruptedCloseRemovesTheSessionItsProfilesAndItsLock`

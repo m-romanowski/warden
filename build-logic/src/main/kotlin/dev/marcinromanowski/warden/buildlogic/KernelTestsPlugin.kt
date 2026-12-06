@@ -143,6 +143,7 @@ class KernelTestsPlugin : Plugin<Project> {
     gate.group = "verification"
     gate.testClassesDirs = sourceSet.output.classesDirs
     gate.classpath = sourceSet.runtimeClasspath
+    gate.jvmArgs("--enable-native-access=ALL-UNNAMED")
     gate.useJUnitPlatform { includeTags(tagExpression) }
     gate.doNotTrackState("A gate's verdict belongs to the kernel it ran on, never to an earlier run or another machine")
     gate.filter.isFailOnNoMatchingTests = false

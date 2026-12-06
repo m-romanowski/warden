@@ -63,7 +63,8 @@ final class AppArmorSessionPolicy {
         Optional.of(names.stackedLabel()),
         namespaceMountPoints
     );
-    PrivilegedProcesses.run(sudo, loadCommand(names.sessionId(), timeouts), body, timeouts);
+    PrivilegedProcesses.requireSuccess(PrivilegedProcesses.exitThroughInterrupts(sudo, loadCommand(names.sessionId(), timeouts), body,
+        timeouts, PrivilegedProcesses::start));
     LoadedProfiles.requireEnforced(loadedProfiles, names);
   }
 

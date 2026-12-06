@@ -13,7 +13,8 @@ final class TrustedHostToolFacts implements HostToolFacts {
   private static final Set<Path> DIRECTORIES = Set.of(Path.of("/"), Path.of("/usr"), Path.of("/usr/bin"), Path.of("/usr/sbin"),
       Path.of("/bin"), Path.of("/sbin"), Path.of("/usr/local"), Path.of("/usr/local/sbin"));
   private static final Set<Path> MACH_O = Set.of(Path.of("/usr/bin/sandbox-exec"), Path.of("/usr/sbin/netstat"),
-      DarwinUserTemporaryDirectory.GETCONF);
+      DarwinUserTemporaryDirectory.GETCONF, Path.of("/usr/bin/env"), Path.of("/usr/bin/perl"), Path.of("/usr/bin/true"), Path.of("/bin/ls"),
+      Path.of("/bin/chmod"));
 
   @Override
   public Optional<HostToolEntry> entry(Path path) {

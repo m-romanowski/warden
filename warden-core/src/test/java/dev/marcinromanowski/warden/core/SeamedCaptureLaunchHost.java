@@ -23,6 +23,7 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
   private final boolean labelsReadable;
   private volatile UnaryOperator<SessionScan> scans = UnaryOperator.identity();
   private volatile Consumer<BwrapSession> beforeStart = _ -> {};
+  private volatile Runnable beforeLoad = () -> {};
   private volatile UnaryOperator<List<String>> arguments = UnaryOperator.identity();
   private volatile UnaryOperator<Process> processes = UnaryOperator.identity();
   private volatile UnaryOperator<LaunchGate> gates = UnaryOperator.identity();
@@ -80,6 +81,11 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
         return seam.open(pid, () -> real.open(pid, diagnostics));
       }
     };
+  }
+
+  SeamedCaptureLaunchHost loadingAfter(Runnable before) {
+    beforeLoad = before;
+    return this;
   }
 
   SeamedCaptureLaunchHost startingThrough(UnaryOperator<List<String>> rewritten) {
@@ -145,6 +151,7 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
       Set<Path> namespaceMountPoints,
       Path sudo
   ) {
+    beforeLoad.run();
     kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
   }
 

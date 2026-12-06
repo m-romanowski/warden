@@ -65,6 +65,11 @@ subprojects {
   if (!isExample) {
     apply(plugin = "maven-publish")
   }
+  if (isExample) {
+    configure<JavaApplication> {
+      applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    }
+  }
 
   repositories {
     mavenCentral()

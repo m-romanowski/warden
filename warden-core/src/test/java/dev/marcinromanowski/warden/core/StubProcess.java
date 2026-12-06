@@ -1,79 +1,100 @@
 package dev.marcinromanowski.warden.core;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Optional;
-import java.util.stream.Stream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
-final class StubProcess extends Process {
+class StubProcess extends Process {
 
-  private final Optional<RuntimeException> destroyFailure;
-  private final boolean aliveUntilKilled;
-  private volatile boolean killed;
-
-  StubProcess(Optional<RuntimeException> destroyFailure) {
-    this(destroyFailure, false);
-  }
-
-  StubProcess(Optional<RuntimeException> destroyFailure, boolean aliveUntilKilled) {
-    this.destroyFailure = destroyFailure;
-    this.aliveUntilKilled = aliveUntilKilled;
-  }
-
-  @Override
-  public boolean isAlive() {
-    return aliveUntilKilled && !killed;
-  }
+  final StubProcessHandle handle = new StubProcessHandle();
+  final Deque<Boolean> waits = new ArrayDeque<>(List.of(true));
+  final List<Long> waitedNanos = new ArrayList<>();
+  int code;
+  int forced;
+  int graceful;
+  boolean alive = true;
+  boolean ignoresSigterm;
+  Runnable onIsAlive = () -> {};
+  Runnable onDestroy = () -> {};
+  boolean interruptNext;
 
   @Override
   public OutputStream getOutputStream() {
-    return OutputStream.nullOutputStream();
+    return new ByteArrayOutputStream();
   }
 
   @Override
   public InputStream getInputStream() {
-    return InputStream.nullInputStream();
+    return new ByteArrayInputStream(new byte[0]);
   }
 
   @Override
   public InputStream getErrorStream() {
-    return InputStream.nullInputStream();
+    return new ByteArrayInputStream(new byte[0]);
   }
 
   @Override
   public int waitFor() {
-    return 0;
+    alive = false;
+    return code;
+  }
+
+  @Override
+  public boolean waitFor(long timeout, TimeUnit unit) throws InterruptedException {
+    waitedNanos.add(unit.toNanos(timeout));
+    if (interruptNext) {
+      throw new InterruptedException("profile check interrupted");
+    }
+    boolean finished = waits.isEmpty() || waits.removeFirst();
+    if (finished) {
+      alive = false;
+      handle.descendants.clear();
+    }
+    return finished;
   }
 
   @Override
   public int exitValue() {
-    if (isAlive()) {
-      throw new IllegalThreadStateException();
-    }
-    return 0;
+    return code;
+  }
+
+  @Override
+  public boolean isAlive() {
+    onIsAlive.run();
+    return alive;
   }
 
   @Override
   public void destroy() {
-    return;
+    graceful++;
+    onDestroy.run();
+    if (!ignoresSigterm) {
+      alive = false;
+      handle.descendants.clear();
+    }
   }
 
   @Override
   public Process destroyForcibly() {
-    killed = true;
-    destroyFailure.ifPresent(failure -> {
-      throw failure;
-    });
+    forced++;
+    alive = false;
     return this;
   }
 
   @Override
-  public Stream<ProcessHandle> descendants() {
-    return Stream.empty();
+  public long pid() {
+    return 42;
   }
 
   @Override
-  public long pid() {
-    return 0;
+  public ProcessHandle toHandle() {
+    return handle;
   }
+
 }

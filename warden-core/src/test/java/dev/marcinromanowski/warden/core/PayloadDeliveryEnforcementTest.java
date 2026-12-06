@@ -103,7 +103,7 @@ class PayloadDeliveryEnforcementTest {
   }
 
   @Test
-  void interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesNothing() throws Exception {
+  void interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesOnlyAsInterruptedAndKeepsTheFlag() throws Exception {
     Path root = root("interrupted");
     Map<String, String> reported = ExactEnvironment.probe(scratch, root, jvmEnvironment(root), PayloadDeliveryProbe.INTERRUPTED, 0,
         values(INTERRUPT_VALUES, VALUE_BYTES));
@@ -113,7 +113,7 @@ class PayloadDeliveryEnforcementTest {
         .containsEntry("refused", "[]")
         .containsEntry("lost-flag", "[]");
     assertThePayloadGotMoreThan(reported, INTERRUPT_VALUES * VALUE_BYTES);
-    assertThat(Integer.parseInt(reported.getOrDefault("kept-flag", "0")))
+    assertThat(Integer.parseInt(reported.getOrDefault("refused-as-interrupted", "0")))
         .isPositive();
   }
 

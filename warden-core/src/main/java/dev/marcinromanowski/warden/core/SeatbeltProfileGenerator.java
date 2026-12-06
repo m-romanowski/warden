@@ -4,7 +4,9 @@ import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.TerminalMode;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -45,9 +47,7 @@ final class SeatbeltProfileGenerator {
       (subpath "/private/etc/ssl") (literal "/private/etc/hosts") \
       (literal "/private/etc/localtime") (literal "/private/etc/services") (literal "/private/etc/protocols") \
       (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/random"))
-      (allow file-read* file-write* (literal "/dev/null") (subpath "/dev/tty") (subpath "/dev/ptmx"))
-      (allow file-read-metadata file-write* (regex #"^/dev/tty[a-z0-9]+$"))
-      (allow file-ioctl (literal "/dev/tty") (regex #"^/dev/tty[a-z0-9]+$"))
+      (allow file-read* file-write* (literal "/dev/null"))
       (allow process-fork)
       (allow process-exec (subpath "/bin") (subpath "/usr/bin"))
       (allow sysctl-read)
@@ -62,6 +62,29 @@ final class SeatbeltProfileGenerator {
       (deny sysctl-read (sysctl-name-prefix "net.link.generic.system.get_ports_used"))
       (allow process-info-listpids)
       """;
+  private static final String ATTACHED_TERMINAL_ALLOWANCES =
+      """
+      (allow file-read* file-read-data file-read-metadata file-read-xattr file-write* file-ioctl (literal "/dev/tty"))
+      (allow file-read* file-read-data file-read-metadata file-read-xattr file-write* file-ioctl \
+      (literal (param "WARDEN_TTY_0")) \
+      (literal (param "WARDEN_TTY_1")) (literal (param "WARDEN_TTY_2")))
+      """;
+  private static final String PAYLOAD_PTY_ALLOWANCES =
+      """
+      (allow file-read* file-read-data file-read-metadata file-read-xattr file-write* (literal "/dev/ptmx"))
+      (allow file-ioctl (literal "/dev/ptmx"))
+      (allow file-read* file-read-data file-read-metadata file-read-xattr file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))
+      (allow file-read* file-read-data file-read-metadata file-read-xattr file-write* file-ioctl (literal "/dev/tty"))
+      (deny file-read* file-read-data file-read-metadata file-read-xattr file-write* file-ioctl (regex (param "WARDEN_EXISTING_TTYS")))
+      """;
+  private static final String DEVICE_RESTRICTIONS =
+      """
+      (deny file-read* file-read-data file-read-metadata file-read-xattr \
+      (require-all (vnode-type CHARACTER-DEVICE) \
+      (require-not (require-any (literal "/dev/null") (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/random")))))
+      (deny file-write* (require-all (vnode-type CHARACTER-DEVICE) (require-not (literal "/dev/null"))))
+      (deny file-ioctl (vnode-type CHARACTER-DEVICE))
+      """;
 
   private SeatbeltProfileGenerator() {
   }
@@ -73,6 +96,49 @@ final class SeatbeltProfileGenerator {
       SeatbeltServiceGrants serviceGrants,
       SeatbeltFilePlace ownFiles
   ) {
+    return generateProfile(filesystemRules, proxyPort, listenPort, serviceGrants, ownFiles, Optional.empty(), SeatbeltTerminal.NONE);
+  }
+
+  static String generate(
+      List<FilesystemRule> filesystemRules,
+      int proxyPort,
+      Optional<Integer> listenPort,
+      SeatbeltServiceGrants serviceGrants,
+      SeatbeltFilePlace ownFiles,
+      Path socketDirectory
+  ) {
+    return generateProfile(filesystemRules, proxyPort, listenPort, serviceGrants, ownFiles, Optional.of(socketDirectory),
+        SeatbeltTerminal.NONE);
+  }
+
+  static String generate(
+      SandboxLaunchRequest request,
+      int proxyPort,
+      Optional<Integer> listenPort,
+      SeatbeltServiceGrants serviceGrants,
+      SeatbeltFilePlace ownFiles,
+      Path socketDirectory
+  ) {
+    List<FilesystemRule> rules = new ArrayList<>(request.filesystemRules());
+    if (request.terminalMode() == TerminalMode.NONE) {
+      Path log = ResolvedDenySpellings.asTheKernelNamesIt(request.logFile()
+          .toPath()
+          .toAbsolutePath());
+      rules.add(0, FilesystemRule.allow(RulePath.literal(log), "inherited log metadata", AccessKind.EXTERNAL_DIRECTORY));
+    }
+    return generateProfile(rules, proxyPort, listenPort, serviceGrants, ownFiles, Optional.of(socketDirectory),
+        new SeatbeltTerminal(request.terminalMode(), request.ownPtyReadingUsersTerminalsAllowed()));
+  }
+
+  private static String generateProfile(
+      List<FilesystemRule> filesystemRules,
+      int proxyPort,
+      Optional<Integer> listenPort,
+      SeatbeltServiceGrants serviceGrants,
+      SeatbeltFilePlace ownFiles,
+      Optional<Path> socketDirectory,
+      SeatbeltTerminal terminal
+  ) {
     Preconditions.nonNull(serviceGrants, "serviceGrants");
     Preconditions.nonNull(ownFiles, "ownFiles");
     SpellingExpansion expansion = ResolvedDenySpellings.withEverySpellingThisMachinePresents(
@@ -83,6 +149,7 @@ final class SeatbeltProfileGenerator {
     StringBuilder profile = new StringBuilder(PROFILE_HEADER);
     profile.append('\n')
         .append(BOOTSTRAP_ALLOWANCES);
+    socketDirectory.ifPresent(directory -> profile.append(SessionSocketDirectory.filesystemGrant(directory)));
     appendServiceClauses(profile, serviceGrants);
     profile.append('\n');
     appendReadClauses(profile, requiredRules);
@@ -100,6 +167,14 @@ final class SeatbeltProfileGenerator {
     Optional<Integer> requiredListenPort = requireOptionalPositivePort(listenPort, "listenPort");
     profile.append('\n')
         .append(networkClauses(requiredProxyPort, requiredListenPort));
+    profile.append(DEVICE_RESTRICTIONS);
+    if (terminal.ownPtyAllowed()) {
+      profile.append(PAYLOAD_PTY_ALLOWANCES);
+    }
+    if (terminal.mode() != TerminalMode.NONE) {
+      profile.append(ATTACHED_TERMINAL_ALLOWANCES);
+    }
+    socketDirectory.ifPresent(directory -> profile.append(SessionSocketDirectory.restrictions(directory)));
     return profile.toString();
   }
 

@@ -64,7 +64,7 @@ final class DescriptorExhaustionHostProbe {
         "probe", message -> {});
     BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, end, TestReservations.unbudgeted(proxy), Optional.empty(),
         absent, Optional.empty(),
-        ProcFsView.onThisHost());
+        OuterWatch.of(ProcFsView.onThisHost()));
     Object[] results = new Object[4];
     List<FileInputStream> descriptors = new ArrayList<>();
     boolean exhausted;
@@ -97,7 +97,7 @@ final class DescriptorExhaustionHostProbe {
     exited.waitFor();
     BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, NoNamespace.endOf(new FakeInitPidfd(new ArrayList<>(),
         () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), TestReservations.unbudgeted(proxy), Optional.empty(), session,
-            Optional.empty(), ProcFsView.onThisHost());
+            Optional.empty(), OuterWatch.of(ProcFsView.onThisHost()));
     List<FileInputStream> descriptors = new ArrayList<>();
     AtomicReference<Throwable> closeFailure = new AtomicReference<>();
     boolean exhausted;

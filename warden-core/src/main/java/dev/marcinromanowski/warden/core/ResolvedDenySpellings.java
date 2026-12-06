@@ -420,6 +420,10 @@ final class ResolvedDenySpellings {
     return new SandboxRuleRejectedException(refusal, pattern);
   }
 
+  static Path asTheKernelNamesIt(Path path) {
+    return asTheKernelNamesIt(path, Set.of());
+  }
+
   private static Path asTheKernelNamesIt(Path path, Set<Path> kept) {
     return resolvedWithin(path, kept, new int[] {SYMBOLIC_LINK_HOPS});
   }

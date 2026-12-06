@@ -441,6 +441,23 @@ final class TestProcesses {
         .start();
   }
 
+  static ProcessBuilder builder(List<String> command) {
+    return new ProcessBuilder(command);
+  }
+
+  static Process startBuilder(ProcessBuilder builder) throws IOException {
+    refuseKernelToolsOutsideKernelEnvironment(builder.command(), KernelEnvironment.permitsKernelWork());
+    return builder.start();
+  }
+
+  static Process startLogging(List<String> command, Path output) throws IOException {
+    refuseKernelToolsOutsideKernelEnvironment(command, KernelEnvironment.permitsKernelWork());
+    return new ProcessBuilder(command)
+        .redirectErrorStream(true)
+        .redirectOutput(output.toFile())
+        .start();
+  }
+
   static void refuseKernelToolsOutsideKernelEnvironment(List<String> command, boolean permitted) {
     if (permitted) {
       return;

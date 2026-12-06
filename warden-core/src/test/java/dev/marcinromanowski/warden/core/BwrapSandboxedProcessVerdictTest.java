@@ -625,7 +625,7 @@ class BwrapSandboxedProcessVerdictTest {
     OutOfMemoryError error = new OutOfMemoryError("the unload failed");
     IllegalStateException stopFailure = new IllegalStateException("the forced destroy failed");
     BwrapSandboxedProcess process = rig()
-        .outer(new ForcedDestroyRefusedOnce(new StubProcess(Optional.empty(), true), stopFailure))
+        .outer(new ForcedDestroyRefusedOnce(new ForcedStubProcess(Optional.empty(), true), stopFailure))
         .unload(() -> {
           throw error;
         })

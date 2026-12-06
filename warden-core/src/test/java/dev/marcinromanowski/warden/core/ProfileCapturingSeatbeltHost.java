@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 final class ProfileCapturingSeatbeltHost implements SeatbeltLaunchHost {
 
@@ -25,15 +26,16 @@ final class ProfileCapturingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-    String flag = wrappedCommand.get(1);
-    String profile = wrappedCommand.get(2);
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot) {
+    String flag = SeatbeltArgv.flag(wrappedCommand);
+    String profile = SeatbeltArgv.profile(wrappedCommand);
     try {
       handed.set(flag.equals("-p") ? profile : Files.readString(Path.of(profile)));
     } catch (IOException unreadable) {
       throw new UncheckedIOException(unreadable);
     }
-    return kernel.start(request, wrappedCommand, proxyUrl);
+    return kernel.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
   }
 
   @Override

@@ -5,6 +5,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 final class StubSeatbeltLaunchHost implements SeatbeltLaunchHost {
@@ -27,8 +28,15 @@ final class StubSeatbeltLaunchHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot) {
+    enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
     return process.get();
+  }
+
+  @Override
+  public MacOsLaunchServices services() {
+    return TestLaunchServices.stubbed();
   }
 
   @Override

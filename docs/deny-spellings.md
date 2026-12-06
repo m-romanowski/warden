@@ -11,6 +11,12 @@ A rule the caller wrote stays in the profile exactly as written, whatever is der
 an ordinary allow is never rewritten at all. Replacing the caller's spelling would require the
 derivation to be right about every name the kernel may present, and keeping it costs one clause.
 
+The raw Seatbelt deny matrix explicitly grants both the linked workspace spelling and its resolved
+directory, plus metadata access to the fixture's link entries. Without those, its positive control
+can fail before any deny is tested. This is a fixture grant, restricted to the fixture's own tree;
+production still leaves ordinary allows alone.
+The same grants apply to the positive control and denied run, and every original deny is retained.
+
 A leaf symbolic link keeps its own name as well as what it points at, because the link entry is what
 `lstat`, `readlink` and `unlink` act on while the bytes live at the target.
 

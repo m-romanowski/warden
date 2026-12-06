@@ -415,21 +415,21 @@ final class SandboxProxyServer implements AutoCloseable {
 
   static void startServer(Server server) {
     requireAnAcceptorThreadEach(server);
-    boolean interrupted = Thread.currentThread()
-        .isInterrupted();
+    boolean interrupted = Thread.interrupted();
     try {
       server.start();
     } catch (Exception e) {
       SandboxEstablishmentException startFailure = new SandboxEstablishmentException("Failed to start sandbox proxy server", e);
       LaunchCleanup.releaseOnto(startFailure, () -> stopServer(server));
-      if (interrupted) {
-        Thread.currentThread()
-            .interrupt();
-      }
       throw startFailure;
     } catch (Error startFailure) {
       LaunchCleanup.releaseOnto(startFailure, () -> stopServer(server));
       throw startFailure;
+    } finally {
+      if (interrupted) {
+        Thread.currentThread()
+            .interrupt();
+      }
     }
   }
 

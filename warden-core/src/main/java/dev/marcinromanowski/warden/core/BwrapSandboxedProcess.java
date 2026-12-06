@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.EmbeddedTerminalControl;
 import dev.marcinromanowski.warden.api.SandboxEndScanKind;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
@@ -23,6 +24,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
 
   private final Process process;
   private final SessionEnd end;
+  private final Optional<ManagedEmbeddedTerminal> terminal;
   private final SandboxProxyServer proxy;
   private final Optional<ControlPlaneRelay> controlPlaneRelay;
   private final BwrapSession session;
@@ -50,18 +52,19 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
       Optional<ControlPlaneRelay> controlPlaneRelay,
       BwrapSession session,
       Optional<URI> resolvedControlPlaneUri,
-      ProcessView processView
+      OuterWatch watch
   ) {
     this.reservation = proxy.reservation();
     this.process = process;
     this.end = end;
+    this.terminal = watch.terminal();
     this.proxy = proxy.server();
     this.controlPlaneRelay = controlPlaneRelay;
     this.session = session;
     this.resolvedControlPlaneUri = resolvedControlPlaneUri;
-    this.processView = processView;
+    this.processView = watch.view();
     this.gracefulRequest = new GracefulRequestThread("warden-destroy-" + process.pid());
-    this.round = new BeyondTheInit(process, new CopyOnWriteArrayList<>(), processView::isNamespaceInit, processView, System::nanoTime,
+    this.round = new BeyondTheInit(process, new CopyOnWriteArrayList<>(), watch.view()::isNamespaceInit, watch.view(), System::nanoTime,
         signals);
     this.forcedKill = LaunchCleanup.eachOf(
         this::shutTheGate,
@@ -149,6 +152,11 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   @Override
   public Optional<URI> controlPlaneUri() {
     return resolvedControlPlaneUri;
+  }
+
+  @Override
+  public Optional<EmbeddedTerminalControl> embeddedTerminalControl() {
+    return terminal.map(control -> control);
   }
 
   @Override
@@ -331,10 +339,14 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
     if (!process.isAlive()) {
       return;
     }
-    if (begins) {
-      ProcessTree.askTheFirstListing(round);
-    }
-    ProcessTree.forceWhatOutlivesTheRound(round, graceful(), LaunchCleanup.eachOf(end::killInit, process::destroyForcibly));
+    LaunchCleanup.runEach(
+        () -> terminal.ifPresent(ManagedEmbeddedTerminal::beforeClose),
+        () -> {
+          if (begins) {
+            ProcessTree.askTheFirstListing(round);
+          }
+          ProcessTree.forceWhatOutlivesTheRound(round, graceful(), LaunchCleanup.eachOf(end::killInit, process::destroyForcibly));
+        });
   }
 
   private void throwTheRoundsErrorOnce() {

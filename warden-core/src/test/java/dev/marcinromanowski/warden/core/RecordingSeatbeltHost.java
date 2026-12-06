@@ -5,6 +5,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 record RecordingSeatbeltHost(Consumer<List<String>> started) implements SeatbeltLaunchHost {
 
@@ -14,7 +15,8 @@ record RecordingSeatbeltHost(Consumer<List<String>> started) implements Seatbelt
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot) {
     started.accept(wrappedCommand);
     throw new IllegalStateException("started");
   }
@@ -27,6 +29,11 @@ record RecordingSeatbeltHost(Consumer<List<String>> started) implements Seatbelt
   @Override
   public SeatbeltFilePlace filePlace(Path userTemporaryDirectory) {
     return UserTemporaryDirectories.filePlace();
+  }
+
+  @Override
+  public MacOsLaunchServices services() {
+    return TestLaunchServices.stubbed();
   }
 
   @Override

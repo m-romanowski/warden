@@ -341,7 +341,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       if (message.contains("relay stopped")) {
         checked.throwUndeclared();
       }
-    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new StubProcess(Optional.empty())))
+    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new ForcedStubProcess(Optional.empty())))
         .launch(request);
 
     Throwable thrown = catchThrowable(process::close);
@@ -640,7 +640,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   private SandboxedProcess launchedAndRunning(Path scratch, Consumer<String> diagnostics, Runnable unload) throws IOException {
-    return launchedAndRunning(scratch, new StubProcess(Optional.empty()), diagnostics, unload);
+    return launchedAndRunning(scratch, new ForcedStubProcess(Optional.empty()), diagnostics, unload);
   }
 
   private SandboxedProcess launchedAndRunning(Path scratch, Process direct, Consumer<String> diagnostics, Runnable unload)
@@ -785,7 +785,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> events.add("unload"), () -> {}, () -> starter.start(() -> {
       awaitQuietly(startMayEnd);
       events.add("start ended");
-      return new StubProcess(Optional.empty());
+      return new ForcedStubProcess(Optional.empty());
     }));
 
     final Throwable thrown = launched(scratch, host, message -> {});
@@ -844,7 +844,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       throw new IllegalStateException("the unload was refused");
     }, () -> {}, () -> starter.start(() -> {
       awaitQuietly(startMayEnd);
-      return new StubProcess(Optional.empty());
+      return new ForcedStubProcess(Optional.empty());
     }));
 
     final Throwable thrown = launched(scratch, host, diagnostics::add);
@@ -1253,7 +1253,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
 
   @Test
   void launchChecksTheInstallAfterTheRefusalAndBeforeItOpensTheSession(@TempDir Path scratch) throws IOException {
-    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> new StubProcess(Optional.empty()));
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> new ForcedStubProcess(Optional.empty()));
 
     launched(scratch, host, message -> {
       if (message.startsWith("sandboxed process started")) {
@@ -1272,7 +1272,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     StubError failure = new StubError();
 
     Throwable thrown = launched(scratch, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
-        () -> new StubProcess(Optional.empty())), message -> {
+        () -> new ForcedStubProcess(Optional.empty())), message -> {
           recordSocket(message, ports);
           if (message.startsWith("sandboxed process started")) {
             throw failure;
@@ -1295,7 +1295,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   void launchWhoseUnloadFailsWithAnErrorStillReleasesTheSessionLockForLaterSweep(@TempDir Path scratch) throws IOException {
     launched(scratch, new StubBwrapLaunchHost(sessions, () -> {
       throw new StubError();
-    }, () -> {}, () -> new StubProcess(Optional.empty())), message -> {
+    }, () -> {}, () -> new ForcedStubProcess(Optional.empty())), message -> {
       if (message.startsWith("sandboxed process started")) {
         throw new IllegalStateException("stop after the start");
       }
@@ -1322,7 +1322,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     IllegalStateException relayStopFailure = new IllegalStateException("diagnostics failed on the relay stop");
 
     Throwable thrown = launched(withControlPlane(scratch), new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
-        () -> new StubProcess(Optional.empty())), message -> {
+        () -> new ForcedStubProcess(Optional.empty())), message -> {
           recordSocket(message, proxyPorts);
           recordPort(message, "control-plane relay started port=", relayPorts);
           if (message.startsWith("sandboxed process started")) {
@@ -1359,7 +1359,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     IllegalStateException destroyFailure = new IllegalStateException("destroy refused");
 
     Throwable thrown = launched(withControlPlane(scratch), new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {},
-        () -> new StubProcess(Optional.of(destroyFailure), true)), message -> {
+        () -> new ForcedStubProcess(Optional.of(destroyFailure), true)), message -> {
           recordSocket(message, proxyPorts);
           recordPort(message, "control-plane relay started port=", relayPorts);
           if (message.startsWith("sandboxed process started")) {
@@ -1402,7 +1402,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("proxy stopped")) {
         throw proxyStopFailure;
       }
-    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new StubProcess(Optional.empty())));
+    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new ForcedStubProcess(Optional.empty())));
     SandboxedProcess launched = launcher.launch(withControlPlane(scratch));
 
     Throwable thrown = catchThrowable(launched::close);
@@ -1432,7 +1432,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("control-plane relay stopped")) {
         unloadsAtTheRelayStop.add(unloads.get());
       }
-    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new StubProcess(Optional.empty())));
+    }, new StubBwrapLaunchHost(sessions, unloads::incrementAndGet, () -> {}, () -> new ForcedStubProcess(Optional.empty())));
     SandboxedProcess launched = launcher.launch(withControlPlane(scratch));
 
     launched.close();

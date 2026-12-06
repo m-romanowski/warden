@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 record NamespaceWalk(long visited, Duration took, boolean bounded, List<Object> found) {
 
@@ -20,7 +21,7 @@ record NamespaceWalk(long visited, Duration took, boolean bounded, List<Object> 
     long[] visited = {0};
     boolean[] bounded = {false};
     List<Object> found = new ArrayList<>();
-    Files.walkFileTree(namespaceRoot, new SimpleFileVisitor<>() {
+    SimpleFileVisitor<Path> visitor = new SimpleFileVisitor<>() {
       @Override
       public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
         visited[0]++;
@@ -28,9 +29,7 @@ record NamespaceWalk(long visited, Duration took, boolean bounded, List<Object> 
           bounded[0] = true;
           return FileVisitResult.TERMINATE;
         }
-        boolean topLevel = namespaceRoot.equals(directory.getParent());
-        return topLevel && PRUNED.contains(directory.getFileName()
-            .toString()) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+        return FileVisitResult.CONTINUE;
       }
 
       @Override
@@ -46,7 +45,20 @@ record NamespaceWalk(long visited, Duration took, boolean bounded, List<Object> 
       public FileVisitResult visitFileFailed(Path file, IOException unreadable) {
         return FileVisitResult.CONTINUE;
       }
-    });
+    };
+    List<Path> entries;
+    try (Stream<Path> listed = Files.list(namespaceRoot)) {
+      entries = listed.filter(entry -> !PRUNED.contains(entry.getFileName()
+              .toString()))
+          .sorted()
+          .toList();
+    }
+    for (Path entry : entries) {
+      if (bounded[0]) {
+        break;
+      }
+      Files.walkFileTree(entry, visitor);
+    }
     return new NamespaceWalk(visited[0], Duration.ofNanos(System.nanoTime() - began), bounded[0], List.copyOf(found));
   }
 }

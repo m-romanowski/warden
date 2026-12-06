@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -141,9 +142,16 @@ class OsSandboxedProcessLauncherReleaseTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+          LongConsumer enrollRoot) {
         starts.incrementAndGet();
-        return new StubProcess(Optional.empty());
+        enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
+        return new ForcedStubProcess(Optional.empty());
+      }
+
+      @Override
+      public MacOsLaunchServices services() {
+        return TestLaunchServices.stubbed();
       }
 
       @Override
@@ -528,7 +536,7 @@ class OsSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("sandboxed process started")) {
         throw startedFailure;
       }
-    }, new StubSeatbeltLaunchHost(() -> new StubProcess(Optional.of(destroyFailure), true)));
+    }, new StubSeatbeltLaunchHost(() -> new ForcedStubProcess(Optional.of(destroyFailure), true)));
 
     Throwable thrown = catchThrowable(() -> launcher.launch(request(scratch)));
 
@@ -556,7 +564,7 @@ class OsSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("sandboxed process started")) {
         throw failure;
       }
-    }, new StubSeatbeltLaunchHost(() -> new StubProcess(Optional.empty())));
+    }, new StubSeatbeltLaunchHost(() -> new ForcedStubProcess(Optional.empty())));
 
     Throwable thrown = catchThrowable(() -> launcher.launch(request(scratch)));
 
@@ -583,7 +591,7 @@ class OsSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("proxy stopped")) {
         throw stopFailure;
       }
-    }, new StubSeatbeltLaunchHost(() -> new StubProcess(Optional.empty())));
+    }, new StubSeatbeltLaunchHost(() -> new ForcedStubProcess(Optional.empty())));
     SandboxedProcess launched = launcher.launch(request(scratch));
 
     Throwable thrown = catchThrowable(launched::close);
@@ -609,7 +617,7 @@ class OsSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("proxy stopped")) {
         checked.throwUndeclared();
       }
-    }, new StubSeatbeltLaunchHost(() -> new StubProcess(Optional.empty())));
+    }, new StubSeatbeltLaunchHost(() -> new ForcedStubProcess(Optional.empty())));
     SandboxedProcess launched = launcher.launch(request(scratch));
 
     Throwable thrown = catchThrowable(launched::close);

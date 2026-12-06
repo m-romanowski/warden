@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -70,8 +71,12 @@ final class NamespaceInitCapture {
     try {
       return captureRefusingBeforeTheByte(outer, names, diagnostics, wait);
     } catch (CaptureRefused refused) {
-      throw new SandboxEstablishmentException(refused.getMessage() + (refused.leavesTheEndUnfollowable() ? CANNOT_FOLLOW : "")
-          + statedBy(outer, interrupts) + NONE_LET_GO, refused.getCause());
+      String message = refused.getMessage() + (refused.leavesTheEndUnfollowable() ? CANNOT_FOLLOW : "") + statedBy(outer, interrupts)
+          + NONE_LET_GO;
+      if (refused.interrupted()) {
+        throw new SandboxLaunchInterruptedException(message, new InterruptedException(refused.getMessage()));
+      }
+      throw new SandboxEstablishmentException(message, refused.getCause());
     } finally {
       interrupts.restore();
     }
@@ -95,13 +100,12 @@ final class NamespaceInitCapture {
       }
       wait.pauses()
           .pause();
-      keepTheInterrupt(wait);
+      if (Thread.currentThread()
+          .isInterrupted()) {
+        throw CaptureRefused.interrupted("the launching thread was interrupted while warden waited for the pid-namespace init of"
+            + " bwrap pid " + outer.pid());
+      }
     }
-  }
-
-  private static void keepTheInterrupt(CaptureWait wait) {
-    wait.interrupts()
-        .takeTheThreadsFlag();
   }
 
   private void requireTheJvmsOwnProc() {
@@ -330,7 +334,11 @@ final class NamespaceInitCapture {
       }
       wait.pauses()
           .pause();
-      keepTheInterrupt(wait);
+      if (Thread.currentThread()
+          .isInterrupted()) {
+        return Optional.of(CaptureRefused.interrupted("the launching thread was interrupted while warden waited for the pid-namespace"
+            + " init " + init + " to wait on " + COMMAND_PROCESS));
+      }
     }
     ProcRead stat = ProcRead.of(files, file(init, "stat"));
     Optional<CapturedStat> parsed = stat.content()

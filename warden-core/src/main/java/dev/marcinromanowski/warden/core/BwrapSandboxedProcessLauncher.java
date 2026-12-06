@@ -6,6 +6,7 @@ import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
+import dev.marcinromanowski.warden.api.TerminalMode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -75,6 +76,10 @@ final class BwrapSandboxedProcessLauncher {
   }
 
   SandboxedProcess launch(SandboxLaunchRequest request) {
+    if (request.terminalMode() == TerminalMode.INHERIT) {
+      throw new SandboxEstablishmentException("Linux INHERIT terminal mode is unavailable: Ctrl-C reaches the launcher JVM's "
+          + "shared foreground group. Use an embedder-owned PTY with EMBEDDED or a headless NONE launch.");
+    }
     Path resolvedSandboxRoot =
         AppArmorProfileGenerator.requireEveryBindResolves(request.sandboxRoot(), request.pathMounts());
     AppArmorProfileGenerator.requireEveryDeclaredMountNamedAsResolved(request.pathMounts());
@@ -113,32 +118,39 @@ final class BwrapSandboxedProcessLauncher {
     boolean policyOutcomeUnknown = false;
 
     try {
-      uniqueTargetBinary = sessionTool(checked.shell(), sessionDirectory.resolve(TARGET_BINARY_FILE_NAME), "sandbox target binary");
-      final Path payloadShell = payloadLoader.copyTo(sessionDirectory.resolve(BwrapSessionPaths.PAYLOAD_SHELL_FILE_NAME));
-      final Path trampoline = payloadLoader.copyTo(session.toolsDirectory()
-          .resolve(TRAMPOLINE_FILE_NAME));
-      sessionTool(checked.bwrap(), session.toolsDirectory()
-          .resolve(SESSION_BWRAP_FILE_NAME), "sandbox bwrap");
+      LaunchInterrupts.refuseIfInterrupted("once its session was open");
+      uniqueTargetBinary = LaunchInterrupts.setAside(() -> sessionTool(checked.shell(), sessionDirectory.resolve(TARGET_BINARY_FILE_NAME),
+          "sandbox target binary"));
+      final Path payloadShell = LaunchInterrupts.setAside(() -> payloadLoader.copyTo(sessionDirectory.resolve(
+          BwrapSessionPaths.PAYLOAD_SHELL_FILE_NAME)));
+      final Path trampoline = LaunchInterrupts.setAside(() -> payloadLoader.copyTo(session.toolsDirectory()
+          .resolve(TRAMPOLINE_FILE_NAME)));
+      LaunchInterrupts.setAside(() -> sessionTool(checked.bwrap(), session.toolsDirectory()
+          .resolve(SESSION_BWRAP_FILE_NAME), "sandbox bwrap"));
       Optional<Integer> controlPlanePort = controlPlanePort(request);
       BwrapSessionPaths sessionPaths = new BwrapSessionPaths(sessionDirectory, controlPlanePort.isPresent());
       List<PlumbingBind> plumbingBinds = new ArrayList<>();
-      plumbingTool(checked.socat(), sessionPaths.socat(), sessionPaths.inSandboxSocat())
+      LaunchInterrupts.setAside(() -> plumbingTool(checked.socat(), sessionPaths.socat(), sessionPaths.inSandboxSocat()))
           .ifPresent(plumbingBinds::add);
-      plumbingTool(checked.sleep(), sessionPaths.sleep(), sessionPaths.inSandboxSleep())
+      LaunchInterrupts.setAside(() -> plumbingTool(checked.sleep(), sessionPaths.sleep(), sessionPaths.inSandboxSleep()))
           .ifPresent(plumbingBinds::add);
+      LaunchInterrupts.refuseIfInterrupted("while warden wrote the session's tools");
       try {
-        host.loadPolicy(request, names, sessionPaths, namespaceMountPoints(request),
-            checked.sudo());
+        LaunchInterrupts.setAside(() -> host.loadPolicy(request, names, sessionPaths, namespaceMountPoints(request),
+            checked.sudo()));
       } catch (PrivilegedOutcomeUnknownException e) {
         policyOutcomeUnknown = true;
         throw e;
       }
+      LaunchInterrupts.refuseIfInterrupted("while warden loaded the session's AppArmor policy");
 
       proxy = startProxy(request, sessionDirectory, sessionDiagnostics);
       controlPlaneRelay = sessionPaths.controlSocket()
           .map(socket -> startControlPlaneRelay(socket, request.timeouts(), sessionDiagnostics));
+      LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
 
-      writeBridgeScript(sessionDirectory, sessionPaths, sessionPaths.inSandboxSocat(), sessionPaths.inSandboxSleep(), controlPlanePort);
+      LaunchInterrupts.setAside(() -> writeBridgeScript(sessionDirectory, sessionPaths, sessionPaths.inSandboxSocat(),
+          sessionPaths.inSandboxSleep(), controlPlanePort, request.terminalMode()));
       List<String> argv = buildArgv(
           trampoline,
           plumbingBinds,
@@ -149,10 +161,12 @@ final class BwrapSandboxedProcessLauncher {
           payloadShell
       );
 
+      LaunchInterrupts.refuseIfInterrupted("before warden started bwrap");
       gate = host.gate(session.toolsDirectory());
-      Optional<URI> resolvedControlPlaneUri = resolvedControlPlaneUri(request, controlPlaneRelay);
-      ProcessView processView = host.processView();
+      final Optional<URI> resolvedControlPlaneUri = resolvedControlPlaneUri(request, controlPlaneRelay);
+      final ProcessView processView = host.processView();
       process = host.start(request, argv);
+      LaunchInterrupts.refuseIfInterrupted("once bwrap started");
       end = host.captureInit(process, names, sessionDiagnostics, request.timeouts());
       sandboxedProcess = new BwrapSandboxedProcess(
           process,
@@ -161,10 +175,12 @@ final class BwrapSandboxedProcessLauncher {
           controlPlaneRelay,
           session,
           resolvedControlPlaneUri,
-          processView
+          new OuterWatch(processView, request.terminalMode() == TerminalMode.EMBEDDED ? Optional.of(embeddedControl(process))
+              : Optional.empty())
       );
       gate.dropTheLaunchersReader();
       sessionDiagnostics.accept("sandboxed process started pid=" + process.pid());
+      LaunchInterrupts.refuseIfInterrupted("before warden let the payload go");
       letThePayloadGo(gate, process, end, MONOTONIC);
       return sandboxedProcess;
     } catch (Throwable launchFailure) {
@@ -241,7 +257,7 @@ final class BwrapSandboxedProcessLauncher {
 
   private static void releaseAfterTheStart(Throwable launchFailure, BwrapSession session, boolean policyOutcomeUnknown,
       LaunchFailureScan scanned, Process outer) {
-    if (launchFailure instanceof SessionStartAbandonedException abandoned) {
+    if (launchFailure instanceof AbandonedStart abandoned) {
       abandoned.afterTheStartEnds(started -> releaseOnceTheAbandonedStartEnded(session, policyOutcomeUnknown, started));
       return;
     }
@@ -347,6 +363,53 @@ final class BwrapSandboxedProcessLauncher {
     return Set.copyOf(mounted);
   }
 
+  private static ManagedEmbeddedTerminal embeddedControl(Process process) {
+    return embeddedControl(process, LinuxEmbeddedTerminal::new);
+  }
+
+  static ManagedEmbeddedTerminal embeddedControl(Process process, java.util.function.LongFunction<LinuxEmbeddedTerminal> attach) {
+    Optional<ProcessHandle> retained = process instanceof TerminalBackendProcess backend
+        ? backend.retainedHandle() : Optional.of(process.toHandle());
+    if (retained.isEmpty() || !retained.orElseThrow()
+        .isAlive()) {
+      return endedEmbeddedControl(process);
+    }
+    ProcessHandle identity = retained.orElseThrow();
+    if (identity.pid() != process.pid()) {
+      throw new SandboxEstablishmentException("Embedded terminal backend lost its native process identity");
+    }
+    LinuxEmbeddedTerminal terminal = null;
+    try {
+      terminal = attach.apply(process.pid());
+      boolean rootExited = terminal.exited();
+      if (!rootExited) {
+        terminal.verifyCapability();
+      }
+      if (!rootExited && identity.isAlive() && !terminal.exited()) {
+        return new ManagedEmbeddedTerminal(terminal::state, terminal::resume, process::isAlive);
+      }
+    } catch (RuntimeException failure) {
+      if (identity.isAlive() && (terminal == null || !terminal.exited())) {
+        throw failure;
+      }
+    }
+    return endedEmbeddedControl(process);
+  }
+
+  static ManagedEmbeddedTerminal endedEmbeddedControl(Process process) {
+    try {
+      if (process.isAlive() && !process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+        throw new SandboxEstablishmentException("Embedded terminal identity was lost while its backend is still running");
+      }
+      return new ManagedEmbeddedTerminal(() -> dev.marcinromanowski.warden.api.EmbeddedTerminalState.EXITED,
+          () -> {}, () -> false);
+    } catch (InterruptedException failure) {
+      Thread.currentThread()
+          .interrupt();
+      throw new SandboxEstablishmentException("Interrupted waiting for an already-ended embedded terminal", failure);
+    }
+  }
+
   private static Optional<Integer> controlPlanePort(SandboxLaunchRequest request) {
     return request.controlPlaneHint()
         .map(URI::getPort)
@@ -370,9 +433,10 @@ final class BwrapSandboxedProcessLauncher {
       BwrapSessionPaths sessionPaths,
       Path socatExecutable,
       Path sleepExecutable,
-      Optional<Integer> controlPlanePort
+      Optional<Integer> controlPlanePort,
+      TerminalMode terminalMode
   ) {
-    String script = BwrapNetworkBridgeScript.generate(sessionPaths, socatExecutable, sleepExecutable, controlPlanePort);
+    String script = BwrapNetworkBridgeScript.generate(sessionPaths, socatExecutable, sleepExecutable, controlPlanePort, terminalMode);
     try {
       Path scriptFile = sessionDirectory.resolve(BRIDGE_SCRIPT_FILE_NAME);
       Files.writeString(scriptFile, script);
@@ -408,25 +472,26 @@ final class BwrapSandboxedProcessLauncher {
         wrappedCommand
     );
 
-    List<String> argv = new ArrayList<>(generated);
+    List<String> argv = BwrapArgvGenerator.withPayloadPtyPolicy(generated, request.ownPtyReadingUsersTerminalsAllowed());
     argv.set(0, trampoline.toString());
+    if (request.terminalMode() == TerminalMode.NONE) {
+      argv.add(1, "--new-session");
+    }
     return argv;
   }
 
   static Process startProcess(SandboxLaunchRequest request, List<String> argv) {
     ProcessStartPolicy.refuseWhereForbidden(BwrapSandboxedProcessLauncher.class, BWRAP_TOOL_NAME);
     try {
-      return processBuilder(request, argv)
-          .start();
+      return SandboxProcessIo.start(processBuilder(request, argv), request, ProcessBuilder::start);
     } catch (IOException e) {
       throw new SandboxEstablishmentException("Failed to start sandboxed process", e);
     }
   }
 
   static ProcessBuilder processBuilder(SandboxLaunchRequest request, List<String> argv) {
-    ProcessBuilder processBuilder = new ProcessBuilder(argv)
-        .redirectErrorStream(true)
-        .redirectOutput(request.logFile());
+    ProcessBuilder processBuilder = new ProcessBuilder(argv);
+    SandboxProcessIo.configure(processBuilder, request);
     if (request.workingDirectory() != null) {
       processBuilder.directory(request.workingDirectory());
     }

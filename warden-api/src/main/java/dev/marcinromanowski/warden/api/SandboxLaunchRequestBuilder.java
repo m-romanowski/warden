@@ -19,6 +19,9 @@ public final class SandboxLaunchRequestBuilder {
   private final Map<String, String> environmentVariables = new LinkedHashMap<>();
   private final Set<String> inheritedEnvironmentVariables = new LinkedHashSet<>();
   private File logOutputFile;
+  private TerminalMode terminalMode = TerminalMode.NONE;
+  private boolean ownPtyReadingUsersTerminalsAllowed;
+  private EmbeddedTerminalStarter embeddedTerminalStarter;
   private final List<FilesystemRule> filesystemRules = new ArrayList<>();
   private final List<NetworkRule> networkRules = new ArrayList<>();
   private final List<PathMount> pathMounts = new ArrayList<>();
@@ -44,6 +47,7 @@ public final class SandboxLaunchRequestBuilder {
    * those named with {@link #inheritEnvironment}. Nothing else of the launching JVM's environment
    * reaches it. Warden sets the proxy variables itself, so a name whose lower case ends in
    * {@code _proxy} is refused when the request is built, {@code NO_PROXY} in any case among them.
+   * On macOS, {@code WARDEN_SOCKET_DIR} is reserved and replaced at launch.
    */
   public SandboxLaunchRequestBuilder environment(Map<String, String> env) {
     this.environmentVariables.putAll(Preconditions.nonNull(env, "env"));
@@ -71,9 +75,35 @@ public final class SandboxLaunchRequestBuilder {
     return this;
   }
 
-  /** Sets where the child process's stdout/stderr are redirected. Required before {@link #build()}. */
+  /** Sets where the child process's stdout/stderr are redirected. Required in NONE mode and unused in terminal modes. */
   public SandboxLaunchRequestBuilder logFile(File file) {
     this.logOutputFile = Preconditions.nonNull(file, "file");
+    return this;
+  }
+
+  /** Sets terminal handling. Defaults to NONE, even when the JVM has a terminal. */
+  public SandboxLaunchRequestBuilder terminalMode(TerminalMode mode) {
+    terminalMode = Preconditions.nonNull(mode, "terminalMode");
+    return this;
+  }
+
+  /**
+   * Allows payload PTY creation, independently of attachment; disabled by default in every mode.
+   * On macOS the accepted cost includes reading and consuming input from other terminals belonging to
+   * this user, including later terminals. macOS currently refuses enabled requests before
+   * creating resources: no safe terminal-isolation model is available. Experiments found writes
+   * and control affecting outside sessions. It never grants hid-control.
+   * Linux retains private devpts when enabled or masks allocation otherwise; it exposes no host terminals.
+   */
+  public SandboxLaunchRequestBuilder allowOwnPtyReadingUsersTerminals(boolean allowed) {
+    ownPtyReadingUsersTerminalsAllowed = allowed;
+    return this;
+  }
+
+  /** Selects EMBEDDED and supplies the public PTY backend. */
+  public SandboxLaunchRequestBuilder embeddedTerminal(EmbeddedTerminalStarter starter) {
+    embeddedTerminalStarter = Preconditions.nonNull(starter, "embeddedTerminalStarter");
+    terminalMode = TerminalMode.EMBEDDED;
     return this;
   }
 
@@ -177,8 +207,7 @@ public final class SandboxLaunchRequestBuilder {
   /**
    * Builds the request.
    *
-   * @throws IllegalStateException if {@link #logFile(File)} or {@link #sandboxRoot(Path)} was
-   *     never called
+   * @throws IllegalStateException if the sandbox root was never set, or NONE has no log file
    * @throws IllegalArgumentException if a declared mount duplicates another one, or is the
    *     sandbox root or an ancestor of it, if the name of an environment variable holds an
    *     {@code '='} or its lower case ends in {@code _proxy}, or if a name to inherit is not one
@@ -186,7 +215,7 @@ public final class SandboxLaunchRequestBuilder {
    *     starts with {@code DYLD_}
    */
   public SandboxLaunchRequest build() {
-    if (logOutputFile == null) {
+    if (terminalMode == TerminalMode.NONE && logOutputFile == null) {
       throw new IllegalStateException("logFile must be set before build() - call logFile(File)");
     }
     if (sandboxRootPath == null) {
@@ -198,6 +227,9 @@ public final class SandboxLaunchRequestBuilder {
         environmentVariables,
         inheritedEnvironmentVariables,
         logOutputFile,
+        terminalMode,
+        ownPtyReadingUsersTerminalsAllowed,
+        Optional.ofNullable(embeddedTerminalStarter),
         filesystemRules,
         networkRules,
         sandboxRootPath,

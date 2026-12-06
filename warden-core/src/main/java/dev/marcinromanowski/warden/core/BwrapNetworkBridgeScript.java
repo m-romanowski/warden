@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.TerminalMode;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -29,7 +30,9 @@ final class BwrapNetworkBridgeScript {
     return new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), EGRESS_BRIDGE_PORT);
   }
 
-  static String generate(BwrapSessionPaths sessionPaths, Path socatExecutable, Path sleepExecutable, Optional<Integer> controlPlanePort) {
+  static String generate(BwrapSessionPaths sessionPaths, Path socatExecutable, Path sleepExecutable, Optional<Integer> controlPlanePort,
+      TerminalMode terminalMode) {
+    Preconditions.nonNull(terminalMode, "terminalMode");
     String socat = shellQuoted(
         Preconditions.nonNull(socatExecutable, "socatExecutable")
             .toString()
@@ -44,8 +47,13 @@ final class BwrapNetworkBridgeScript {
         .orElse("");
     StringBuilder script = new StringBuilder();
     script.append("#!/bin/sh\n")
-        .append("set -e\n\n")
+        .append("set -e\n\n(\n")
         .append(String.join(" ", egressBridge(socat, EGRESS_BRIDGE_PORT, proxySocketPath)))
+        .append(" <")
+        .append(BIT_BUCKET)
+        .append(" >")
+        .append(BIT_BUCKET)
+        .append(" 2>&1")
         .append(WITHOUT_THE_LOADERS_DESCRIPTORS)
         .append(" &\n");
     controlPlanePort.ifPresent(
@@ -73,7 +81,7 @@ final class BwrapNetworkBridgeScript {
           }
         }
     );
-    script.append('\n')
+    script.append(")\n\n")
         .append("ready=0\n")
         .append("i=0\n")
         .append("while [ \"$i\" -lt ")
@@ -106,10 +114,14 @@ final class BwrapNetworkBridgeScript {
         .append("if [ \"$ready\" -ne 1 ]; then\n")
         .append("  echo \"sandbox network bridge did not become ready in time\" >&2\n")
         .append("  exit 1\n")
-        .append("fi\n\n")
-        .append("exec ")
-        .append(shellQuoted(sessionPaths.payloadShell()))
-        .append(' ')
+        .append("fi\n\n");
+    script.append("exec ")
+        .append(shellQuoted(sessionPaths.payloadShell()));
+    if (terminalMode == TerminalMode.EMBEDDED) {
+      script.append(' ')
+          .append(PayloadLoader.TERMINAL_ROLE);
+    }
+    script.append(' ')
         .append(shellQuoted(sessionPaths.targetBinary()))
         .append(" -c 'exec \"$0\" \"$@\"' \"$@\"\n");
     return script.toString();

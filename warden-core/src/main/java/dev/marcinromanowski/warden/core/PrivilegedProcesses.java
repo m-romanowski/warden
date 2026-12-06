@@ -19,15 +19,6 @@ final class PrivilegedProcesses {
   static final String NON_INTERACTIVE = "-n";
   private static final LongSupplier MONOTONIC = System::nanoTime;
 
-  static void run(Path sudo, List<String> command, String standardInput, SandboxTimeouts timeouts) {
-    run(sudo, command, standardInput, timeouts, PrivilegedProcesses::start);
-  }
-
-  static void run(Path sudo, List<String> command, String standardInput, SandboxTimeouts timeouts,
-      Function<List<String>, Process> starter) {
-    requireSuccess(runPrivileged(sudo, command, standardInput, timeouts, false, starter));
-  }
-
   static PrivilegedExit exitThroughInterrupts(
       Path sudo,
       List<String> command,
@@ -37,7 +28,7 @@ final class PrivilegedProcesses {
   ) {
     boolean interrupted = Thread.interrupted();
     try {
-      return runPrivileged(sudo, command, standardInput, timeouts, true, starter);
+      return runPrivileged(sudo, command, standardInput, timeouts, starter);
     } finally {
       if (interrupted || Thread.interrupted()) {
         Thread.currentThread()
@@ -51,7 +42,6 @@ final class PrivilegedProcesses {
       List<String> command,
       String standardInput,
       SandboxTimeouts timeouts,
-      boolean throughInterrupts,
       Function<List<String>, Process> starter
   ) {
     List<String> withSudo = new ArrayList<>();
@@ -62,8 +52,7 @@ final class PrivilegedProcesses {
     Process process = starter.apply(withSudo);
     PrivilegedCommandOutputDrain drain = PrivilegedCommandOutputDrain.start(process);
     writeInput(process, Preconditions.nonNull(standardInput, "standardInput"));
-    int exitCode = throughInterrupts ? awaitExitThroughInterrupts(process, withSudo, timeouts.privilegedCommand())
-        : awaitExit(process, withSudo, timeouts.privilegedCommand());
+    int exitCode = awaitExitThroughInterrupts(process, withSudo, timeouts.privilegedCommand());
     String output = drain.await(timeouts.privilegedOutputDrain());
     return new PrivilegedExit(withSudo, exitCode, output);
   }
@@ -105,21 +94,6 @@ final class PrivilegedProcesses {
     } finally {
       interrupts.restore();
     }
-  }
-
-  static int awaitExit(Process process, List<String> command, Duration commandTimeout, LongSupplier time) {
-    InterruptRecord interrupts = new InterruptRecord();
-    ExitWaitOutcome outcome = ExitWait.blockUntilExited(process, commandTimeout, time, false, interrupts);
-    if (outcome == ExitWaitOutcome.INTERRUPTED) {
-      interrupts.restore();
-      throw new PrivilegedOutcomeUnknownException("Interrupted while running privileged command: " + command, interrupts.firstCaught()
-          .orElse(null));
-    }
-    return exitValueOrTimedOut(process, command, outcome);
-  }
-
-  private static int awaitExit(Process process, List<String> command, Duration commandTimeout) {
-    return awaitExit(process, command, commandTimeout, MONOTONIC);
   }
 
   private static int exitValueOrTimedOut(Process process, List<String> command, ExitWaitOutcome outcome) {

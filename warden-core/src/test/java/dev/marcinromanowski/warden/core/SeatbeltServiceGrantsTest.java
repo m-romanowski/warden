@@ -27,6 +27,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class SeatbeltServiceGrantsTest {
 
+  private static final Path SOCKET_DIRECTORY = Path.of("/private/tmp/warden-session");
+
   private static final int PROXY_PORT = 4242;
   private static final List<String> SERVICE_OPERATIONS = List.of("(allow signal", "mach-lookup", "iokit-open");
 
@@ -56,12 +58,7 @@ class SeatbeltServiceGrantsTest {
             "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))"
         );
     assertThat(written)
-        .isEqualTo(SeatbeltProfiles.generate(
-            request.filesystemRules(),
-            PROXY_PORT,
-            Optional.empty(),
-            SeatbeltServiceGrants.DECIDED
-        ));
+        .isEqualTo(SeatbeltProfiles.generate(request, PROXY_PORT, Optional.empty(), SOCKET_DIRECTORY));
   }
 
   @ParameterizedTest
@@ -77,12 +74,7 @@ class SeatbeltServiceGrantsTest {
 
     assertThat(written)
         .contains("(allow network-bind (local tcp \"localhost:4096\"))")
-        .isEqualTo(SeatbeltProfiles.generate(
-            request.filesystemRules(),
-            PROXY_PORT,
-            Optional.of(4096),
-            SeatbeltServiceGrants.DECIDED
-        ));
+        .isEqualTo(SeatbeltProfiles.generate(request, PROXY_PORT, Optional.of(4096), SOCKET_DIRECTORY));
   }
 
   @Test
@@ -328,7 +320,8 @@ class SeatbeltServiceGrantsTest {
 
   private static String writtenProfile(OsSandboxedProcessLauncher launcher, SandboxLaunchRequest request) throws IOException {
     Path profile = new SeatbeltProfileFile(UserTemporaryDirectories.ofThisUser(), UserTemporaryDirectories.filePlace())
-        .write(launcher.profile(request, PROXY_PORT, UserTemporaryDirectories.filePlace()), new RecordingSeatbeltHost(_ -> {}));
+        .write(launcher.profile(request, PROXY_PORT, UserTemporaryDirectories.filePlace(),
+            SOCKET_DIRECTORY), new RecordingSeatbeltHost(_ -> {}));
     try {
       return Files.readString(profile);
     } finally {

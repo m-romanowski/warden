@@ -25,10 +25,18 @@ import java.util.TreeSet;
  *     refused, in any case
  * @param inheritedEnvironmentVariables the names of the launching JVM's environment variables the
  *     child process gets, {@link #DEFAULT_INHERITED_ENVIRONMENT_VARIABLES} always among them
- * @param logFile where the child process's stdout/stderr are redirected
+ * @param logFile where the child process's stdout/stderr are redirected in NONE mode, otherwise
+ *     optional and unused
+ * @param terminalMode the terminal supplied to the child, explicitly independent of the JVM's terminal
+ * @param ownPtyReadingUsersTerminalsAllowed whether to allow payload PTY creation at the cost of
+ *     access to other terminals belonging to this user on macOS, including reading and consuming
+ *     their input. Disabled by default and independent of terminal mode. macOS currently refuses
+ *     enabled requests before creating resources because no safe terminal-isolation model is available
+ * @param embeddedTerminalStarter the embedder's PTY process factory, required only in EMBEDDED mode
  * @param filesystemRules filesystem allow/deny rules, in any order - a {@code DENY} wins over
  *     every {@code ALLOW} it overlaps on both platforms, and {@code ALLOW_EXCEPTION} is the only
- *     decision that out-ranks a {@code DENY}
+ *     caller decision that out-ranks a caller {@code DENY}; mandatory platform terminal/device
+ *     and session guards also constrain these rules, including exceptions
  * @param networkRules egress allow/deny rules, in priority order, first entry wins
  * @param sandboxRoot the workspace root the sandbox is scoped around
  * @param pathMounts host paths made reachable inside the sandbox alongside the sandbox root, in
@@ -47,6 +55,9 @@ public record SandboxLaunchRequest(
     Map<String, String> environmentVariables,
     Set<String> inheritedEnvironmentVariables,
     File logFile,
+    TerminalMode terminalMode,
+    boolean ownPtyReadingUsersTerminalsAllowed,
+    Optional<EmbeddedTerminalStarter> embeddedTerminalStarter,
     List<FilesystemRule> filesystemRules,
     List<NetworkRule> networkRules,
     Path sandboxRoot,
@@ -70,7 +81,14 @@ public record SandboxLaunchRequest(
     }
     environmentVariables = normalizedEnvironment(environmentVariables, InheritedEnvironment.onMacOs());
     inheritedEnvironmentVariables = InheritedEnvironment.defaultAnd(inheritedEnvironmentVariables);
-    logFile = Preconditions.nonNull(logFile, "logFile");
+    terminalMode = Preconditions.nonNull(terminalMode, "terminalMode");
+    embeddedTerminalStarter = Preconditions.nonNull(embeddedTerminalStarter, "embeddedTerminalStarter");
+    if (terminalMode == TerminalMode.NONE) {
+      logFile = Preconditions.nonNull(logFile, "logFile");
+    }
+    if ((terminalMode == TerminalMode.EMBEDDED) != embeddedTerminalStarter.isPresent()) {
+      throw new IllegalArgumentException("EMBEDDED requires a PTY starter, and other terminal modes must not supply one");
+    }
     filesystemRules = List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules"));
     networkRules = List.copyOf(Preconditions.nonNull(networkRules, "networkRules"));
     sandboxRoot = Preconditions.nonNull(sandboxRoot, "sandboxRoot")
@@ -97,6 +115,9 @@ public record SandboxLaunchRequest(
         + ", environmentVariables=" + new TreeSet<>(environmentVariables.keySet())
         + ", inheritedEnvironmentVariables=" + inheritedEnvironmentVariables
         + ", logFile=" + logFile
+        + ", terminalMode=" + terminalMode
+        + ", ownPtyReadingUsersTerminalsAllowed=" + ownPtyReadingUsersTerminalsAllowed
+        + ", embeddedTerminalStarter=" + embeddedTerminalStarter
         + ", filesystemRules=" + filesystemRules
         + ", networkRules=" + networkRules
         + ", sandboxRoot=" + sandboxRoot

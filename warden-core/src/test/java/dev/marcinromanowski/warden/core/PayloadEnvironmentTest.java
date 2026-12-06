@@ -22,6 +22,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 class PayloadEnvironmentTest {
 
+  private static final Path SOCKET_DIRECTORY = Path.of("/private/tmp/warden-session");
+
   private static final String PROXY = "http://127.0.0.1:1080";
   private static final String NAMED = "ROW_NAMED";
   private static final String TWIN = "ROW_NAMED_TWIN";
@@ -117,11 +119,17 @@ class PayloadEnvironmentTest {
         .isTrue();
   }
 
+  private static Map<String, String> withTheSocketDirectory(Map<String, String> proxySet) {
+    Map<String, String> given = new HashMap<>(proxySet);
+    given.put(SessionSocketDirectory.ENVIRONMENT_NAME, SOCKET_DIRECTORY.toString());
+    return given;
+  }
+
   static Stream<Arguments> launchers() {
     return Stream.of(
         Arguments.of(Named.<Function<SandboxLaunchRequest, ProcessBuilder>>of("macOS", request ->
-            OsSandboxedProcessLauncher.processBuilder(request, List.of("never-started"), "http://127.0.0.1:4711")),
-            InheritanceDecoys.macOsProxySet("http://127.0.0.1:4711")),
+            OsSandboxedProcessLauncher.processBuilder(request, List.of("never-started"), "http://127.0.0.1:4711", SOCKET_DIRECTORY)),
+            withTheSocketDirectory(InheritanceDecoys.macOsProxySet("http://127.0.0.1:4711"))),
         Arguments.of(Named.<Function<SandboxLaunchRequest, ProcessBuilder>>of("Linux", request ->
             BwrapSandboxedProcessLauncher.processBuilder(request, List.of("never-started"))),
             InheritanceDecoys.linuxProxySet("http://127.0.0.1:" + BwrapNetworkBridgeScript.EGRESS_BRIDGE_PORT))

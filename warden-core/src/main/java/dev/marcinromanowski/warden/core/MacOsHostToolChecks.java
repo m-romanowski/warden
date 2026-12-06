@@ -3,10 +3,13 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.MacOsHostTools;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 
 final class MacOsHostToolChecks {
 
   private static final int NO_USER = -1;
+  static final List<Path> SESSION_TOOLS = List.of(Path.of("/usr/bin/env"), Path.of("/usr/bin/perl"), Path.of("/usr/bin/true"),
+      Path.of("/bin/ls"), Path.of("/bin/chmod"));
 
   private MacOsHostToolChecks() {
   }
@@ -14,6 +17,14 @@ final class MacOsHostToolChecks {
   static CheckedMacOsHostTools check(MacOsHostTools tools, HostToolFacts facts) {
     HostToolCheck check = new HostToolCheck(facts)
         .onAnyFileSystem();
+    for (Path sessionTool : SESSION_TOOLS) {
+      String name = sessionTool.getFileName()
+          .toString();
+      Path target = onTheReadOnlyRootStore(facts, check.walk(name, sessionTool, NO_USER, HostToolContent.MACH_O_FILE));
+      if (!target.equals(sessionTool)) {
+        throw HostToolCheck.refused(name, sessionTool, "resolves to " + target + ", and warden starts it by its fixed path");
+      }
+    }
     return new CheckedMacOsHostTools(
         onTheReadOnlyRootStore(facts, check.walk("sandboxExec", tools.sandboxExec(), NO_USER, HostToolContent.MACH_O_FILE)),
         onTheReadOnlyRootStore(facts, check.walk("netstat", tools.netstat(), NO_USER, HostToolContent.MACH_O_FILE)),

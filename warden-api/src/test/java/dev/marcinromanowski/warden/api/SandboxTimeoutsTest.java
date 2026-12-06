@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.File;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SandboxTimeoutsTest {
 
@@ -29,6 +31,8 @@ class SandboxTimeoutsTest {
         .isEqualTo(SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN);
     assertThat(timeouts.controlPlaneRelayDrain())
         .isEqualTo(SandboxTimeouts.DEFAULT_CONTROL_PLANE_RELAY_DRAIN);
+    assertThat(timeouts.macOsProfileCheck())
+        .isEqualTo(SandboxTimeouts.DEFAULT_MAC_OS_PROFILE_CHECK);
   }
 
   @Test
@@ -155,7 +159,9 @@ class SandboxTimeoutsTest {
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardLastUserWait),
         Arguments.of("bindGuardStillListeningWait",
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardStillListeningWait),
-        Arguments.of("bindGuardCloseWait", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardCloseWait)
+        Arguments.of("bindGuardCloseWait",
+            (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardCloseWait),
+        Arguments.of("macOsProfileCheck", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withMacOsProfileCheck)
     );
   }
 
@@ -318,7 +324,8 @@ class SandboxTimeoutsTest {
         timeouts.bindGuardStillListeningWait(),
         timeouts.bindGuardCloseWait(),
         timeouts.payloadStart(),
-        timeouts.setupCeiling()
+        timeouts.setupCeiling(),
+        timeouts.macOsProfileCheck()
     );
   }
 
@@ -369,6 +376,54 @@ class SandboxTimeoutsTest {
 
     assertThat(request.timeouts())
         .isEqualTo(SandboxTimeouts.defaults());
+  }
+
+  @Test
+  void theProfileCheckHasItsOwnBoundIndependentOfLinuxRootHelpers() {
+    Duration profileBound = Duration.ofMillis(37);
+    SandboxTimeouts timeouts = SandboxTimeouts.defaults()
+        .withMacOsProfileCheck(profileBound)
+        .withPrivilegedCommand(Duration.ofMinutes(9));
+
+    assertThat(timeouts.macOsProfileCheck())
+        .isEqualTo(profileBound);
+    assertThat(timeouts.privilegedCommand())
+        .isEqualTo(Duration.ofMinutes(9));
+    assertThat(SandboxTimeouts.DEFAULT_MAC_OS_PROFILE_CHECK)
+        .isEqualTo(Duration.ofSeconds(10));
+  }
+
+  @Test
+  void changingAnyOtherWaitPreservesTheProfileCheckBound() {
+    Duration bound = Duration.ofMillis(37);
+    SandboxTimeouts original = SandboxTimeouts.defaults()
+        .withMacOsProfileCheck(bound);
+    List<SandboxTimeouts> changed = List.of(
+        original.withPrivilegedCommand(Duration.ofSeconds(1)),
+        original.withPrivilegedOutputDrain(Duration.ofSeconds(2)),
+        original.withGracefulShutdown(Duration.ofSeconds(3)),
+        original.withControlPlaneRelayDrain(Duration.ofSeconds(4)));
+
+    assertThat(changed)
+        .allSatisfy(value -> assertThat(value.macOsProfileCheck())
+            .isEqualTo(bound));
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0, -1})
+  void theProfileCheckRejectsNonpositiveWaits(long millis) {
+    assertThatThrownBy(() -> SandboxTimeouts.defaults()
+        .withMacOsProfileCheck(Duration.ofMillis(millis)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("macOsProfileCheck");
+  }
+
+  @Test
+  void theProfileCheckRejectsAnAbsentWait() {
+    assertThatThrownBy(() -> SandboxTimeouts.defaults()
+        .withMacOsProfileCheck(null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessageContaining("macOsProfileCheck");
   }
 
 }

@@ -125,7 +125,7 @@ final class VerdictRig {
     afterTheRow.add(direct::destroyForcibly);
     return new BwrapSandboxedProcess(direct, new SessionEnd(pidfd.apply(diagnostics)), TestReservations.unbudgeted(proxy), relayed,
         session, Optional.empty(),
-        new ProcessView() {
+        OuterWatch.of(new ProcessView() {
           @Override
           public long now() {
             return 0;
@@ -145,6 +145,6 @@ final class VerdictRig {
           public Optional<List<Long>> childrenOf(ProcessHandle handle) {
             return Optional.empty();
           }
-        });
+        }));
   }
 }

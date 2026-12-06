@@ -9,6 +9,7 @@ import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.MacOsHostTools;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -43,11 +45,11 @@ class LaunchHostToolsTest {
     List<List<String>> started = new ArrayList<>();
     Path sudo = Path.of("/opt/root-only/sudo");
 
-    PrivilegedProcesses.run(sudo, AppArmorSessionPolicy.loadCommand(SESSION, SandboxTimeouts.defaults()), "body",
-        SandboxTimeouts.defaults(), argv -> {
+    PrivilegedProcesses.requireSuccess(PrivilegedProcesses.exitThroughInterrupts(sudo, AppArmorSessionPolicy.loadCommand(SESSION,
+        SandboxTimeouts.defaults()), "body", SandboxTimeouts.defaults(), argv -> {
           started.add(argv);
           return endsOnItsInput();
-        });
+        }));
     PrivilegedProcesses.exitThroughInterrupts(sudo, AppArmorSessionPolicy.unloadCommand(SESSION, 4000), "",
         SandboxTimeouts.defaults(), argv -> {
           started.add(argv);
@@ -321,9 +323,16 @@ class LaunchHostToolsTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+          LongConsumer enrollRoot) {
         commands.add(wrappedCommand);
+        enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
         return endsOnItsInput();
+      }
+
+      @Override
+      public MacOsLaunchServices services() {
+        return TestLaunchServices.stubbed();
       }
 
       @Override
@@ -496,9 +505,9 @@ class LaunchHostToolsTest {
     assertThat(commands)
         .singleElement()
         .satisfies(command -> {
-          assertThat(command.subList(0, 2))
+          assertThat(List.of(command.getFirst(), SeatbeltArgv.flag(command)))
               .containsExactly("/usr/bin/sandbox-exec", "-p");
-          assertThat(command.get(2))
+          assertThat(SeatbeltArgv.profile(command))
               .startsWith("(version 1)");
         });
   }
@@ -510,18 +519,16 @@ class LaunchHostToolsTest {
     List<String> modesAtTheStart = new CopyOnWriteArrayList<>();
     OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new RecordingSeatbeltHost(command -> {
       commands.add(command);
-      modesAtTheStart.add(modeOf(Path.of(command.get(2))));
+      modesAtTheStart.add(modeOf(Path.of(SeatbeltArgv.profile(command))));
     }));
     Path temporary = UserTemporaryDirectories.ofThisUser();
     final Set<String> before = namesIn(temporary);
 
     withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(OsSandboxedProcessLauncherReleaseTest
         .requestTooLargeForTheProfileAsText(scratch))));
-    Path profile = Path.of(commands.getFirst()
-        .get(2));
+    Path profile = Path.of(SeatbeltArgv.profile(commands.getFirst()));
 
-    assertThat(commands.getFirst()
-        .get(1))
+    assertThat(SeatbeltArgv.flag(commands.getFirst()))
         .isEqualTo("-f");
     assertThat(profile.getParent())
         .isEqualTo(temporary.getParent()
@@ -540,32 +547,37 @@ class LaunchHostToolsTest {
 
   @Test
   @EnabledOnOs(OS.MAC)
-  void profileTooLargeToGoAsTextIsWrittenWholeByThreadInterruptedBeforeTheWriteWhichKeepsItsInterrupt() {
+  void profileTooLargeToGoAsTextOnaThreadInterruptedOnceItsProxyStartedIsRefusedWithNoProfileWrittenAndKeepsItsInterrupt()
+      throws IOException {
     List<String> profiles = new CopyOnWriteArrayList<>();
-    RecordingSeatbeltHost recording = new RecordingSeatbeltHost(command -> profiles.add(command.get(1) + " " + readable(Path.of(
-        command.get(2)))));
+    RecordingSeatbeltHost recording = new RecordingSeatbeltHost(command -> profiles.add(SeatbeltArgv.profile(command)));
     OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
       if (message.startsWith("proxy started port=")) {
         Thread.currentThread()
             .interrupt();
       }
     }, recording);
+    Path temporary = UserTemporaryDirectories.ofThisUser();
+    final Set<String> before = namesIn(temporary.getParent());
+    Throwable[] refused = new Throwable[1];
 
     boolean keptInterrupt;
     try {
-      withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(OsSandboxedProcessLauncherReleaseTest
+      withPlatform("Mac OS X", "aarch64", () -> refused[0] = catchThrowable(() -> launcher.launch(OsSandboxedProcessLauncherReleaseTest
           .requestTooLargeForTheProfileAsText(scratch))));
     } finally {
       keptInterrupt = Thread.interrupted();
     }
 
+    assertThat(refused[0])
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasCauseInstanceOf(InterruptedException.class);
     assertThat(profiles)
-        .singleElement()
-        .satisfies(profile -> assertThat(profile)
-            .startsWith("-f (version 1)")
-            .contains("(allow network-outbound"));
+        .isEmpty();
     assertThat(keptInterrupt)
         .isTrue();
+    assertThat(namesIn(temporary.getParent()))
+        .isEqualTo(before);
   }
 
   @Test
@@ -575,7 +587,7 @@ class LaunchHostToolsTest {
     List<String> profiles = new CopyOnWriteArrayList<>();
     OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new RecordingSeatbeltHost(command -> {
       commands.add(command);
-      profiles.add(readable(Path.of(command.get(2))));
+      profiles.add(readable(Path.of(SeatbeltArgv.profile(command))));
     }));
     SandboxLaunchRequest base = OsSandboxedProcessLauncherReleaseTest.requestTooLargeForTheProfileAsText(scratch);
     SandboxLaunchRequest granting = SandboxLaunchRequest.command(base.command())
@@ -599,7 +611,7 @@ class LaunchHostToolsTest {
 
     assertThat(commands)
         .singleElement()
-        .satisfies(command -> assertThat(command.get(1))
+        .satisfies(command -> assertThat(SeatbeltArgv.flag(command))
             .isEqualTo("-f"));
     assertThat(IntStream.range(0, lines.size())
         .filter(line -> lines.get(line)
@@ -677,10 +689,11 @@ class LaunchHostToolsTest {
 
   private static ScriptedHostToolFacts macOsFloor() {
     ScriptedHostToolFacts facts = new ScriptedHostToolFacts();
-    for (String directory : new String[] {"/", "/usr", "/usr/bin", "/usr/sbin"}) {
+    for (String directory : new String[] {"/", "/usr", "/usr/bin", "/usr/sbin", "/bin"}) {
       facts.directory(directory, 0, ScriptedHostToolFacts.ROOT_DIRECTORY);
     }
     byte[] machO = {(byte) 0xCF, (byte) 0xFA, (byte) 0xED, (byte) 0xFE};
+    MacOsHostToolChecks.SESSION_TOOLS.forEach(tool -> facts.file(tool.toString(), 0, ScriptedHostToolFacts.ROOT_PROGRAM, machO));
     return facts.file("/usr/bin/sandbox-exec", 0, ScriptedHostToolFacts.ROOT_PROGRAM, machO)
         .file("/usr/sbin/netstat", 0, ScriptedHostToolFacts.ROOT_PROGRAM, machO)
         .file(DarwinUserTemporaryDirectory.GETCONF.toString(), 0, ScriptedHostToolFacts.ROOT_PROGRAM, machO);
@@ -699,8 +712,14 @@ class LaunchHostToolsTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-        return recording.start(request, wrappedCommand, proxyUrl);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+          LongConsumer enrollRoot) {
+        return recording.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
+      }
+
+      @Override
+      public MacOsLaunchServices services() {
+        return recording.services();
       }
 
       @Override

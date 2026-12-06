@@ -8,14 +8,20 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.LongConsumer;
 
 interface SeatbeltLaunchHost {
 
   void refuseWhereForbidden(Path sandboxExec);
 
-  Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl);
+  Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot);
 
   PortListeners portListeners(SandboxTimeouts timeouts, Path netstat);
+
+  default MacOsLaunchServices services() {
+    return MacOsLaunchServices.defaults();
+  }
 
   default Path userTemporaryDirectory(Path getconf, SandboxTimeouts timeouts) {
     return DarwinUserTemporaryDirectory.of(getconf, timeouts.privilegedCommand());

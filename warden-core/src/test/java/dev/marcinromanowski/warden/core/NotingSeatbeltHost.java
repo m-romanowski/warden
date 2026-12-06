@@ -9,6 +9,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 final class NotingSeatbeltHost implements SeatbeltLaunchHost {
 
@@ -22,15 +23,16 @@ final class NotingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot) {
     command.set(List.copyOf(wrappedCommand));
-    Path profile = Path.of(wrappedCommand.get(2));
+    Path profile = Path.of(SeatbeltArgv.profile(wrappedCommand));
     try {
       profileIdentity.set(String.valueOf(Files.getAttribute(profile, "unix:ino", LinkOption.NOFOLLOW_LINKS)));
     } catch (IOException unreadable) {
       throw new UncheckedIOException(unreadable);
     }
-    return kernel.start(request, wrappedCommand, proxyUrl);
+    return kernel.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
   }
 
   @Override

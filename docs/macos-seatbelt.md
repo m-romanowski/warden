@@ -210,11 +210,19 @@ because something ordinary fails without it, and is as narrow as that need.
 
 - **`/` and `/dev` carry data-read alone.** With metadata alone every launch aborts before `main`,
   and with neither nothing runs. `/` gains metadata as the topmost directory above any ordinary
-  allow, see the directories above a grant. A payload that resolves its own terminal by name scans `/dev`, so
-  every `/dev/tty*` device carries metadata and write as well, which hands out writing to every
-  terminal this user's permissions allow, and `/dev/tty` itself and `/dev/ptmx` carry read and
-  write. The test refuses reopening the terminal by its device name for reading, which `/dev/tty`
-  does not reach.
+  allow, see the directories above a grant. `/dev/null` keeps read and write in every terminal mode.
+  NONE without the own-PTY option has no terminal-device grants, including metadata and ioctl.
+  INHERIT and EMBEDDED grant `/dev/tty` and the exact devices behind the launch's descriptors
+  0–2. They do not grant access to every terminal by a device-name regex. Changing terminal modes
+  through an inherited descriptor needs an ioctl grant on its actual device name. The alias alone
+  does not suffice. The trusted shim binds those names immediately before applying the sandbox.
+  The unreachable experimental own-PTY profile adds `/dev/ptmx` and numeric `/dev/ttys[0-9]+` devices.
+  See [the verification handoff](macos-terminal-verification.md) for completed measurements and
+  the outstanding release conditions on that option.
+
+> `SeatbeltTerminalProfileTest#theRequestSelectsTerminalClausesInAllSixCombinations`,
+> `SessionSocketTerminalEnforcementTest#payloadPtyCreationRequiresThePublicOptInAndNeverEnablesInputInjection`
+
 - **`/var`, `/tmp` and `/etc` carry metadata alone**, which is the whole of what resolving through a
   symbolic link costs, and macOS sets its temporary-directory variable through one of them. An open
   through the entry is checked against the canonical name, which this grant never reaches.
@@ -240,27 +248,25 @@ because something ordinary fails without it, and is as narrow as that need.
   zero, random and urandom devices keep read alone. Forking is granted outright, and reading every
   sysctl is granted apart from what the next section denies. Signalling and Mach services have a
   section of their own below.
-- **The terminal ioctl** is scoped to terminal devices. Without it a payload can read the terminal
-  state and not set it, which is a terminal UI that cannot start. The scope is the only thing
-  deciding an ioctl on an inherited descriptor. Typing into another shell through a terminal needs a
-  second operation, and no rule a caller can write emits it. The pseudoterminal multiplexer is left
-  out of the ioctl grant: it would grant the two calls that prepare a slave, and both dead-end, since
-  the slave regex grants metadata and write and not read. A payload inherits a terminal rather than
-  driving a child through one of its own.
+- **Terminal ioctls follow the selected mode and own-PTY option.** The default NONE profile refuses
+  changing modes on an inherited terminal. Attached launches grant ioctl on their supplied devices.
+  Payload PTY allocation is independent and disabled by default. A user-generated keystroke takes
+  `hid-control` as well, which the generated profile never names. The pending kernel checks and
+  the option's exposure to later terminals are listed in the verification handoff.
 
-> `bootstrapResolvesTheTerminalByNameAndRefusesListingDevicesReadingOthersOrReopeningItForReading`,
+> `headlessBootstrapRefusesResolvingTerminalNamesListingDevicesAndReadingOtherDevices`,
 > `theEtcSymlinkEntryIsWhatOpensTheTrustStoreEveryTlsClientCompilesIn`,
 > `grantingTheSymlinkEntryDoesNotReachWhatItPointsAt`,
 > `refusesRunningWhatNoRuleGrantsExecuteOnOutsideTheTreesTheBootstrapReads`,
 > `runsTheScriptItCanReadThroughTheShellWithNoRuleGrantingExecute`,
 > `bootstrapReadsTheTlsRootStoreWithoutDisclosingTheRestOfSystemConfiguration`,
 > `bootstrapDiscardsOutputRedirectedToTheNullDeviceAndRefusesWritingTheZeroDevice`,
-> `bootstrapGrantsTheTerminalIoctlsRawModeNeeds`,
+> `headlessBootstrapRefusesChangingModesOnAnInheritedTerminal`,
 > `SeatbeltShellSelectionEnforcementTest`: `shellPayloadsLogHoldsOnlyWhatThePayloadWrote`,
 > `payloadReadsWhichShellTheHostSelectedAndNothingElseOfThatDirectory`,
 > `SeatbeltProfileGeneratorTest.grantsTheShellSelectionLinkMetadataAloneByItsOneName`,
 > `terminalIoctlGrantDecidesAnInheritedDescriptorTheOtherClausesNeverSee`,
-> `keystrokeInjectionNeedsOneMoreOperationThisGeneratorCannotEmit`,
+> `keystrokeInjectionRequiresBothTerminalIoctlAndHidControl`,
 > `SeatbeltProfileGeneratorTest.hidControlStaysOutOfTheProfileWhateverTheGrantReaches`,
 > `SeatbeltLauncherTerminalEnforcementTest.keystrokeInjectionOnTheLaunchersTerminalGetsEperm`,
 > `emitsNoKeystrokeInjectionOperationForAnyRuleTheCallerCanWrite`
@@ -624,7 +630,7 @@ itself, which is test code and not rustls.
 
 ## Network clauses
 
-Every network operation is denied, then outbound is allowed to the loopback proxy's port alone. A
+Every network operation starts denied. TCP outbound is allowed to the loopback proxy's port alone. A
 listen port, where the caller asked for one, gets both the bind and the inbound operation, because
 bind alone lets the process bind and refuses every connection to it. SBPL enforces the port of a
 local filter and not its address, so a filter naming `localhost` still lets the process bind every
@@ -681,7 +687,7 @@ following a link, refuses the parent when its mode bits give a group or other us
 file is made in it, and refuses the parent unless the user owns it. So no directory the user can
 rename lies above the file. The file is created from the parent's handle, exclusively, without
 following a link, mode 0600. The interrupt flag is set aside for the create and the write and restored
-after. Each refusal names the check. A write refuses when the parent it resolves is not the parent the
+after, and the launch then refuses as interrupted. Each refusal names the check. A write refuses when the parent it resolves is not the parent the
 JVM learnt, which the profile's deny names. The file is removed at the close. At the next such launch
 warden removes through the same handle each regular file of this uid whose JVM is gone by pid and
 start time, and leaves any other entry of that name, which the deny below holds. A listing that fails
@@ -735,7 +741,7 @@ as text, which other processes of the user can read.
 > `launchWhoseUserTemporaryDirectoryIsDanglingLearnsTheUidBesideItAndStarts`,
 > `learntPlaceWhoseDirectoryAboveLaterFailsRefusesOnlyTheOverBudgetLaunchesAfterTheFailure`,
 > `profileTooLargeToGoAsTextGoesToOwnerOnlyFileBesideTheUsersTemporaryDirectoryWhichIsLeftAsItWas`,
-> `profileTooLargeToGoAsTextIsWrittenWholeByThreadInterruptedBeforeTheWriteWhichKeepsItsInterrupt`,
+> `profileTooLargeToGoAsTextOnaThreadInterruptedOnceItsProxyStartedIsRefusedWithNoProfileWrittenAndKeepsItsInterrupt`,
 > `profileTooLargeToGoAsTextStartsUnderWriteGrantOverItsPlaceWithTheProfileNameDeniedAfterTheGrant`,
 > `netstatStartedByItsQueryHoldsNoVariableOfThisJvm`, `SeatbeltProfileFileTest`,
 > `SeatbeltProfileDenyTest`, `DarwinUserTemporaryDirectoryTest`, `SeatbeltProfileModulesTest`,
@@ -751,9 +757,584 @@ as text, which other processes of the user can read.
 > No test holds that the sealed system volume carries no access control list, that `jspawnhelper`
 > goes unchecked, or that an ACL the user puts on the parent goes unread.
 
+The macOS payload-facing proxy remains on TCP loopback. The shared proxy implementation's
+optional Unix connector serves Linux's bridge, not this Mac route. V15 reports a separate macOS
+AF_UNIX blocking-reader half-close limit. No AF_UNIX payload proxy is introduced here. The host
+wiring check holds the live TCP listener, HTTP/HTTPS environment and session-directory binding
+without starting a sandbox process. A future transport change must add the V15 kernel evidence.
+
+> `MacOsProxyTransportTest#theMacLauncherExposesItsLiveProxyThroughTcpLoopback`
+
+## Session Unix sockets
+
+All macOS launchers for one user use the same P, `warden-sessions` inside the per-user temporary
+directory returned by `/usr/bin/getconf DARWIN_USER_TEMP_DIR`. Neither `java.io.tmpdir` nor `TMPDIR`
+selects it. Directory lookup uses the system utility without FFM. Process ownership separately requires
+native access for warden-core, as described in [session ownership](macos-session-ownership.md).
+The directory is reserved for warden's session files. It remains after ordinary sessions close.
+
+The embedder cannot relocate P. A launcher running under another uid, including root through sudo,
+uses that user's P, whose protection does not cover this user's P. The source is cached for the JVM's
+lifetime. Warden does not re-resolve a vanished path, so launches refuse while it remains absent.
+Restarting the JVM resolves the source again.
+
+Whether macOS's daily `dirhelper` cleanup can remove entries belonging to a session older than three
+days remains unverified.
+
+Warden creates P with mode 0700 when missing. Every launch verifies that it is a real directory with
+mode 0700, owned by the process uid and carrying no ACL entries. The uid comes from `getuid`
+through the foreign function API, independently of `user.name`, before anything is created inside P. The comparison
+normalizes the filesystem provider's signed integer to the full unsigned 32-bit uid range. A symbolic link,
+file, foreign owner, other mode or ACL refuses startup with a reason.
+
+The session's socket directory D and the profile check's output live under P. The profile itself
+goes to `sandbox-exec` as text, or as the file beside the user's temporary directory when it is
+over the argument budget, and never lies in P. Each profile denies writes under this shared P
+except within its own D, after all caller grants and exceptions. The deny names both the write
+wildcard and specific write operations, so a caller's specific-operation exception cannot outrank
+it. Sessions using this common-P policy therefore cannot replace one another's directories,
+including sessions of launchers constructed with different JVM temporary directories.
+
+> `parentReplacedBeforeTheCheckLeavesNoProfilePathToRedirectSinceTheProfileTravelsAsText`
+
+An unsandboxed process of the same uid can replace P after verification. Check output and payload
+start still use P by path and can follow that replacement. Sessions carrying the
+common-P restrictions cannot perform it. This is an explicit limit against an unconfined peer.
+
+D has mode 0700 and no ACL entries. Its name is always 16 ASCII bytes, including `ws-` and a
+zero-padded 13-character base36 encoding of 64 random bits. For an 89-byte D, the kernel accepts a
+104-byte pathname, leaving 14 bytes for a direct socket name after the slash. Python limits the
+pathname to 103 bytes, leaving 13. A longer OS temporary path leaves correspondingly less room. Warden removes
+inherited ACL entries before publishing D, verifies P again, and refuses if D's real parent differs from the P it verified. An unsuccessful verification
+attempts to remove the directory it created.
+
+The JDK macOS filesystem provider exposes no ACL view in the ACL regression. Its user-defined attribute view
+is empty on a directory carrying only an inherited ACL. Warden reads ACL entries through
+`/bin/ls -ldneB`, independently of the mode marker, because an extended attribute can replace the `+` marker with `@`. `/bin/chmod -N`
+removes inherited entries from D. These fixed system commands have bounded waits and refuse startup
+if they fail. Output is drained concurrently with execution and refused above 64 KiB, within one
+10-second deadline. No weaker profile is substituted.
+
+The caller compiler emits `file-write*`, `file-write-create` and `file-write-unlink`. A host contract
+holds that set and fails when the compiler gains another write operation. The P guard names the
+wildcard and the nine specific operations used here: `create`, `unlink`, `data`, `acl`, `mode`,
+`flags`, `owner`, `xattr` and `times`, each with the `file-write-` prefix. SBPL also accepts
+`file-write-setugid`, `file-write-finderinfo`, `file-write-mount`, `file-write-umount` and
+`file-write-unmount`. The caller compiler emits none of these five. D and its ancestor pins already name the
+specific create and unlink operations where they restrict them.
+
+> `SessionSocketProfileContractTest#everyWriteOperationTheCallerCompilerEmitsHasAnEquallySpecificSessionProtection`,
+> `MacOsUserTemporaryDirectoryTest#theProductionSourceIgnoresTheJvmTemporaryDirectoryAtItsFirstResolution`,
+> `MacOsUserTemporaryDirectoryTest#theVanishedCachedOperatingSystemDirectoryIsNotResolvedAgain`,
+> `LauncherSessionDirectoryTest#theUnconfinedReplacementAfterVerificationCanRedirectTheProfileByPath`,
+> `SessionSocketCrossJvmEnforcementTest#theSessionOfAnotherJvmCannotChangeAnotherSessionsLaunchOrReachItsSockets`,
+> `SessionSocketCrossJvmEnforcementTest#everySessionDirectoryLeavesTheSameSocketNameRoom`,
+> `SessionSocketCrossJvmEnforcementTest#theCallerExceptionCannotOverrideTheOwnDirectoryOrItsAncestorPins`,
+> `SessionSocketCrossJvmEnforcementTest#theSocketNameRoomUnderTheSharedParent`,
+> `MacOsSystemCommandTest#outputOverTheBoundIsRefusedForItsSizeAndTheProducerIsKilled`,
+> `MacOsSystemCommandEnforcementTest#theRealProducerOverThePipeCapacityIsRefusedForOutputSize`,
+> `MacOsSystemCommandEnforcementTest#theRealProducerAtTheOutputBoundCompletesWithoutBlockingThePipe`
+
+The published `WARDEN_SOCKET_DIR` replaces inherited and caller-supplied values. Its path resolves
+symbolic links and the data-volume spelling to the name Seatbelt matches. Use short socket names
+directly under D, because the full pathname counts against the Unix socket address limit.
+
+> `MacOsUserTemporaryDirectoryTest#theSessionOfAnotherJvmTemporaryDirectoryProtectsTheFirstSessionsParent`,
+> `LauncherSessionDirectoryTest#theProcessUidOwnsTheDirectoryRegardlessOfTheUserNameProperty`,
+> `LauncherSessionDirectoryTest#unsignedOwnerUidsUseTheFullThirtyTwoBitRange`,
+> `LauncherSessionDirectoryTest#theParentReplacedAfterVerificationRefusesAndRemovesTheDirectoryCreatedInItsTarget`,
+> `LauncherSessionDirectoryTest#theParentIsVerifiedAgainAfterTheSessionDirectoryIsCreated`,
+> `SessionSocketDirectoryVerificationEnforcementTest#inheritedAclEntriesRefuseTheProtectedParentDespiteItsOwnerOnlyMode`,
+> `SessionSocketDirectoryVerificationEnforcementTest#aclEntriesRemainVisibleToVerificationWhenExtendedAttributesHideThePlusMarker`,
+> `SessionSocketDirectoryVerificationEnforcementTest#anAclAddedAfterTheFirstCheckIsRemovedFromTheChildAndRefusesTheLaunch`,
+> `SessionSocketDirectoryVerificationEnforcementTest#thePublishedDirectoryHasNoAclAndItsShortNameLeavesRoomForSocketAddresses`,
+> `SessionSocketOtherLauncherEnforcementTest#theSessionOfAnotherLauncherCannotRepointThisSessionsDirectoryAtAnOutsideSocket`,
+> `SessionSocketOtherLauncherEnforcementTest#anotherLauncherCannotReplaceThisSessionsProfileFile`,
+> `OsSandboxedProcessLauncherWiringTest#eachLaunchRefusesAnUnsafeReplacementOfTheLauncherDirectory`,
+> `SessionSocketIsolationEnforcementTest#anotherSandboxedSessionCannotRepointThisSessionsDirectoryAtAnOutsideSocket`,
+> `SessionSocketIsolationEnforcementTest#anotherSandboxedSessionCannotReplaceThisSessionsProfileFile`,
+> `SessionSocketDirectoryEnforcementTest#theDirectoryIsOwnerOnlyUniqueOverridesTheEnvironmentAndIsRemovedOnClose`,
+> `SessionSocketDirectoryClausesTest#createPublishesTheCanonicalDirectoryOfSymlinkedParent`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#temporaryDirectoryNamedThroughTheDataVolumeStillGrantsTheSocketsAndHoldsTheLocks`
+
+The filesystem allowance precedes caller rules. A caller WRITE or READ+WRITE deny over D's parent
+refuses bind. A READ-only deny over that parent refuses `stat(D)` while stream bind, connect and
+addressed datagrams retain their socket grants. The network allowances and mandatory restrictions
+follow caller rules and exceptions. D and P below stand for quoted SBPL strings naming the directories.
+
+```scheme
+(allow file-read* file-write* (subpath D))
+(deny file-write* (require-all (subpath P) (require-not (subpath D))))
+(deny file-write-acl file-write-create file-write-data file-write-flags file-write-mode
+      file-write-mount file-write-owner file-write-setugid file-write-times file-write-unlink
+      file-write-unmount file-write-xattr (require-all (subpath P) (require-not (subpath D))))
+(allow network-bind (local unix-socket (subpath D)))
+(allow network-outbound (remote unix-socket (subpath D)))
+(deny file-write-create (require-all (vnode-type SOCKET) (require-not (subpath D))))
+(deny file-write-unlink (require-all (vnode-type SOCKET) (require-not (subpath D))))
+(deny file-write-create (require-all (subpath D) (require-not (vnode-type SOCKET))))
+(deny file-link (subpath D))
+(deny file-write-unlink (subpath D))
+(deny file-write-acl file-write-mode file-write-flags file-write-owner (subpath D))
+```
+
+> `SessionSocketProfileContractTest#theFilesystemGrantPrecedesCallerRulesAndTheRestrictionsFollowThem`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#callerWriteAndReadWriteDeniesCoverTheSessionDirectory`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#theCallerReadDenyOverTheDirectoryRefusesItsMetadataButNotItsSockets`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#sessionAttributesCannotBeChangedByThePayload`
+
+D accepts stream and datagram socket files. Socketpairs also work, including a pair shared with a
+subprocess. Creating ordinary files, subdirectories or symbolic links in D is refused. Sockets
+outside D cannot be created, deleted or renamed by the payload, even under a writable grant.
+A tool that creates its socket in `TMPDIR` needs an address in D. Python's default
+`multiprocessing.connection.Listener(family='AF_UNIX')` fails with `EPERM`, while Node's `net` server
+and client work with an explicit address in D. Python retains TLS context creation, SQLite and
+subprocess execution.
+
+> `SessionSocketDirectoryEnforcementTest#theChildBindsConnectsAndSendsToItsOwnStreamAndDatagramSocketsAndSocketpairs`,
+> `SessionSocketDirectoryEnforcementTest#onlySocketFilesCanBeCreatedAndOutsideSocketsCannotBeDeleted`,
+> `SessionSocketDirectoryEnforcementTest#nodeAndPythonUseTheirOwnSocketsAndPythonMultiprocessingPaysForUsingTmpdir`
+
+The payload cannot unlink or rename its own socket files in D. Each name is used once during the
+session, and closing a socket does not make its pathname available for another bind. In particular,
+Node's server close leaves its socket entry, reusing that name fails and a fresh name works. A tool
+that removes a stale socket before binding must use a fresh name instead.
+
+The unlink restriction closes `RENAME_SWAP` of an outside directory, regular file or symbolic link
+onto an existing socket name in D. Ordinary workspace rename and deletion retain their grants.
+
+> `SessionSocketRearrangementEnforcementTest#swappingExistingEntriesNeverImportsAnOutsideSocket`,
+> `SessionSocketRearrangementEnforcementTest#swapsCannotImportDirectoriesRegularFilesOrSymbolicLinks`,
+> `SessionSocketRearrangementEnforcementTest#socketNamesAreUsedOnceWhileOrdinaryWorkspaceEntriesRemainMutable`,
+> `SessionSocketRearrangementEnforcementTest#nodeCanUseFreshSocketNamesButCannotReuseTheNameItsServerClosed`
+
+D and each ancestor A through the root are pinned against relocation, cloning and replacement:
+
+```scheme
+(deny file-write-unlink file-clone (require-all (vnode-type DIRECTORY) (literal A)))
+(deny file-write-create (literal A))
+(deny file-write-acl file-write-mode file-write-flags file-write-owner (literal A))
+```
+
+The payload pays for those restrictions even when a caller exception would otherwise grant the
+operation. This includes `clonefile` and recursive removal of an ancestor when the launcher's
+temporary directory is inside a writable grant. Attribute changes on the ancestors are also refused,
+because making D's parent immutable or unwritable would prevent cleanup. Even a no-op `chown` or
+same-mode `chmod` on an ancestor is refused. Tools such as `rsync -a` can fail when preserving an
+ancestor's attributes. Files and directories outside P beside the pinned chain retain their ordinary grants.
+
+> `SessionSocketDirectoryEnforcementTest#anOutsideSocketStaysUnreachableByEveryNameBeforeAndAfterLaunch`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#filesAndDirectoriesBesideTheDirectoryAndItsParentKeepTheirOrdinaryGrants`,
+> `SessionSocketRearrangementEnforcementTest#ancestorCloneAndRecursiveRemovalAreRefusedWhileOrdinarySiblingsKeepTheirGrants`
+
+The outside-socket matrix crosses stream connect, addressed `sendto` and `sendmsg` with sockets
+bound before and after launch. It covers absolute and relative paths, `..`, `/.vol/<dev>/<inode>`,
+links and renames into D, directory swaps, ancestor replacement, a read-only grant and D below
+multiple granted directory levels. Each supported unsandboxed control delivers bytes and its
+sandboxed counterpart delivers none. `exchangedata` and `clonefile` can return `EINVAL` on sockets
+even outside the sandbox. The tests record that as an unavailable filesystem operation, and require
+a sandbox refusal if a filesystem supports the unsandboxed operation.
+
+> `SessionSocketDirectoryEnforcementTest#anOutsideSocketStaysUnreachableByEveryNameBeforeAndAfterLaunch`,
+> `SessionSocketDirectoryEnforcementTest#measuresSocketOperationsTheFilesystemMayRefuseEvenWithoutTheSandbox`
+
+The payload cannot change ACLs on D, its entries or its pinned ancestors. `chmod +a` is mediated by
+`file-write-acl`, separately from the mode, flags and owner operations. ACL changes on ordinary
+workspace files retain their caller grant. The directory's mode cannot be widened and its entries
+cannot be made immutable by the payload.
+
+Mode 0700 provides ordinary owner permissions, without separating processes of that same user.
+Another such process can create a socket in D that the payload reaches. It can also hand the
+payload an already-connected outside descriptor over `SCM_RIGHTS`, through which it can send bytes.
+A process outside the sandbox can connect to a listener in D and exchange bytes in both directions.
+These same-user capabilities remain available to an unsandboxed process, including interference
+with P and another session's launch files.
+
+> `SessionSocketRearrangementEnforcementTest#aclChangesCannotPreventSessionDirectoryCleanup`,
+> `SessionSocketRearrangementEnforcementTest#aclOnAnOrdinaryWorkspaceFileKeepsItsGrant`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#thePayloadCannotOpenItsSessionDirectoryToOtherUsers`,
+> `SessionSocketDirectoryCallerRulesEnforcementTest#sessionAttributesCannotBeChangedByThePayload`,
+> `SessionSocketDirectoryEnforcementTest#theSameUserCanPlantSocketsInsideTheDirectoryAndPassOutsideDescriptors`,
+> `SessionSocketIsolationEnforcementTest#anOutsideProcessCanConnectIntoTheDirectoryAndTalkBothWays`
+
+Profile application is checked before payload launch. The exact profile must succeed, or exit 71
+with the `execvp()` diagnostic naming `/usr/bin/true`. That execution refusal occurs after profile
+application and does not refuse an unrelated payload. Parse and sandbox-application failures refuse
+launch with the kernel's reason. No alternative profile is tried.
+
+The check has its own `request.timeouts().macOsProfileCheck()` bound, defaulting to ten seconds,
+independent of Linux root-helper waits. Its owner-only output file lives in D and is removed on
+success and failure. Timeout or interruption kills the check. An interrupted launch or check refuses
+with `SandboxLaunchInterruptedException` and keeps the thread's interrupt flag.
+
+> `SessionSocketDirectoryCallerRulesEnforcementTest#callerExecuteDenyOverTheCheckHelperDoesNotRefuseThePayloadOutsideIt`,
+> `SessionSocketDirectoryEnforcementTest#theKernelRefusedProfileFailsBeforeThePayloadRunsAndReleasesTheDirectory`,
+> `SeatbeltProfileValidatorTest#successfulCheckRemovesItsOwnerOnlyOutputFromTheRequestedDirectory`,
+> `SeatbeltProfileValidatorTest#timedOutCheckIsKilledAndItsOutputIsRemoved`,
+> `SeatbeltProfileValidatorTest#interruptedCheckRestoresTheInterruptFlagKillsTheCheckAndRemovesItsOutput`,
+> `OsSandboxedProcessLauncherWiringTest#launchUsesTheRequestsProfileCheckTimeoutAndItsOwnTemporaryDirectory`,
+> `OsSandboxedProcessLauncherWiringTest#anInterruptedLaunchRefusesAndRestoresTheThreadsInterruptFlag`
+
+Closing the session attempts to remove D and its contents without following planted symbolic links.
+A failed launch attempts the same cleanup. Filesystem cleanup can throw `UncheckedIOException` on
+close. During a failed launch, cleanup failures are suppressed on the original failure so its reason
+survives. An outside process of the same user can interfere with removal.
+
+The launch requires the system `/usr/bin/env` with `-S` and `/usr/bin/perl`. The fixed Perl monitor
+loads POSIX only from SIP-protected `/System/Library/Perl` paths. Taint mode, disabled startup files
+and explicit startup settings prevent caller Perl options from running before Seatbelt. Six
+variables that affect interpreter startup are carried as raw native arguments and restored before
+exec: `PERL_UNICODE`, `PERL_HASH_SEED`, `PERL_PERTURB_KEYS`, `PERL_BADLANG`, `PERL_SIGNALS` and `PERL_HASH_SEED_DEBUG`.
+Other inherited values are not decoded by Java. `DYLD_*` are excluded from the environment
+fidelity guarantee because protected-executable startup can filter loader settings. The kernel
+row records a direct native start, direct sandbox-exec and the full launcher. In the measured
+macOS 26.6.2 tart guest, both `DYLD_LIBRARY_PATH` and an unknown `DYLD_WARDEN_PROBE` were retained
+on all three paths. That result does not establish the same behavior on other installations.
+Native runtime settings such as `MallocStackLogging` can emit diagnostics during startup and in
+the payload. JDK-started NONE and INHERIT launches do not decode these inherited startup values. EMBEDDED
+passes a text environment map to the PTY factory, whose encoding follows that backend. Variable order,
+non-UTF-8 bytes and 800,000-byte values are covered by the runtime regressions. Transport does not
+multiply value sizes. It adds a fixed prefix below 32 KiB for an endpoint up to 1,024 bytes, plus
+argument pointers and the small neutral startup values. A direct start within that margin of the
+OS argument limit can therefore fail through warden.
+
+The monitor creates two mode-0600 FIFOs named `m<random>-in` and `m<random>-out` under the
+protected `D/m-control/`. Final profile guards refuse payload access to this directory and the
+ownership record even after caller exceptions. Cross-session P/D restrictions remain. Both sides
+open the channels and acknowledge connection before Java unlinks their names. Before exec, the
+JVM persists the native root identity and acknowledges ENROLLED. The monitor never opens the
+exec gate without that acknowledgement. Pre-OPEN startup has a bounded timeout, including FIFO
+open waits. After READY, Java captures helper identities and acknowledges OBSERVED before
+the embedded monitor can finish in response to a quick payload exit. Monitor control descriptors are close-on-exec and are not handed to the payload.
+Interpreter failure, timeout, failure to exec the wrapped command or a missing exec acknowledgement
+refuses launch with the failing step's reason. The monitor protocol uses only the FIFOs. Native runtime startup diagnostics can still reach the
+payload's streams. `PERL_HASH_SEED_DEBUG` is neutralized for the monitor and restored for the payload.
+
+For an inherited terminal or no terminal, the monitor leaves the launcher's group and forks the
+payload into its own group. The payload's parent is this monitor, rather than the JVM. It observes
+exit without reaping the root until cleanup, retaining proof that the group number belongs to the
+session. The internal `Process` wrapper reports the payload's
+pid, exit status and liveness rather than the monitor's. For an embedder-created PTY whose initial
+process is already a session leader, that process execs the payload in place, retaining
+`pid == sid == pgid`. A watcher in a separate group and a live anchor in the payload's group provide
+the control channel and group identity. Java records helper pids and birth times and excludes these
+trusted helpers from payload descendant termination. No group signal is sent after the monitor has
+reaped its identity anchor. A reaped root with no retained live member authorizes no group signal.
+
+A launch samples descendants while the payload is running and retains their ProcessHandle objects.
+An observed child remains owned after reparenting or moving into another session, and discovery
+continues from retained live children after root exit. Helper processes and their subtrees are
+excluded. The background observer waits 10 ms after each sampling pass, which is not a 10 ms
+notice guarantee. Close refreshes the retained set and stops the observer even if monitor cleanup
+fails. Embedded launches use the backend's already-retained payload handle rather than reacquiring
+it by PID.
+
+A child whose ancestry was validated while its owner was live stays retained if the owner exits
+while the remaining candidates are examined. Each match checks the retained owner's liveness;
+there is no final root-liveness check that discards already validated children. This does not
+remove the sampling gap for children that leave before any valid observation.
+
+> `validatedChildrenStayRetainedWhenTheRootExitsWhileOtherCandidatesAreExamined`
+
+> `recordedChildrenRemainOwnedAfterRootExitAndReparenting`,
+> `anOwnedOrphanCanIntroduceAnotherGenerationAfterRootExit`,
+> `helperProcessesAndTheirDescendantsAreExcludedFromOwnership`,
+> `endedRootHandlesDoNotDiscoverTreesAfterPidReuse`,
+> `candidatesAreNotAdoptedIfTheirOwnerEndsDuringDiscovery`,
+> `theBackgroundObserverCapturesChildrenWithoutCallerSnapshots`,
+> `discoveryFailureKeepsKnownHandlesReadableAndIsReportedWhenClosing`
+
+The closing loop waits at least 50 ms between its own descendant refreshes. The monitor loop uses a 10 ms control-poll wait, with additional scheduling and signalling latency. Java waits in steps up to 1 ms and polls retained
+handles every 5 ms. Initially observed
+descendants receive SIGTERM and their parent gets up to 100 ms of the same grace period to reap
+them. The root then receives SIGTERM. After the remaining grace, the resident monitor signals the
+group with SIGKILL and Java independently forces every retained handle. A group-signal failure
+cannot skip those forces or their waits. Forces remain ordered after the group request, so an
+unresponsive monitor can delay them by the 10 s control timeout. Later failures are suppressed on the first. A zombie-only
+group's EPERM is benign. A transient EPERM is rechecked for up to 50 one-millisecond waits against
+the retained, unreaped identity before it is reported as a signal failure. Forced termination has
+a fresh grace period for its final wait. Group signalling at close requires no new process.
+
+The closing-thread CPU bound of 100 ms per one-second stubborn grace applies to one concurrently
+live descendant. It is not a bound for 200 descendants. The quick-exit regression allows less than
+30 ms median polling overhead. The teardown-only control bounds its own descendant refreshes to
+ten during a quarter-second grace and gives forced termination a new wait after the graceful
+deadline. The independent launch observer is outside those scan and CPU counts.
+Timing rows must run without a competing VM workload. A stopped monitor can add two 10 s control
+waits to close, plus configured grace periods. A descendant scan can miss a process that reparents
+and leaves the group between scans. The previous teardown-only random-phase measurement reached
+an always-seen threshold of about 60 ms. It does not establish a notice bound for the launch
+observer. Later kernel runs left detached children alive with 27.63 ms and 30.66 ms manifest
+visibility before root release. A subsequent passing run does not close that sampling gap.
+
+Each validated descendant becomes readable immediately, before the rest of its scan completes.
+A concurrent cleanup read therefore retains already-validated children even when another candidate
+blocks the active discovery pass. This does not discover a child whose ancestry vanished before
+any validation. The measured sampling gap remains. A kernel rerun after this change again left
+a detached child alive after a 27.85 ms manifest-visibility window.
+
+> `MacOsPayloadDescendantsTest#validatedChildrenArePublishedBeforeTheRemainingScanFinishes`
+
+Retained-handle sampling alone misses a descendant that reparents and leaves the group before
+observation. Close and force termination now also use a birth-filtered 64-bit Seatbelt signature
+scan, covering that missing ancestry within the documented probability and UID scope. Native
+cleanup precedes removal of D. Failure preserves ownership evidence for retry. A refused launch
+after payload start uses the same termination procedure. See
+[session ownership and recovery](macos-session-ownership.md) for the exact predicate, native-access
+requirement, bounded cleanup, measured private ABI and kernel regressions.
+
+> `SessionSocketRuntimeEnforcementTest`,
+> `SessionSocketMonitorChannelsEnforcementTest`,
+> `SessionSocketMonitorLifetimeEnforcementTest`,
+> `SessionGroupFailureTest`,
+> `SessionSocketCrossJvmEnforcementTest#closeEndsEveryDescendantItCanSee`,
+> `SessionSocketCrossJvmEnforcementTest#observedChildrenThatLeaveTheGroupAreStoppedAfterRootExit`,
+> `SessionSocketCrossJvmEnforcementTest#thePayloadLeadsItsOwnGroupAndClosingItLeavesTheLauncherJvmAlive`,
+> `SessionSocketCrossJvmEnforcementTest#perlStartupOptionsCannotRunBeforeSeatbeltAndStillReachThePayload`,
+> `SessionSocketCrossJvmEnforcementTest#theDiagnosticsFailureAfterThePayloadStartedLeavesNoDescendantAlive`,
+> `SessionSocketProcessTeardownEnforcementTest#closeOfTheStubbornSessionCostsLessThanOneTenthOfOneCoreOnTheClosingThread`,
+> `MacOsProcessGroupTest#theQuarterSecondGraceLimitsFullDescendantDiscoveryToTenScans`
+
+### Interactive terminals
+
+| Mode | Job control | Public embedded control |
+| --- | --- | --- |
+| NONE | Does not handle a terminal or pass stops | Absent |
+| INHERIT | Ctrl-Z / fg in the external shell | Absent |
+| EMBEDDED | Embedder owns the PTY. Stops never suspend the external JVM job | Observed state and group resume. Inner fg needs `same-sandbox`, the default session scope after V7 |
+
+The [embedded terminal-control contract](embedded-terminal-control.md) adds public stop observation
+and continuation. The direct rows pass in Tart and all six focused rows pass in Lima. macOS
+inner-shell fg remains red on this pre-V7 self-only base. The identified fast-fg INHERIT
+regression has a measured fix and ten passing forced-race repetitions. After V7, the public
+launcher uses the package-private decided service
+settings with `same-sandbox` for every session in every terminal mode. The scope allows signals
+to payload descendants and excludes other sessions and outside processes, including the monitor
+and anchor. It is independent of terminal mode and introduces no public signal-grant option. The old
+external-fg EMBEDDED measurements are retained as evidence of intentionally unsupported behavior.
+
+`SandboxLaunchRequest.terminalMode()` chooses the terminal contract. The default is NONE, even
+when the JVM itself has a terminal. NONE detaches the payload into a new session, retains pipe stdin and log stdout/stderr, never opens
+`/dev/tty`, and does not propagate payload stops to the launcher. INHERIT needs a controlling
+terminal and terminal descriptors 0, 1 and 2. Failure to open or query it refuses launch with the
+reason. `MacOsMonitorHostTest#unexpectedTerminalOpenFailuresRefuseInsteadOfFallingBackToHeadless`
+injects EACCES and checks refusal before exec, with a NONE control that still executes. Its streams
+are inherited directly and `logFile` is optional and unused.
+
+EMBEDDED uses the public `embeddedTerminal(EmbeddedTerminalStarter)` builder method. The callback
+receives an immutable `EmbeddedTerminalLaunch` with the complete prepared command, environment
+and working directory, and starts it with the embedder's PTY backend. On macOS its initial process
+must be a session leader with terminal descriptors 0–2. The payload execs in that leader and keeps
+`pid == pgid == sid`. The embedder owns PTY streams and resize delivery. The kernel rows exercise
+this public API with a forkpty backend exposing PID without toHandle(), and start Vim and less
+directly in both terminal modes. Warden retains the native process handle itself.
+
+`allowOwnPtyReadingUsersTerminals(true)` remains independent of terminal attachment and defaults
+to false. macOS refuses enabled requests in NONE, INHERIT and EMBEDDED before starting the proxy,
+creating a session directory, generating/loading a profile or calling either process backend.
+No safe terminal-isolation model has been measured. The API preserves the accepted cost of reading
+and consuming other terminals' input, but that consent does not authorize writes or terminal control
+affecting outside sessions. Linux private devpts is unaffected by this refusal.
+
+> `MacOsOwnPtyRefusalTest#refusesBeforeStartingProxyPreparingSessionLoadingProfileOrCallingAnyBackend`,
+> `MacOsOwnPtyRefusalEnforcementTest`
+
+The original implementation and its unchanged own-PTY tests remain on `experiment/macos-own-pty`
+at `5ba6f7c`. That ref must not be merged or released. Its deny set is a snapshot and fails V13
+for later terminals. Generator tests still describe all six mode/option profiles. Enabled macOS
+profiles cannot be reached through the public launcher. Enabling the option requires all six V13
+boundary cases and native own-PTY usage passing on macOS 26, ten clean loops, independent guest
+and host reviews, and an operator release decision. This is a temporary refusal, not a claim that
+Darwin cannot support a safe model.
+
+The profile's terminal policy is selected solely by the request's mode and option. Device bindings
+are launch-local `sandbox-exec -D` parameters supplied by the trusted shim, with no mutable global
+terminal policy. The validator uses inert bindings. The shim changes only the parameter prefix,
+so payload arguments that happen to look like parameter values remain unchanged.
+
+> `terminalBindingsLeavePayloadArgumentsAfterTheProfilePrefixUnchanged`,
+> `theRequestSelectsTerminalClausesInAllSixCombinations`
+
+A character-device ceiling after caller filesystem clauses prevents a broad allow or filesystem
+exception from reintroducing terminal access. It includes the explicit read-data, metadata and
+xattr operations, since an exception's leaf operation can outrank a wildcard. The read ceiling
+excludes the four bootstrap devices (`/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/random`), and
+the write ceiling excludes `/dev/null`. Their bootstrap allows precede caller rules. A later
+caller deny still applies. The ceiling does not re-allow these devices after caller rules.
+Terminal permissions selected by the request follow the ceiling. The intended effect also
+restricts caller grants for other character devices. The first kernel run found that the old
+late bootstrap restoration undid all six explicit `/dev/zero` read denies. The regression retains
+that refusal as the requirement. The corrected ceiling passed all six read-deny rows and all
+twelve write-grant rows on `02c89f5`. The independent `/dev/null` bootstrap control passed too.
+These are the measured operations, not a proof for every character device. This compatibility
+consequence is recorded in the major-version notes and needs review
+alongside the kernel rows.
+
+> `devicePermissionsCannotBeReintroducedByTheCallersBroadFilesystemGrant`,
+> `anotherSessionsTerminalHasTheMeasuredAccessBeforeAndAfterLaunch` (kernel rerun pending)
+
+The preserved experimental macOS own-PTY implementation failed the release conditions.
+In all three modes, its later-terminal write triggered a tmux response and the test-owned outside
+consumer's fixed `/usr/bin/true`. The same three mode/option combinations acquired an ownerless
+later terminal. These are bounded measurements, not arbitrary-command or stock-shell execution
+claims, but the option must not ship in this form. Foreign input-injection refusal now passes all
+twelve macOS rows with successful positive controls. The release matrix runs these positive-controlled boundary cases with the option disabled in all three macOS modes.
+
+Foreground ownership is reconsidered when a background launch is brought forward. SIGTTOU is
+blocked around monitor foreground changes and the payload retains its original signal mask and
+dispositions. An INHERIT embedder must not write to the terminal, read it, or alter its modes while
+the payload is using it. In particular a payload can set TOSTOP and the kernel can then stop a JVM
+that writes to the terminal. An external STOP, a debugger, or Ctrl-Z while the JVM itself owns the
+foreground can still stop the JVM. The proxy remains inside that JVM and pauses with it.
+
+For INHERIT, a stopped root prompts a short group STOP so the interactive shell sees a stopped job.
+The independent monitor first creates an isolated resumer. Only after STOP does it release that
+resumer to watch for terminal handoff and continue the launcher group. The payload stays stopped
+while the shell owns the terminal. A CONT from the resumer alone is not evidence of `fg`:
+the monitor requires current launcher foreground ownership plus either the handoff acknowledgement
+or a CONT whose kernel-reported user-signal sender differs from the recorded resumer. The existing
+sentinel obtains that metadata through system Perl's `POSIX::SigAction` with `SA_SIGINFO`. Unknown
+senders do not supply the extra confirmation. The resumer identity survives reaping for late
+replies. The monitor's own CONT and `bg` leave
+the payload stopped. A 500 ms fallback bounds the pass-through when no job-control shell takes the
+terminal. That fallback only resumes Java and leaves the payload stopped. The fallback uses a
+monotonic deadline rather than a count of timer sleeps. A resumer fork failure refuses pass-through, reports the reason, and leaves Java running.
+The JVM can therefore emit output at a prompt while the shell still lists the job as stopped.
+A 2026-11-10 wider run exposed one INHERIT/suspend failure: the harness issued outer fg, but the
+payload recorded no CONT or next key before cleanup. A focused repeat of all 25 inherited scenarios
+passed. `63fd3f0` then reproduces a missed handoff by delaying the resumer until actual fg has
+already returned the launcher foreground. `103df76` corrects it using the sender distinction
+above. Ten forced-race launches pass on `0f867ca`, along with the wider terminal regressions.
+
+For INHERIT, terminal restoration precedes the root's exit report, so a caller can read after
+`waitFor` and before `close`. Close also restores a descendant foreground group while the payload
+still owns the terminal. Once a stop has handed the terminal to the shell, cleanup leaves the
+shell's foreground alone. A registered JVM shutdown hook requests monitor cleanup before normal
+JVM exit or SIGTERM completes. SIGKILL cannot run that hook.
+
+macOS revokes old PTY slave descriptors when their session leader exits. For EMBEDDED, the monitor
+reopens the saved device and compares its device and inode identity before restoring modes.
+A different identity is left alone. Mode comparisons exclude the kernel's PENDIN bookkeeping bit.
+Embedded `waitFor` also waits for monitor cleanup within the caller's remaining timeout. The
+monitor is a child of the embedded payload: a payload waiting for all children can block on it,
+where a direct start would report ECHILD. The `wait-all` row records this retained embedding limit.
+
+`ProcessHandle.of(pid).isAlive()` can remain true after a normally observed root exit, because the
+monitor retains the zombie as group identity until close. After monitor failure, public timed
+`waitFor` uses the retained payload handle and `exitCode` returns empty when the status is unknown.
+When CLOSED arrives while Java awaits a group-signal reply, the subsequent EOF means the group
+has ended. A probe does not need a separate ACK after acknowledged cleanup. Close still reports
+monitor failure or missing cleanup acknowledgement and attempts the other release steps. The
+existing EMBEDDED KILL/EOF tolerance still requires cleanup acknowledgement at close.
+
+> `MacOsMonitorProtocolTest#cleanupAcknowledgedWhileAwaitingTheSignalReplyEndsTheGroup`,
+> `eofWithoutCleanupAcknowledgementStillRefusesTheGroupProbeAndClose`,
+> `monitorErrorsBeforeCleanupAcknowledgementStillRefuseTheSignalAndClose`
+
+A launch needs no module beyond `java.base` to reach its first kernel tool.
+
+> `launchNeedsNoModuleBeyondTheBaseOneToReachItsFirstKernelTool`
+
+The monitor uses Darwin syscall numbers 173 (`waitid`) and 310 (`getsid`). Its waitid observation
+includes WSTOPPED, WEXITED, WNOHANG and WNOWAIT. These numbers and the siginfo layout are Darwin
+implementation assumptions, not a portable Perl interface.
+
+Linux has separate [terminal measurements](linux-terminal-measurements.md). INHERIT is refused
+because the measured shared foreground group lets Ctrl-C terminate the launcher JVM. NONE
+detaches with bwrap `--new-session`. EMBEDDED calls the same public PTY factory. Repository kernel
+rows hold attachment, direct Vim/less, signals, resize and close. The embedder supplies the PTY
+streams and window-size delivery. The optional public `EmbeddedTerminalControl` observes payload
+state and resumes its verified foreground group. The embedder chooses when to request continuation.
+See [the control contract](embedded-terminal-control.md) for native capability requirements and
+[the real-app measurements](linux-real-tui-verification.md) for direct OpenCode and Claude results.
+
+If the launcher JVM is SIGKILLed, the monitor detects control-channel EOF and forces its group.
+A reparented `setsid` child remains outside that group and can still write through its
+inherited terminal descriptor after the JVM dies. The escape regression records the surviving
+child and terminal output before trusted harness cleanup. This requires trusted process cleanup
+when the embedder needs a stronger lifetime guarantee. Java's retained-handle observer cannot run cleanup after the JVM is dead.
+This close-path fix does not extend the native monitor's coverage to every detached descendant.
+
+The JVM cannot run Java cleanup after SIGKILL. A subsequent launch using the same verified P
+now reclaims abandoned sessions and matches detached processes through the birth filter and
+64-bit signature. This is delayed recovery, not immediate termination by a dead JVM. The
+[historical fixed-pair probe](macos-process-ownership-measurements.md) produced an unrelated-policy
+false positive and was rejected. The replacement's assumptions and evidence are described in
+[session ownership and recovery](macos-session-ownership.md).
+
+The `kernel` rows exercise `(target self)` through the actual launcher. Signals to the monitor
+and embedded anchor return EPERM. An inherited payload can assign the launcher's or shell's
+foreground group and a child can join the launcher group. Group STOP stops that child while the
+launcher heartbeat continues. A successful group kill return therefore does not prove delivery
+to every member. Under this selector the payload's direct CONT to that child is also refused,
+so the trusted harness continues it. Closing a root that has joined the launcher group and killing
+its JVM are tested separately.
+
+> `SessionSocketShimEnforcementTest`,
+> `MacOsMonitorHostTest`,
+> `MacOsMonitorProtocolTest`,
+> `SessionSocketTerminalEnforcementTest#theInheritedTerminalRetainsItsForegroundModesAndJobControl`,
+> `SessionSocketTerminalEnforcementTest#anEmbedderPtyKeepsThePayloadAsSessionLeaderAndRestoresItsModes`,
+> `SessionSocketTerminalEnforcementTest#theLauncherWithoutAnyControllingTerminalStillRunsAndClosesThePayload`,
+> `SessionSocketTerminalEnforcementTest#setsidChildrenKeepInheritedTerminalDescriptorsAfterLauncherDeath`
+
+Release steps record and clear interruptions while they run, attempt every remaining release, and
+restore the flag afterward. The proxy stops before D is removed. A cleanup failure is reported after
+the remaining steps finish, and failures during an unsuccessful launch are suppressed on its original
+refusal.
+
+An interrupt of the launching thread before the handover, which is the return once the monitor
+enrolled the payload's root, refuses the launch with `SandboxLaunchInterruptedException`, whose cause
+is the interruption, and releases what the launch built, a payload already started included. The
+profile check and the monitor's handover end at the interrupt. The session directory, its ownership
+files and the proxy's start finish first, because stopping them halfway leaves files or a listener
+behind, and the launch refuses right after. An interrupt after the handover changes nothing, and the
+flag is kept either way. A `Future.cancel(true)` that lands after the handover drops the process the
+launch returned, and `CompletableFuture.cancel(true)` never interrupts its worker, so an embedder
+closes what a cancelled launch task returned.
+
+> `SeatbeltLaunchInterruptEnforcementTest#interruptBeforeTheHandoverRefusesKeepsTheFlagAndLeavesNoSessionNorPayload`,
+> `SandboxProxyInterruptionTest#theProxySharedByLinuxAndMacOsFinishesAnInterruptedStartAndKeepsTheFlagForTheLaunchToRefuse`
+
+After ordinary close, P remains and that session's D and check output are removed. SIGKILL
+of the launcher JVM runs no Java teardown. After a completed control handover the monitor forces
+the session group, but an escaped process can remain alive. P can retain the session's D or check
+output according to the point at which the JVM died. The next launch using the same
+verified P sweeps valid abandoned ownership records, skips active leases, and reclaims matching
+processes and resources. An unreadable or invalid record is retained with a diagnostic. Older
+sessions without the ownership format require separate trusted recovery.
+
+> `SessionSocketDirectoryClausesTest#closeRemovesPlantedLinksAndSubdirectoriesWithoutFollowingThemAndIsQuietTheSecondTime`,
+> `SessionSocketDirectoryLaunchReleaseTest#sessionDirectoryThatCannotBeRemovedDoesNotReplaceTheLaunchRefusal`,
+> `SeatbeltProfileValidatorTest#outputCleanupFailureIsSuppressedOnTheOriginalTimeout`,
+> `SessionSocketIsolationEnforcementTest#closeEndsAnAttachedDescendantEvenWhenItIgnoresSigterm`,
+> `SessionSocketProcessTeardownEnforcementTest#closeEndsTheDescendantThePayloadForksAfterSigterm`,
+> `SessionSocketProcessTeardownEnforcementTest#closeOfTheSessionWhoseDescendantNeedsThirtyMillisecondsAfterSigtermStaysFast`,
+> `SessionSocketProcessTeardownEnforcementTest#theMeasuredShellSleepIsExcludedFromTheCloseOverhead`,
+> `SessionSocketProcessTeardownEnforcementTest#anInterruptedCloseStillForcesTheStubbornDescendant`,
+> `OsSandboxedProcessCloseTest#everyObservedDescendantGetsItsGraceEvenWhenTheFirstHasAlreadyExited`,
+> `OsSandboxedProcessCloseTest#theProxyClosesBeforeTheSocketDirectoryIsRemoved`,
+> `SessionSocketLaunchInterruptTest#anInterruptArrivingInsideTheLaunchRefusesKeepsTheFlagAndLeavesNothingBehind`,
+> `SessionSocketLaunchInterruptTest#anObservedInterruptBeforeHandoverRefusesAndKillsAnyPayloadAlreadyStarted`,
+> `SessionSocketRearrangementEnforcementTest#closeEndsAnAlreadyDetachedDescendantBeforeRemovingItsDirectory`,
+> `SessionSocketRearrangementEnforcementTest#theNextLaunchReclaimsThePreviousLaunchersDirectoryAndProfileAfterItsDeath`
+
+The proxy route and a loopback control-plane round trip are checked with the socket grant present.
+Launch, connect and check-only costs are emitted by the kernel benchmarks, with their baselines.
+
+> `SessionSocketDirectoryEnforcementTest#theProxyRouteAndControlPlaneKeepWorkingWithTheSocketGrant`,
+> `SessionSocketDirectoryEnforcementTest#launchAndConnectCostsAreMeasuredAgainstProfilesWithoutTheGrantAndUnsandboxedSockets`,
+> `SessionSocketDirectoryEnforcementTest#profileCheckCostIsMeasuredSeparatelyFromLaunchingThePayload`
+
 ## Teardown
 
-`sandbox-exec` replaces itself with the target, so the handle a launch returns is the payload. Its
+The public handle reports the payload rather than its resident monitor. `destroy()` signals the
+root and its currently observed session descendants with SIGTERM. `destroyForcibly()` and the control-plane
+bind guard also signal the session group with SIGKILL, independently of per-handle forces, then
+attempt native signature cleanup. Close additionally waits, restores terminal state, releases the
+monitor and proxy, reaps native matches, and removes session files while holding the ownership lease.
+
+A handle that is not a session monitor's is the payload, because `sandbox-exec` replaces itself with it. Its
 descendants are not reachable through it, so each pass signals them first, listed again on every pass
 because a busy or hostile shell can fork up to the moment it is killed. A close asks the tree to stop, waits
 up to the graceful time for the direct process and every descendant it reached, and kills what is left, so a
@@ -808,19 +1389,22 @@ profile file is removed either way.
 
 ## The regex alphabet
 
-A path filter is an SBPL regex literal, so every character a path can hold is escaped where the regex
+A caller rule uses an SBPL regex literal, so every character a path can hold is escaped where the regex
 engine would read it as syntax. `*` and `?` are escaped too: a caller's wildcard never arrives as a
 character, so one that does is one a real directory name holds, and spelled live it would grant every
 sibling directory the rule never named. A double quote cannot be carried at all: the literal ends at
-the first quote and has no escape for it. The plain-string form accepts an escaped quote and is not
-used, because it eats one level of backslash, so an escaped dot there would become any character. A
-rule's reason follows a comment marker, so a reason carrying a line break is refused.
+the first quote and has no escape for it. These regex clauses do not use the plain-string form,
+because it consumes one level of backslash. The session's exact `literal` and `subpath` filters use
+plain strings through `SbplString`, which escapes quotes, backslashes and line breaks without a
+regex interpretation. A rule's reason follows a comment marker, so a line break is refused.
 
 > `readsEveryCharacterOfTheLiteralPathAsItself`,
 > `rejectsDoubleQuoteRatherThanClosingTheSbplStringLiteralEarly`,
 > `escapesBackslashesRatherThanLettingThemCollapse`,
 > `SeatbeltProfileGeneratorEnforcementTest.grantsOnlyTheDirectoryWhoseNameHoldsTheWildcardWhenTheRuleNamesItLiterally`,
-> `SeatbeltProfileGeneratorTest.rejectsReasonContainingLineBreak`
+> `SeatbeltProfileGeneratorTest.rejectsReasonContainingLineBreak`,
+> `SessionSocketDirectoryClausesTest#everyClauseReadsAsOneSbplFormNamingTheDirectoryOrOneOfItsAncestorsExactly`,
+> `SessionSocketDirectoryEnforcementTest#theSessionDirectoryPathIsQuotedAsSbplData`
 
 The control-plane bind guard answers one question: is the control-plane port listening outside loopback.
 It runs `/usr/sbin/netstat -an -p tcp` every 500 ms and decides from the left-hand columns only: `LISTEN` rows on
@@ -1023,6 +1607,20 @@ a `long` inside the launch rather than where it was set.
 > `launchFailingWhileThePayloadForksLeavesNoProcessOutsideItsSandboxAndNoProxyAccepting`,
 > `closeWhoseConsumerFailsOnTheProxyStopLeavesNothing`
 
+## Log descriptors
+
+In NONE mode the request's resolved log destination receives an exact `file-read-metadata` grant.
+This lets runtimes such as Node initialize their inherited stdout/stderr with `fstat`. It grants no
+read of the log's contents or reopening for read. Caller READ denies still refuse the metadata.
+INHERIT and EMBEDDED do not use the log and receive no such grant. Missing log files and symbolic
+links in the log destination are resolved before profile emission, without rewriting caller rules.
+
+`SeatbeltLogDescriptorEnforcementTest` separates inherited writes, descriptor metadata and access
+by name. Its explicit-deny row still writes through inherited stdout while `fstat`, `stat` and
+opening the log for read are refused. The Node rows include an unconfined positive control and
+log paths with missing leaves, linked parents and linked leaves. The inventory regression starts
+Node directly with its log outside filesystem grants.
+
 ## Claims with no test behind them
 
 - **An inherited descriptor is written without any write clause consulting it.** The log file a
@@ -1031,6 +1629,11 @@ a `long` inside the launch rather than where it was set.
   readable outside the grants, `cat` and Node reading the input file `TestProcesses.run` hands them
   while the same command opening a file beside it by name is refused. A test would hand the payload
   a writable descriptor on a file no rule names and assert it writes through it.
+- **Alternative unlink filters.** The exploratory measurement that filtering unlink only for
+  non-sockets in D leaves the swap route open is outside the repository. So is the comparison that
+  refusing unlink on outside directories or non-sockets closes the socket route at the cost of
+  ordinary workspace rename and deletion. A repository regression would compare those profiles
+  with delivering swap controls, the payload's own unlink and rebind, and ordinary workspace edits.
 - **The host, service, protocol and timezone tables.** Only the TLS root store is held among the
   configuration entries. A test would resolve a service name inside the sandbox and assert it
   answers, with the entry removed as the control.
@@ -1044,9 +1647,11 @@ a `long` inside the launch rather than where it was set.
   system resolver reaches no name server, that the `localhost` remote filter's address is enforced,
   and that bind without inbound refuses connections are not. A test would need an origin off the
   machine, or a name server the guest's resolver sends a domain to.
-- **The terminal write grant, read and write on `/dev/tty` and `/dev/ptmx`, and the rest of
-  `sysctl-read`.** A test would write to another terminal this user owns, and reopen `/dev/tty` for
-  reading, and assert what happens.
+- **Terminal grants depend on the launch request.** NONE without the option has none. INHERIT and
+  EMBEDDED bind to their supplied devices and `/dev/tty`. Enabled own-PTY requests are refused
+  before profile generation. The internal experimental profile retains allocation clauses. The [verification handoff](macos-terminal-verification.md)
+  separates measured cases from outstanding cases, including terminal responses and ownerless
+  terminal control. The whole of `sysctl-read` remains granted without a narrowing measurement.
 - **What stays open about other processes and the machine**, and that `dlopen` runs what EXECUTE
   does not cover. A test would read each inside, with the same read outside as the control, and for
   hsperfdata once more with `-XX:-UsePerfData`.
@@ -1079,10 +1684,6 @@ a `long` inside the launch rather than where it was set.
 - **The Command Line Tools shim starting the installer outside the sandbox.** The gate requires the
   tools, so where it runs the shim never offers the installer, and a test of it could not fail. A
   test would need a machine without the tools and assert no installer starts.
-- **node aborts at startup when its log file lies outside the grants.** `fstat` on the inherited
-  log descriptor is refused. `nodeStartsWhenTheLogFileLiesOutsideTheGrants` holds the expected
-  behaviour and fails on macOS while this stands, see
-  [real-kernel-validation.md](real-kernel-validation.md).
 - **That Java takes its temporary directory from `TMPDIR`.** The temporary-directory case hands Java
   the property as well, so the variable alone is never tried. A test would run Java with the
   variable only.
@@ -1122,5 +1723,50 @@ a `long` inside the launch rather than where it was set.
   launcher session only. The decided target is `same-sandbox`, so nothing ships with `others`. A test
   would signal a sibling under a byte-identical profile and an unsandboxed process from a bare
   `sandbox-exec` under `(target others)`, with the launcher session as the control.
-- **The launcher fails closed on a platform that is neither macOS nor Linux.** A test would spoof the
-  platform string to a third value and assert the establishment failure.
+
+Unsupported systems are checked by `UnsupportedPlatformLaunchTest`: Windows, FreeBSD and an
+unknown system refuse through the launch API before profile preparation, validation or process
+start. The temporary resource directory remains empty. This is a host boundary check, not a claim
+of support for those systems.
+
+### Terminal mutation checks
+
+The terminal and protocol regressions are executable repository tests. The round 7 checks ran
+against the system interpreter on the host and through the real launcher in the macOS guest.
+The PTY backend exposes `pid()` but deliberately leaves `toHandle()` unsupported. Embedded rows
+start with echo disabled, so terminal state comparisons include a non-default saved setting.
+
+The 27 old surviving mutations have the following checks. A mutation kill below means a failing
+test after successful compilation, with the unmodified test passing. The failures include
+behavioral assertions and unexpected runtime exceptions. Compilation failures are not counted. All 25
+non-equivalent old survivors were killed. The adapted P22 edit skips both embedded restoration
+paths and fails 11 of the 14 embedded rows, against a passing 14-row baseline.
+
+| Old mutation | Regression or classification |
+|---|---|
+| P9 | `SessionSocketTerminalEnforcementTest`: suspended Python compares its modes after CONT. Vim also resumes |
+| P13 | Embedded `anchor-ended`: an instrumented native kill spy sees no group KILL after anchor death |
+| P16, P17 | `MacOsMonitorHostTest#terminalSignalsDoNotKillTheIndependentMonitor`: actual TERM, INT and QUIT |
+| P21 | Embedded `helper-hup`: trusted backend sends HUP to its own anchor and checks that it stays live |
+| P22 | The old edit falls through to the shared restoration path and is now equivalent. Skipping both embedded restoration paths is checked separately |
+| P24 | Embedded `inode-mismatch`: replace the saved identity and verify that the native setattr path is skipped |
+| P25 | `MacOsMonitorHostTest#initialLibraryPathsCannotReplaceTheMonitorsSystemPosixModule`: planted POSIX module in a private `-I` directory, with an executing control |
+| P29 | `MacOsMonitorProtocolTest#invalidControlHandoverNeverExecutesThePayload` |
+| P31 | Embedded helper descriptors are checked with lsof: 0, 1 and 2 must all name `/dev/null` |
+| P33 | Equivalent: Perl closes these descriptors on exec even if the explicit close calls are omitted |
+| J1, J5, J31 | `MacOsMonitorProtocolTest#anEndedMonitorNeverAcceptsAnotherGroupSignal`, plus the dead-monitor public API row |
+| J2 | `MacOsMonitorProtocolTest#worldWritableMonitorPipesRefuseBeforePayloadHandover` |
+| J4, J27 | `MacOsMonitorProtocolTest#embeddedKillToleratesMonitorEofAndKeepsTheBackendExitStatus` |
+| J6, J7 | Protocol ERROR and missing CLOSED acknowledgement rows |
+| J8, J9 | `MacOsMonitorHostTest#deadMonitorsLeavePublicWaitAndExitStatusReadable` |
+| J10 | `MacOsMonitorProtocolTest#processTreeViewsExcludeIdentifiedHelpersEvenWhenTheyArePayloadChildren` |
+| J11 | `SessionGroupFailureTest#anEndedGroupCannotBeReopenedByBackendLiveness` |
+| J14 | `SessionGroupFailureTest#forceWaitProbesTheGroupWhileWaitingForHandles` |
+| J16 | `SessionGroupFailureTest#retainedHandleExitIsNotDelayedUntilTheNextFullTreeScan` |
+| J17 | `SessionGroupFailureTest#failureOfTheGroupSignalCannotSkipAnyForcedHandleOrTheWait` |
+| J19 | `MacOsProcessIdentityTest#reusingTheSamePidWithAnotherBirthDoesNotIdentifyTheHelper` |
+
+The identity mismatch and native-kill spy rows instrument the monitor resource only for
+observation and fault injection. They still launch through the public terminal API and the real
+sandbox. They supplement the kernel PTY inode-reallocation fact and actual helper signal rows.
+They do not claim to force the operating system to reuse a chosen live PTY identity.

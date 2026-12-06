@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
@@ -45,7 +46,8 @@ class SeatbeltProfileFileTest {
     }
 
     @Override
-    public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
+    public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+        LongConsumer enrollRoot) {
       throw new IllegalStateException("not started here");
     }
 
@@ -472,8 +474,9 @@ class SeatbeltProfileFileTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-        return WRITER.start(request, wrappedCommand, proxyUrl);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+          LongConsumer enrollRoot) {
+        return WRITER.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
       }
 
       @Override
@@ -566,8 +569,9 @@ class SeatbeltProfileFileTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-        return WRITER.start(request, wrappedCommand, proxyUrl);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+          LongConsumer enrollRoot) {
+        return WRITER.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
       }
 
       @Override

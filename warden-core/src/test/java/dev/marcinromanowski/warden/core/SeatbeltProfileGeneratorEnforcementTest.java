@@ -1178,7 +1178,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
   }
 
   @Test
-  void bootstrapGrantsTheTerminalIoctlsRawModeNeeds(@TempDir Path tempDirParameter) throws IOException {
+  void headlessBootstrapRefusesChangingModesOnAnInheritedTerminal(@TempDir Path tempDirParameter) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledTerminalProbe(tempDir);
     List<FilesystemRule> rules = List.of(runnableRule(RulePath.tree(tempDir)));
@@ -1186,28 +1186,38 @@ class SeatbeltProfileGeneratorEnforcementTest {
     SandboxExecResult result = runSandboxedOnTerminal(tempDir, rules, probe.toString());
 
     assertThat(result.output())
-        .contains("rawMode=granted");
-    assertThat(result.output())
-        .contains("lineDiscipline=granted");
+        .contains("rawMode=refused");
   }
 
   @Test
-  void keystrokeInjectionNeedsOneMoreOperationThisGeneratorCannotEmit(
+  void keystrokeInjectionRequiresBothTerminalIoctlAndHidControl(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
     Path probe = compiledTerminalProbe(tempDir);
     List<FilesystemRule> rules = List.of(runnableRule(RulePath.tree(tempDir)));
+    String terminalIoctl = "(allow file-ioctl (require-all (vnode-type CHARACTER-DEVICE) "
+        + "(regex #\"^/dev/ttys[0-9]+$\")))\n";
 
     SandboxExecResult emitted = runSandboxedOnTerminal(tempDir, rules, probe.toString());
-    SandboxExecResult secondOperationOpened = runSandboxedOnTerminalWithExtraClauses(
+    SandboxExecResult ioctlOnly = runSandboxedOnTerminalWithExtraClauses(
+        tempDir, rules, terminalIoctl, probe.toString()
+    );
+    SandboxExecResult hidOnly = runSandboxedOnTerminalWithExtraClauses(
         tempDir, rules, "(allow hid-control)\n", probe.toString()
+    );
+    SandboxExecResult bothOperationsOpened = runSandboxedOnTerminalWithExtraClauses(
+        tempDir, rules, terminalIoctl + "(allow hid-control)\n", probe.toString()
     );
 
     assertThat(emitted.output())
-        .contains("keystrokeInjection=refused");
-    assertThat(secondOperationOpened.output())
-        .contains("keystrokeInjection=granted");
+        .contains("rawMode=refused", "keystrokeInjection=refused");
+    assertThat(ioctlOnly.output())
+        .contains("rawMode=granted", "keystrokeInjection=refused");
+    assertThat(hidOnly.output())
+        .contains("rawMode=refused", "keystrokeInjection=refused");
+    assertThat(bothOperationsOpened.output())
+        .contains("rawMode=granted", "keystrokeInjection=granted");
   }
 
   @Test
@@ -1231,7 +1241,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
   }
 
   @Test
-  void bootstrapResolvesTheTerminalByNameAndRefusesListingDevicesReadingOthersOrReopeningItForReading(
+  void headlessBootstrapRefusesResolvingTerminalNamesListingDevicesAndReadingOtherDevices(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
@@ -1249,7 +1259,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
     );
 
     assertThat(named.output())
-        .contains("terminalName=/dev/tty");
+        .contains("terminalName=none");
     assertThat(listed.output())
         .contains("Operation not permitted");
     assertThat(worldReadableDevice)
@@ -1257,7 +1267,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
     assertThat(worldReadableDevice.output())
         .contains("Operation not permitted");
     assertThat(named.output())
-        .contains("terminalReopen=refused");
+        .doesNotContain("terminalReopen=granted");
   }
 
   @Test

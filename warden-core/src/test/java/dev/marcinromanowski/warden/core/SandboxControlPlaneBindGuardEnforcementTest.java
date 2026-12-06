@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -257,8 +258,9 @@ class SandboxControlPlaneBindGuardEnforcementTest {
       }
 
       @Override
-      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-        return kernel.start(request, wrappedCommand, proxyUrl);
+      public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+          LongConsumer enrollRoot) {
+        return kernel.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
       }
 
       @Override

@@ -23,8 +23,8 @@ class PayloadLoaderTest {
 
   private static final Map<String, Integer> ELF_MACHINE = Map.of("amd64", 62, "aarch64", 183);
   private static final Map<String, String> BUILT = Map.of(
-      "amd64", "e4c0a03244691e495bd902f5746d30cdb01648f5a9de70c87e701600ed565388",
-      "aarch64", "5c2833a25662c7534d08f63081ceba940a5279213c27df0dfd5557be4455d6f5"
+      "amd64", "79f1a90274bc6296eabf68bedf871ce96c3d824cf894521650423bb42616a50d",
+      "aarch64", "6b62426b4dbc85ebc2fa8f72485fa6e03fe6180798b4e2282997cf943e9d312c"
   );
   private static final int ELF_HEADER = 64;
   private static final int MACHINE_OFFSET = 18;
@@ -130,7 +130,7 @@ class PayloadLoaderTest {
     PayloadLoader built = PayloadLoader.forArch("aarch64");
     byte[] altered = built.bytes();
     altered[altered.length - 1] ^= 1;
-    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> new StubProcess(Optional.empty()))
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> new ForcedStubProcess(Optional.empty()))
         .givingTheLoader(new PayloadLoader(built.name(), altered, PayloadLoader.sha256(built.bytes())));
     SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/true")
         .sandboxRoot(root)

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 final class HoldingSeatbeltHost implements SeatbeltLaunchHost {
 
@@ -37,8 +38,9 @@ final class HoldingSeatbeltHost implements SeatbeltLaunchHost {
   }
 
   @Override
-  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl) {
-    profile.set(Path.of(wrappedCommand.get(2)));
+  public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
+      LongConsumer enrollRoot) {
+    profile.set(Path.of(SeatbeltArgv.profile(wrappedCommand)));
     held.countDown();
     try {
       release.await(HOLD_LIMIT.toSeconds(), TimeUnit.SECONDS);
@@ -46,7 +48,7 @@ final class HoldingSeatbeltHost implements SeatbeltLaunchHost {
     } catch (InterruptedException | IOException stopped) {
       throw new IllegalStateException(stopped);
     }
-    return kernel.start(request, wrappedCommand, proxyUrl);
+    return kernel.start(request, wrappedCommand, proxyUrl, socketDirectory, enrollRoot);
   }
 
   @Override
