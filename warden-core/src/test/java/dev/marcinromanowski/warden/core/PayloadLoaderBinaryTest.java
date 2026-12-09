@@ -190,6 +190,18 @@ class PayloadLoaderBinaryTest {
   }
 
   @Test
+  void terminalRoleWhoseSignalTheKernelRefusesToSetStartsNothingAndSaysSo() throws IOException {
+    assertLoadRefused(loadUnder(List.of("rt_sigaction", "1", "0", "equals", "22"), List.of(PayloadLoader.TERMINAL_ROLE, "/bin/echo",
+        "started")), 76, "a terminal signal could not be set (errno 1)");
+  }
+
+  @Test
+  void terminalRoleWhoseGroupTheKernelRefusesToMakeStartsNothingAndSaysSo() throws IOException {
+    assertLoadRefused(loadUnder(List.of("setpgid", "1", "0", "equals", "0"), List.of(PayloadLoader.TERMINAL_ROLE, "/bin/echo",
+        "started")), 77, "the payload's process group could not be made (errno 1)");
+  }
+
+  @Test
   void terminalRoleTouchesNoTerminalBeforeTheGatesByte() throws IOException {
     LoaderRun ran = load(block(), List.of(), List.of(PayloadLoader.TERMINAL_ROLE, "/bin/echo", "started"), new byte[0], "memfd",
         EVERY_SEAL, "end");
@@ -423,6 +435,14 @@ class PayloadLoaderBinaryTest {
           .hasMessage("Broken pipe");
     }
     SandboxExecResult result = TestProcesses.completed(process, LIMIT, command);
+    return new LoaderRun(result.exitCode(), result.output());
+  }
+
+  private LoaderRun loadUnder(List<String> refusedCall, List<String> finalShell) throws IOException {
+    List<String> command = new ArrayList<>(List.of("/usr/bin/env", "-i", helper("refusing")));
+    command.addAll(refusedCall);
+    command.addAll(loading(block(), finalShell, "memfd", EVERY_SEAL, "byte"));
+    SandboxExecResult result = TestProcesses.run(command);
     return new LoaderRun(result.exitCode(), result.output());
   }
 

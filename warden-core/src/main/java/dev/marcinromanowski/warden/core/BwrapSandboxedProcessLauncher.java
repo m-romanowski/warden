@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.EmbeddedTerminalState;
 import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
@@ -168,6 +169,9 @@ final class BwrapSandboxedProcessLauncher {
       process = host.start(request, argv);
       LaunchInterrupts.refuseIfInterrupted("once bwrap started");
       end = host.captureInit(process, names, sessionDiagnostics, request.timeouts());
+      Optional<ManagedEmbeddedTerminal> embedded = request.terminalMode() == TerminalMode.EMBEDDED
+          ? Optional.of(embeddedControl(process)) : Optional.empty();
+      refuseAnEmbeddedRootThatEnded(embedded, process);
       sandboxedProcess = new BwrapSandboxedProcess(
           process,
           end,
@@ -175,8 +179,7 @@ final class BwrapSandboxedProcessLauncher {
           controlPlaneRelay,
           session,
           resolvedControlPlaneUri,
-          new OuterWatch(processView, request.terminalMode() == TerminalMode.EMBEDDED ? Optional.of(embeddedControl(process))
-              : Optional.empty())
+          new OuterWatch(processView, embedded)
       );
       gate.dropTheLaunchersReader();
       sessionDiagnostics.accept("sandboxed process started pid=" + process.pid());
@@ -396,17 +399,25 @@ final class BwrapSandboxedProcessLauncher {
     return endedEmbeddedControl(process);
   }
 
+  static void refuseAnEmbeddedRootThatEnded(Optional<ManagedEmbeddedTerminal> embedded, Process outer) {
+    if (embedded.filter(control -> control.state() == EmbeddedTerminalState.EXITED)
+        .isPresent()) {
+      throw new SandboxEstablishmentException("the embedded terminal's root, bwrap pid " + outer.pid() + ", ended after warden"
+          + " captured its init and before warden let the payload go, so warden let no payload go");
+    }
+  }
+
   static ManagedEmbeddedTerminal endedEmbeddedControl(Process process) {
     try {
       if (process.isAlive() && !process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
         throw new SandboxEstablishmentException("Embedded terminal identity was lost while its backend is still running");
       }
-      return new ManagedEmbeddedTerminal(() -> dev.marcinromanowski.warden.api.EmbeddedTerminalState.EXITED,
+      return new ManagedEmbeddedTerminal(() -> EmbeddedTerminalState.EXITED,
           () -> {}, () -> false);
     } catch (InterruptedException failure) {
       Thread.currentThread()
           .interrupt();
-      throw new SandboxEstablishmentException("Interrupted waiting for an already-ended embedded terminal", failure);
+      throw LaunchInterrupts.refused("while warden waited for the backend of an embedded terminal whose root had ended", failure);
     }
   }
 

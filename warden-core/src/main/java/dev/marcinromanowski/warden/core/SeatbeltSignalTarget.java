@@ -3,8 +3,7 @@ package dev.marcinromanowski.warden.core;
 enum SeatbeltSignalTarget {
   SELF("self"),
   CHILDREN("children"),
-  SAME_SANDBOX("same-sandbox"),
-  OTHERS("others");
+  SAME_SANDBOX("same-sandbox");
 
   private final String sbplName;
 

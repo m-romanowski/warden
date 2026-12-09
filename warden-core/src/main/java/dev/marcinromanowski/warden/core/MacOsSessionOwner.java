@@ -41,7 +41,11 @@ final class MacOsSessionOwner {
       held = MacOsSessionLease.acquire(directory)
           .orElseThrow(() -> new IOException("New session ownership lock is busy"));
       MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, acl);
-      metadata.write(held);
+      MacOsSessionLease locked = held;
+      LaunchInterrupts.apartFromInterrupts(() -> {
+        metadata.write(locked);
+        return null;
+      });
       return new MacOsSessionOwner(metadata, held, kernelFactory, budget, diagnostics);
     } catch (IOException failure) {
       releaseFailedCreation(held, failure);
@@ -181,7 +185,10 @@ final class MacOsSessionOwner {
 
   private void persist() {
     try {
-      metadata.write(lease);
+      LaunchInterrupts.apartFromInterrupts(() -> {
+        metadata.write(lease);
+        return null;
+      });
     } catch (IOException failure) {
       throw new SandboxEstablishmentException("Cannot persist macOS session ownership", failure);
     }

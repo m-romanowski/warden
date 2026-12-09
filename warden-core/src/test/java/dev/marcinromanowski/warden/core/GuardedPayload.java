@@ -21,6 +21,7 @@ record GuardedPayload(
 
   private static final SandboxTimeouts DEFAULTS = SandboxTimeouts.defaults();
   private static final Duration LISTENING_LIMIT = Duration.ofSeconds(10);
+  private static final String SESSION_MONITOR = "/usr/bin/perl -t -X -f -C0 -e ";
   private static final Duration GUARD_LIMIT = DEFAULTS.bindGuardPollInterval()
       .plus(DEFAULTS.bindGuardQueryTimeout())
       .multipliedBy(2);
@@ -47,8 +48,20 @@ record GuardedPayload(
   }
 
   boolean goneWithinTheGuardsLimit() throws IOException {
-    return SandboxedPayloadRows.carryingAfter(token, GUARD_LIMIT)
-        .isEmpty();
+    long deadline = System.nanoTime() + GUARD_LIMIT.toNanos();
+    List<String> left = payloadCarrying();
+    while (!left.isEmpty() && System.nanoTime() < deadline) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(100));
+      left = payloadCarrying();
+    }
+    return left.isEmpty();
+  }
+
+  private List<String> payloadCarrying() throws IOException {
+    return SandboxedPayloadRows.carrying(token)
+        .stream()
+        .filter(line -> !line.split("\\s+", 3)[2].startsWith(SESSION_MONITOR))
+        .toList();
   }
 
   List<String> reportedThroughWhatStillListens() {

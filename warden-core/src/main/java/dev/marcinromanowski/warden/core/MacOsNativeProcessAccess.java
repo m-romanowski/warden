@@ -12,8 +12,13 @@ import java.util.UUID;
 final class MacOsNativeProcessAccess implements MacOsProcessAccess {
   private static final int BSD_WITH_UNIQUE_ID = 18;
   private static final int IDENTITY_BYTES = 192;
+  private static final int SHORT_BSD = 13;
+  private static final int SHORT_BSD_BYTES = 64;
+  private static final int UNIQUE_ID = 17;
+  private static final int UNIQUE_ID_BYTES = 56;
   private static final int UID_ONLY = 4;
   private static final int PATH_FILTER = 1;
+  private static final int NOT_PERMITTED = 1;
   private static final int NO_SUCH_PROCESS = 3;
   private final int uid;
   private final UUID boot;
@@ -103,28 +108,69 @@ final class MacOsNativeProcessAccess implements MacOsProcessAccess {
   }
 
   @Override
-  public MacOsProcessSnapshot identity(int pid) {
+  public MacOsProcessRead read(int pid) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment data = arena.allocate(IDENTITY_BYTES, Long.BYTES);
       MemorySegment state = arena.allocate(MacOsProcessCalls.CALL_STATE);
       int count = (int) MacOsProcessCalls.INFO.invokeExact(state, pid, BSD_WITH_UNIQUE_ID, 1L, data, IDENTITY_BYTES);
       int error = state.get(ValueLayout.JAVA_INT, MacOsProcessCalls.ERRNO_OFFSET);
       if (count == 0 && error == NO_SUCH_PROCESS) {
-        return null;
+        return MacOsProcessRead.gone();
+      }
+      String failure = "Cannot read macOS process identity pid=" + pid + " bytes=" + count + " errno=" + error;
+      if (count == 0 && error == NOT_PERMITTED) {
+        return readWithoutSameUserCheck(pid, failure);
       }
       if (count != IDENTITY_BYTES) {
-        throw refused("Cannot read macOS process identity pid=" + pid + " bytes=" + count + " errno=" + error);
+        return MacOsProcessRead.refused(failure);
       }
-      int returnedPid = data.get(ValueLayout.JAVA_INT, 12);
-      if (returnedPid != pid) {
-        throw refused("macOS process identity returned a different pid");
-      }
-      return new MacOsProcessSnapshot(returnedPid, data.get(ValueLayout.JAVA_INT, 20), data.get(ValueLayout.JAVA_INT, 4),
-          data.get(ValueLayout.JAVA_LONG, 152), data.get(ValueLayout.JAVA_INT, 168));
+      requirePid(data.get(ValueLayout.JAVA_INT, 12), pid);
+      return MacOsProcessRead.answered(new MacOsProcessSnapshot(pid, data.get(ValueLayout.JAVA_INT, 20),
+          data.get(ValueLayout.JAVA_INT, 4), data.get(ValueLayout.JAVA_LONG, 152), data.get(ValueLayout.JAVA_INT, 168)));
     } catch (RuntimeException | Error failure) {
       throw failure;
     } catch (Throwable failure) {
       throw refused("Cannot read macOS native process identity", failure);
+    }
+  }
+
+  MacOsProcessRead readWithoutSameUserCheck(int pid, String sameUserRefusal) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment state = arena.allocate(MacOsProcessCalls.CALL_STATE);
+      MemorySegment shortInfo = arena.allocate(SHORT_BSD_BYTES, Integer.BYTES);
+      int shortCount = (int) MacOsProcessCalls.INFO.invokeExact(state, pid, SHORT_BSD, 1L, shortInfo, SHORT_BSD_BYTES);
+      int shortError = state.get(ValueLayout.JAVA_INT, MacOsProcessCalls.ERRNO_OFFSET);
+      if (shortCount == 0 && shortError == NO_SUCH_PROCESS) {
+        return MacOsProcessRead.gone();
+      }
+      if (shortCount != SHORT_BSD_BYTES) {
+        return MacOsProcessRead.refused(sameUserRefusal + ", and its short identity read gave bytes=" + shortCount
+            + " errno=" + shortError);
+      }
+      requirePid(shortInfo.get(ValueLayout.JAVA_INT, 0), pid);
+      MemorySegment unique = arena.allocate(UNIQUE_ID_BYTES, Long.BYTES);
+      int uniqueCount = (int) MacOsProcessCalls.INFO.invokeExact(state, pid, UNIQUE_ID, 0L, unique, UNIQUE_ID_BYTES);
+      int uniqueError = state.get(ValueLayout.JAVA_INT, MacOsProcessCalls.ERRNO_OFFSET);
+      if (uniqueCount == 0 && uniqueError == NO_SUCH_PROCESS) {
+        return MacOsProcessRead.gone();
+      }
+      if (uniqueCount != UNIQUE_ID_BYTES) {
+        return MacOsProcessRead.refused(sameUserRefusal + ", and its unique identifier read gave bytes=" + uniqueCount
+            + " errno=" + uniqueError);
+      }
+      return MacOsProcessRead.withoutSameUserCheck(new MacOsProcessSnapshot(pid, shortInfo.get(ValueLayout.JAVA_INT, 36),
+          shortInfo.get(ValueLayout.JAVA_INT, 12), unique.get(ValueLayout.JAVA_LONG, 16), unique.get(ValueLayout.JAVA_INT, 32)),
+          sameUserRefusal);
+    } catch (RuntimeException | Error failure) {
+      throw failure;
+    } catch (Throwable failure) {
+      throw refused("Cannot read macOS native process identity without the same-user check", failure);
+    }
+  }
+
+  private static void requirePid(int returnedPid, int pid) {
+    if (returnedPid != pid) {
+      throw refused("macOS process identity returned a different pid");
     }
   }
 

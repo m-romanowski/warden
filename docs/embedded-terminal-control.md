@@ -4,33 +4,40 @@ The operator selected this contract: only INHERIT passes payload stops to the ex
 job. EMBEDDED retains an independent PTY owned by the embedder. Stopping a TUI there does not stop
 the JVM or its proxy. An interactive shell started inside that PTY owns its own job control and fg.
 
-The native paths have now run in assigned guests. Linux passes all six focused rows and the
-selected 88-case terminal matrix. macOS passes the four direct public-control rows. The two
-inner-shell rows fail because this pre-V7 branch still uses self-only signalling and refuses
-bash signalling its job. The missed INHERIT continuation now has a deterministic regression
-and a measured fix. The complete contract is not cleared for release. Measurements and limits
+The six `EmbeddedTerminalControlEnforcementTest` rows, four direct public-control rows and two
+inner-shell rows, pass on Linux and on macOS (Lima and tart, at `c3690e7c`). On macOS the
+inner shell continues its job because every session's signal scope is `same-sandbox`. The missed
+INHERIT continuation has a deterministic regression and a measured fix. Measurements and limits
 are below.
 
 | Mode | Stop/resume interface | Shell fg |
 | --- | --- | --- |
 | NONE | No terminal control | None |
 | INHERIT | Existing stop pass-through. No embedded control | External interactive shell, already measured |
-| EMBEDDED | Public `SandboxedProcess.embeddedTerminalControl()`. Application SIGTSTP does not stop an orphaned job group | Inner shell only. macOS job control needs the session's `same-sandbox` scope supplied by V7 |
+| EMBEDDED | Public `SandboxedProcess.embeddedTerminalControl()`. On Linux the payload leads its own group in the terminal's foreground, so Ctrl-Z stops it | Inner shell only. On macOS the session's `same-sandbox` scope lets it continue its job |
 
-In an orphaned job group, POSIX discards an application's default SIGTSTP, including OpenCode's
-signal to its own group. The TUI continues to accept input. Warden does not turn that signal into
-SIGSTOP. The embedder can run an interactive shell in its PTY for job control and use the public
-state/resume interface for verified stopped jobs. The default Linux bootstrap keeps the native
-session parent in a different group, so its direct application group is not orphaned. Its direct
-Ctrl-Z control remains separate from the deliberately orphaned OpenCode control fixture.
+On Linux warden's payload loader makes the payload's own process group under bwrap's init and gives
+it the terminal's foreground, so the payload's group is not orphaned and Ctrl-Z stops it
+(`LinuxEmbeddedGateEnforcementTest#payloadOnTheTerminalIsStoppedByControlZedAndGoesOnOnceResumedUnderaPosixShell`).
 
-The approved macOS signal scope after V7 is `same-sandbox` for every session, including NONE
+The orphaned-group row in `LinuxRealTuiEnforcementTest`,
+`openCodeIsNotStoppedAndKeepsTheForegroundAfterTheSuspendKeyInTheOrphanedControlGroup`, runs
+OpenCode without warden. It is a control of the kernel and of the launch shape, not a property of
+warden, and no warden code can turn it red. In an orphaned job group POSIX discards an
+application's default SIGTSTP, including OpenCode's signal to its own group, so the group is not
+stopped and keeps the terminal's foreground. What the application does next is its own: OpenCode
+2.4.5 leaves its alternate screen and raw mode on the key and does not return to raw mode. The row
+records that without asserting it, so another application version can differ. Warden does not turn
+that signal into SIGSTOP. The embedder can run an interactive shell in its PTY for job control and
+use the public state/resume interface for verified stopped jobs.
+
+The macOS signal scope is `same-sandbox` for every session, including NONE
 and INHERIT. It permits signalling payload children and descendants while excluding a different
 sandbox session and outside processes, including the monitor and anchor. Terminal mode does not
 select or broaden this scope. `SeatbeltServiceGrants` and `SeatbeltSignalTarget` are package-private
 implementation types. The public launcher uses `SeatbeltServiceGrants.DECIDED`, whose target is
-`SAME_SANDBOX`. There is no public signal-grant option. The current branch retains its pre-V7
-`self` policy until the operator's merge signal. The red inner-shell rows remain unchanged.
+`SAME_SANDBOX`. There is no public signal-grant option. `SeatbeltSignalTarget` holds only `SELF`,
+`CHILDREN` and `SAME_SANDBOX`, so no profile can name a wider target.
 
 `embeddedTerminalControl()` returns an Optional. Old third-party SandboxedProcess implementations
 retain its default empty result. Library-created EMBEDDED sessions expose `EmbeddedTerminalControl`:
@@ -139,8 +146,8 @@ and legacy group commands. These models and syntax/layout checks cannot establis
 - Wider macOS selection on `e939e1e`: 224 positions, 220 passed, three failed, one fish skip.
   Besides the two inner-shell failures, INHERIT/suspend issued outer fg but recorded neither
   CONT nor KEY before timeout cleanup. A separate repeat of all 25 inherited scenarios plus
-  the two signal-scope rows passed 27/27. That repeat does not erase the missed continuation;
-  that revision remained unresolved. The later forced-race correction below supersedes that status.
+  the two signal-scope rows passed 27/27. That repeat does not erase the missed continuation.
+  That revision remained unresolved. The later forced-race correction below supersedes that status.
 
 The inner-shell fixture compares exact terminal settings while bash executes a plain read after
 fg and before shell exit. This avoids measuring readline's intentional editing modes at its prompt
@@ -149,17 +156,16 @@ The earlier Claude Code/OpenCode failures are superseded by the `d58af36` bootst
 Claude `--bare` fixture. See the [real-app results](linux-real-tui-verification.md).
 These selected runs are not the complete post-merge kernel gates or the required reviews.
 
-## V7 signal-scope regression to retain
+## Signal-scope regression not yet written
 
-After the operator's merge signal, keep grants' `SeatbeltServiceGrants.DECIDED` unchanged and
-rerun both public inner-shell fg rows on both kernels. Add a package-level macOS refusal row
-that constructs the same service settings with `SeatbeltSignalTarget.SELF` and proves that
-inner fg cannot continue its job. Its same-run unconfined control must work, and the refused
-payload must remain stopped before bounded cleanup. This row uses the package-private launcher
-seam. It does not add public API, replace either public success row, or count cleanup CONT as fg.
-The default `SAME_SANDBOX` path must also retain the monitor/anchor and cross-session signal
-refusal rows. The current pre-V7 base has no `SeatbeltServiceGrants` type. This package regression
-must be added when V7 brings that type and constructor, rather than reviving mutable profile hooks.
+`SeatbeltServiceGrants.DECIDED` is the public launcher's grant, and both public inner-shell fg
+rows pass with it on both kernels. No row yet holds the refusal side: a package-level macOS row
+that constructs the same service settings with `SeatbeltSignalTarget.SELF` and shows that inner
+fg cannot continue its job, with a same-run unconfined control that works and a refused payload
+that stays stopped before bounded cleanup. It would use the package-private launcher seam, add
+no public API, replace neither public success row and count no cleanup CONT as fg. The default
+`SAME_SANDBOX` path keeps the monitor/anchor and cross-session signal refusal rows of
+`SeatbeltSignalScopeEnforcementTest`.
 
 ## Immediate foreground return correction
 
@@ -193,9 +199,19 @@ zombie even while the backend finishes draining.
 
 Six host models cover those transitions and refusals. Behind the release gate the payload runs
 only after the handover, so a native root that has already ended at the handover is a launch that
-failed before the release: it is refused and lets no payload go.
+failed before the release. The launch refuses it by name, "ended after warden captured its init
+and before warden let the payload go", and writes no byte, so the refusal does not rest on the
+byte's write failing. The kernel row ends the root through a seam after the capture, so the launch
+reaches the handover with an ended root. The cage held there before the named refusal too, in one
+run with the refusal removed that no row repeats: the row went red on its message alone, the byte's
+write failed with EPIPE and no payload went, because killing the outer bwrap ends the namespace
+through `--die-with-parent`. The named refusal makes that outcome a decision rather than a write
+failure. A root that ended before its init could be read is
+the capture's own refusal, which a second row holds.
 
-> `LinuxEmbeddedGateEnforcementTest#embeddedLaunchWhoseOuterEndedBeforeTheReleaseIsRefusedAndLetsNoPayloadGo`
+> `LinuxEmbeddedGateEnforcementTest#embeddedLaunchWhoseRootEndedAfterItsInitWasCapturedIsRefusedNamingThatEndAndLetsNoPayloadGo`,
+> `LinuxEmbeddedGateEnforcementTest#embeddedLaunchWhoseRootEndedBeforeItsInitWasCapturedIsRefusedAndLetsNoPayloadGo`,
+> `EmbeddedFastExitTest#launchWhoseEmbeddedRootEndedBeforeTheReleaseIsRefusedNamingThatEndWhileaLiveRootAndNoTerminalGoOn`
 
 ## Direct Linux application job groups
 
@@ -208,7 +224,10 @@ cannot do this inside the pid namespace, where the outer's session and group rea
 
 > `LinuxEmbeddedGateEnforcementTest`: `payloadOnTheTerminalLeadsItsOwnGroupAndHoldsTheTerminalsForegroundUnderaPosixShell`,
 > `payloadOnTheTerminalIsStoppedByControlZedAndGoesOnOnceResumedUnderaPosixShell`,
-> `payloadOnTheTerminalReadsNoStartupFileUnderaPosixShell`
+> `payloadOnTheTerminalIsStoppedByControlZedThoughItsAncestorIgnoredTheStopSignal`,
+> `payloadOnTheTerminalGetsTheJobControlSignalsAtTheirDefaultsThoughItsAncestorIgnoredThem`,
+> `payloadOnTheTerminalReadsNoInteractiveStartupFileUnderaPosixShell`,
+> `payloadOnTheTerminalReadsNoInteractiveStartupFileButTheBashEnvItsCallerGaveUnderBash`
 
 The root identity remains the backend session leader. State/resume follows the verified current
 foreground group, as it already did for inner shell jobs. The normal Linux matrix passes 93/93,

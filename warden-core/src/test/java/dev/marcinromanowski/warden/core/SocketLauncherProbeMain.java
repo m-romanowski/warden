@@ -5,6 +5,7 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.function.UnaryOperator;
 
 final class SocketLauncherProbeMain {
@@ -26,7 +27,9 @@ final class SocketLauncherProbeMain {
     OsSandboxedProcessLauncher launcher = MacOsLaunchers.of(_ -> {}, root.resolve("one/two"),
         UnaryOperator.identity());
     SandboxedProcess process = launcher.launch(builder.build());
-    Files.writeString(root.resolve("signals/payload"), Long.toString(process.pid()));
+    Path pending = root.resolve("signals/payload.next");
+    Files.writeString(pending, Long.toString(process.pid()));
+    Files.move(pending, root.resolve("signals/payload"), StandardCopyOption.ATOMIC_MOVE);
     Thread.sleep(60_000);
   }
 

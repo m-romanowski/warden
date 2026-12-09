@@ -169,7 +169,7 @@ class OsSandboxedProcessLauncherReleaseEnforcementTest {
     assertThat(controlWrote)
         .isTrue();
     assertThat(reparentedSurvivors)
-        .allMatch(count -> count > 0);
+        .containsOnly(0);
     assertThat(problems)
         .isEmpty();
     try (Stream<Path> escaped = Files.list(escape)) {

@@ -1,6 +1,7 @@
 import json,os,pathlib,pty,select,shlex,signal,subprocess,sys,termios,time
 root=pathlib.Path(sys.argv[1]);mode=sys.argv[2];command=sys.argv[3:]
-launcher=root/'lifetime-launch.sh';launcher.write_text('exec '+shlex.join(command)+'\n')
+ignores_hangup=mode=='hangup-ignored'
+launcher=root/'lifetime-launch.sh';launcher.write_text(('trap "" HUP; ' if ignores_hangup else '')+'exec '+shlex.join(command)+'\n')
 pid,master=pty.fork()
 if not pid:
     if mode=='no-shell':os.execv(command[0],command)
@@ -18,7 +19,7 @@ try:
         if not launched and b'LIFETIME_PROMPT> ' in output:
             os.write(master,(shlex.join(['/bin/bash',str(launcher)])+'\r').encode());launched=True
         events=(root/'events').read_text() if (root/'events').exists() else ''
-        if 'READY' in events and not stopped and mode!='hangup-running':
+        if 'READY' in events and not stopped and mode not in ('hangup-running','hangup-ignored'):
             os.kill(int((root/'payload.pid').read_text()),signal.SIGSTOP);stopped=True;stop_at=time.monotonic()
         if mode=='no-shell' and stopped and time.monotonic()-stop_at>.8 and not triggered:
             beat=(root/'launcher-heartbeat').read_text();time.sleep(.1)
@@ -26,7 +27,7 @@ try:
             payload_state=subprocess.check_output(['/bin/ps','-o','stat=','-p',(root/'payload.pid').read_text()],text=True).strip()
             assert 'T' in payload_state,payload_state
             (root/'close').touch();triggered=True
-        if mode.startswith('hangup') and 'READY' in events and (mode=='hangup-running' or (stopped and time.monotonic()-stop_at>.2)) and not triggered:
+        if mode.startswith('hangup') and 'READY' in events and (mode in ('hangup-running','hangup-ignored') or (stopped and time.monotonic()-stop_at>.2)) and not triggered:
             os.close(master);master=None;triggered=True
         if mode=='shell-exit' and stopped and os.tcgetpgrp(master)==pid and not triggered:
             os.write(master,b'exit\rexit\r');triggered=True
@@ -42,7 +43,9 @@ try:
                 living[name]=bool(state and not state.startswith('Z'))
         if not any(living.values()) or time.monotonic()>until:break
         time.sleep(.01)
-    assert not any(living.values()),living
+    failure=(root/'launch-failure').read_text() if (root/'launch-failure').exists() else ''
+    assert not any(living.values()),(living,failure)
+    if ignores_hangup:assert (root/'closed').exists() and not failure,failure
     if mode=='no-shell':
         after=termios.tcgetattr(master);original[3]&=~termios.PENDIN;after[3]&=~termios.PENDIN
         assert original==after,(original,after)

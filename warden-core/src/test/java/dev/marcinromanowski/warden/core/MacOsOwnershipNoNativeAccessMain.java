@@ -30,9 +30,12 @@ final class MacOsOwnershipNoNativeAccessMain {
           .contains("native access"), expected.toString());
     }
     MacOsOwnershipFixtures.require(!Files.exists(executed), "Payload executed before native capability validation");
-    try (var sessions = Files.list(ownTemporary.resolve(LauncherSessionDirectory.NAME))) {
-      MacOsOwnershipFixtures.require(sessions.findAny()
-          .isEmpty(), "Refused launch retained ownership resources");
+    Path sessionsParent = ownTemporary.resolve(LauncherSessionDirectory.NAME);
+    if (Files.exists(sessionsParent)) {
+      try (var sessions = Files.list(sessionsParent)) {
+        MacOsOwnershipFixtures.require(sessions.findAny()
+            .isEmpty(), "Refused launch retained ownership resources");
+      }
     }
     System.out.println("NATIVE_ACCESS_REFUSED_BEFORE_EXEC");
   }

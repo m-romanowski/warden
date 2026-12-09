@@ -8,7 +8,12 @@ interface MacOsProcessAccess {
 
   List<Integer> ownUserProcesses();
 
-  MacOsProcessSnapshot identity(int pid);
+  MacOsProcessRead read(int pid);
+
+  default MacOsProcessSnapshot identity(int pid) {
+    return read(pid)
+        .sameUserIdentity();
+  }
 
   int sandboxed(int pid);
 

@@ -314,7 +314,7 @@ class SeatbeltProfileFileEnforcementTest {
       holding.release.countDown();
 
       assertThat(reported)
-          .contains("temporary swap ran", "profile append refused", "place rename refused", "sibling rename ran");
+          .contains("temporary swap refused", "profile append refused", "place rename refused", "sibling rename ran");
       assertThat(launchedB.get(LIMIT.toSeconds(), TimeUnit.SECONDS))
           .startsWith("launched");
       assertThat(holding.readAtTheStart.get())
@@ -597,8 +597,7 @@ class SeatbeltProfileFileEnforcementTest {
     }
     List<String> descriptors = Files.readAllLines(root.resolve("descriptors"));
 
-    assertThat(noting.command.get()
-        .get(1))
+    assertThat(SeatbeltArgv.flag(noting.command.get()))
         .isEqualTo("-f");
     assertThat(descriptors)
         .contains(String.valueOf(Files.getAttribute(own, "unix:ino")))
@@ -645,6 +644,68 @@ class SeatbeltProfileFileEnforcementTest {
     } finally {
       Files.deleteIfExists(profile);
       removeTree(own);
+    }
+  }
+
+  @Test
+  void payloadGrantedItsTemporaryDirectorySeesAnotherSessionsOwnershipNamesAndReadsNoneOfTheirBytes() throws Exception {
+    Path scratch = scratchParameter.toRealPath();
+    Path root = Files.createDirectories(scratch.resolve("root"));
+    Path victimRoot = Files.createDirectories(scratch.resolve("victim"));
+    Path temporary = UserTemporaryDirectories.ofThisUser()
+        .toRealPath();
+    Path own = Files.writeString(root.resolve("own"), "own bytes");
+    Path named = victimRoot.resolve("directory");
+    try (SandboxedProcess victim = new OsSandboxedProcessLauncher(TestHostTools.macOs())
+        .launch(SandboxLaunchRequest.command("/bin/sh", "-c", "printf '%s' \"$WARDEN_SOCKET_DIR\" > \"$0\"; exec /bin/sleep 30",
+            named.toString())
+            .sandboxRoot(victimRoot)
+            .workingDirectory(victimRoot.toFile())
+            .logFile(scratch.resolve("victim.log")
+                .toFile())
+            .filesystemRule(FilesystemRule.allow(RulePath.tree(victimRoot), "the victim's root", AccessKind.READ, AccessKind.WRITE))
+            .build())) {
+      long deadline = System.nanoTime() + LIMIT.toNanos();
+      while ((!Files.exists(named) || Files.size(named) == 0) && System.nanoTime() - deadline < 0) {
+        Thread.sleep(10);
+      }
+      Path directory = Path.of(Files.readString(named));
+      Path marker;
+      try (Stream<Path> entries = Files.list(directory)) {
+        marker = entries.filter(entry -> entry.getFileName()
+            .toString()
+            .matches("m-[0-9a-f]{32}"))
+            .findFirst()
+            .orElseThrow();
+      }
+      Path record = directory.resolve(MacOsSessionMetadata.FILE_NAME);
+      StringBuilder script = new StringBuilder("ls '" + directory + "' > names 2>&1; ls '"
+          + directory.resolve(MacOsSessionMetadata.CONTROL_DIRECTORY) + "' > control 2>&1; echo \"control $?\" > listed; ");
+      for (Path target : List.of(own, record, marker)) {
+        script.append("/usr/bin/perl -MFcntl -e 'sysopen(my $f, $ARGV[0], O_RDONLY | O_NONBLOCK) ? print \"read\\n\" : print \"$!\\n\"' '")
+            .append(target)
+            .append("' >> out; ");
+      }
+
+      launch(SandboxLaunchRequest.command("/bin/sh", "-c", script + "true")
+          .sandboxRoot(root)
+          .workingDirectory(root.toFile())
+          .logFile(scratch.resolve("payload.log")
+              .toFile())
+          .filesystemRule(FilesystemRule.allow(RulePath.tree(root), "the root", AccessKind.READ, AccessKind.WRITE))
+          .filesystemRule(FilesystemRule.allow(RulePath.tree(temporary), "the temporary directory", AccessKind.READ, AccessKind.WRITE))
+          .filesystemRule(FilesystemRule.allow(RulePath.literal(temporary), "the temporary directory itself", AccessKind.READ))
+          .build());
+
+      assertThat(Files.readAllLines(root.resolve("names")))
+          .contains(MacOsSessionMetadata.FILE_NAME, MacOsSessionMetadata.CONTROL_DIRECTORY, marker.getFileName()
+              .toString());
+      assertThat(root.resolve("listed"))
+          .hasContent("control 0");
+      assertThat(Files.readAllLines(root.resolve("out")))
+          .containsExactly("read", "Operation not permitted", "Operation not permitted");
+      assertThat(victim.isAlive())
+          .isTrue();
     }
   }
 

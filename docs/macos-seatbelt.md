@@ -369,10 +369,10 @@ package or of reflection, while every file and network grant is the caller's to 
   theirs succeeds through the proxy in either run.
 - **The signal target is `same-sandbox`.** It reaches the payload's child and a grandchild that
   called `setsid`, and neither another warden session, a second process under a byte-identical
-  profile, nor a process the test JVM started. `self` reaches none of the four, `children` misses the
-  `setsid` grandchild, and `others` misses the child yet reaches the grandchild once it has called
-  `setsid`. From a launcher session no target reaches outside it. What `others` reaches under a bare
-  `sandbox-exec` is listed below as unheld.
+  profile, nor a process the test JVM started. `self` reaches none of the four, and `children` misses
+  the `setsid` grandchild. `others` cannot be written: from a launcher session it reached another
+  warden session and a process the test JVM started, measured in a macOS 26 guest, so no profile
+  emits it.
 - **com.apple.FSEvents is not granted.** With it, Node watching a parent directory receives paths
   outside the read grants, although a native stream on `/` receives only paths inside them. The
   parent watch is what decides.
@@ -824,9 +824,6 @@ wildcard and the nine specific operations used here: `create`, `unlink`, `data`,
 specific create and unlink operations where they restrict them.
 
 > `SessionSocketProfileContractTest#everyWriteOperationTheCallerCompilerEmitsHasAnEquallySpecificSessionProtection`,
-> `MacOsUserTemporaryDirectoryTest#theProductionSourceIgnoresTheJvmTemporaryDirectoryAtItsFirstResolution`,
-> `MacOsUserTemporaryDirectoryTest#theVanishedCachedOperatingSystemDirectoryIsNotResolvedAgain`,
-> `LauncherSessionDirectoryTest#theUnconfinedReplacementAfterVerificationCanRedirectTheProfileByPath`,
 > `SessionSocketCrossJvmEnforcementTest#theSessionOfAnotherJvmCannotChangeAnotherSessionsLaunchOrReachItsSockets`,
 > `SessionSocketCrossJvmEnforcementTest#everySessionDirectoryLeavesTheSameSocketNameRoom`,
 > `SessionSocketCrossJvmEnforcementTest#theCallerExceptionCannotOverrideTheOwnDirectoryOrItsAncestorPins`,
@@ -839,7 +836,6 @@ The published `WARDEN_SOCKET_DIR` replaces inherited and caller-supplied values.
 symbolic links and the data-volume spelling to the name Seatbelt matches. Use short socket names
 directly under D, because the full pathname counts against the Unix socket address limit.
 
-> `MacOsUserTemporaryDirectoryTest#theSessionOfAnotherJvmTemporaryDirectoryProtectsTheFirstSessionsParent`,
 > `LauncherSessionDirectoryTest#theProcessUidOwnsTheDirectoryRegardlessOfTheUserNameProperty`,
 > `LauncherSessionDirectoryTest#unsignedOwnerUidsUseTheFullThirtyTwoBitRange`,
 > `LauncherSessionDirectoryTest#theParentReplacedAfterVerificationRefusesAndRemovesTheDirectoryCreatedInItsTarget`,
@@ -918,14 +914,17 @@ D and each ancestor A through the root are pinned against relocation, cloning an
 
 The payload pays for those restrictions even when a caller exception would otherwise grant the
 operation. This includes `clonefile` and recursive removal of an ancestor when the launcher's
-temporary directory is inside a writable grant. Attribute changes on the ancestors are also refused,
+temporary directory is inside a writable grant. The launcher's temporary directory is one of those
+ancestors, so a payload granted write above it can no longer rename it away or swap a link in at its
+name. Attribute changes on the ancestors are also refused,
 because making D's parent immutable or unwritable would prevent cleanup. Even a no-op `chown` or
 same-mode `chmod` on an ancestor is refused. Tools such as `rsync -a` can fail when preserving an
 ancestor's attributes. Files and directories outside P beside the pinned chain retain their ordinary grants.
 
 > `SessionSocketDirectoryEnforcementTest#anOutsideSocketStaysUnreachableByEveryNameBeforeAndAfterLaunch`,
 > `SessionSocketDirectoryCallerRulesEnforcementTest#filesAndDirectoriesBesideTheDirectoryAndItsParentKeepTheirOrdinaryGrants`,
-> `SessionSocketRearrangementEnforcementTest#ancestorCloneAndRecursiveRemovalAreRefusedWhileOrdinarySiblingsKeepTheirGrants`
+> `SessionSocketRearrangementEnforcementTest#ancestorCloneAndRecursiveRemovalAreRefusedWhileOrdinarySiblingsKeepTheirGrants`,
+> `SeatbeltProfileFileEnforcementTest#payloadThatSwapsTheTemporaryDirectoryChangesNoHeldProfileAndCannotRenameThePlaceThoughGrantedWriteAboveIt`
 
 The outside-socket matrix crosses stream connect, addressed `sendto` and `sendmsg` with sockets
 bound before and after launch. It covers absolute and relative paths, `..`, `/.vol/<dev>/<inode>`,
@@ -985,11 +984,10 @@ loads POSIX only from SIP-protected `/System/Library/Perl` paths. Taint mode, di
 and explicit startup settings prevent caller Perl options from running before Seatbelt. Six
 variables that affect interpreter startup are carried as raw native arguments and restored before
 exec: `PERL_UNICODE`, `PERL_HASH_SEED`, `PERL_PERTURB_KEYS`, `PERL_BADLANG`, `PERL_SIGNALS` and `PERL_HASH_SEED_DEBUG`.
-Other inherited values are not decoded by Java. `DYLD_*` are excluded from the environment
-fidelity guarantee because protected-executable startup can filter loader settings. The kernel
-row records a direct native start, direct sandbox-exec and the full launcher. In the measured
-macOS 26.6.2 tart guest, both `DYLD_LIBRARY_PATH` and an unknown `DYLD_WARDEN_PROBE` were retained
-on all three paths. That result does not establish the same behavior on other installations.
+Other inherited values are not decoded by Java. A request that names a `DYLD_*` variable is
+refused before anything starts, because the program that applies the sandbox would load what it
+names first. The kernel row shows a direct native start keeping both `DYLD_LIBRARY_PATH` and an
+unknown `DYLD_WARDEN_PROBE`, and the launcher refusing the same request.
 Native runtime settings such as `MallocStackLogging` can emit diagnostics during startup and in
 the payload. JDK-started NONE and INHERIT launches do not decode these inherited startup values. EMBEDDED
 passes a text environment map to the PTY factory, whose encoding follows that backend. Variable order,
@@ -999,8 +997,10 @@ argument pointers and the small neutral startup values. A direct start within th
 OS argument limit can therefore fail through warden.
 
 The monitor creates two mode-0600 FIFOs named `m<random>-in` and `m<random>-out` under the
-protected `D/m-control/`. Final profile guards refuse payload access to this directory and the
-ownership record even after caller exceptions. Cross-session P/D restrictions remain. Both sides
+protected `D/m-control/`. Final profile guards refuse the payload the bytes of these FIFOs and of the
+ownership record, and any write, link or clone of them, even after caller exceptions. Their names
+and metadata stay visible, in its own session and in another, so a walk of the temporary directory
+with `find` or `du` exits 0. Cross-session P/D restrictions remain. Both sides
 open the channels and acknowledge connection before Java unlinks their names. Before exec, the
 JVM persists the native root identity and acknowledges ENROLLED. The monitor never opens the
 exec gate without that acknowledgement. Pre-OPEN startup has a bounded timeout, including FIFO
@@ -1079,7 +1079,10 @@ Retained-handle sampling alone misses a descendant that reparents and leaves the
 observation. Close and force termination now also use a birth-filtered 64-bit Seatbelt signature
 scan, covering that missing ancestry within the documented probability and UID scope. Native
 cleanup precedes removal of D. Failure preserves ownership evidence for retry. A refused launch
-after payload start uses the same termination procedure. See
+after payload start uses the same termination procedure. A process of the user that runs a setuid
+program such as `ps` during the scan is read without the same-user check and passed over when it
+runs under another effective UID, since no member can, so the user's own commands do not fail a
+close. See
 [session ownership and recovery](macos-session-ownership.md) for the exact predicate, native-access
 requirement, bounded cleanup, measured private ABI and kernel regressions.
 
@@ -1198,7 +1201,8 @@ senders do not supply the extra confirmation. The resumer identity survives reap
 replies. The monitor's own CONT and `bg` leave
 the payload stopped. A 500 ms fallback bounds the pass-through when no job-control shell takes the
 terminal. That fallback only resumes Java and leaves the payload stopped. The fallback uses a
-monotonic deadline rather than a count of timer sleeps. A resumer fork failure refuses pass-through, reports the reason, and leaves Java running.
+monotonic deadline rather than a count of timer sleeps. A resumer fork failure refuses pass-through, reports the reason on the diagnostics line, and leaves Java running.
+The close of that session reports only its own outcome.
 The JVM can therefore emit output at a prompt while the shell still lists the job as stopped.
 A 2026-11-10 wider run exposed one INHERIT/suspend failure: the harness issued outer fg, but the
 payload recorded no CONT or next key before cleanup. A focused repeat of all 25 inherited scenarios
@@ -1207,12 +1211,84 @@ already returned the launcher foreground. `103df76` corrects it using the sender
 above. Ten forced-race launches pass on `0f867ca`, along with the wider terminal regressions.
 
 For INHERIT, terminal restoration precedes the root's exit report, so a caller can read after
-`waitFor` and before `close`. Close also restores a descendant foreground group while the payload
-still owns the terminal. Once a stop has handed the terminal to the shell, cleanup leaves the
-shell's foreground alone. A registered JVM shutdown hook requests monitor cleanup before normal
+`waitFor` and before `close`. The shell takes the terminal back once the launcher's job stops or
+ends, and a later `bg` or SIGCONT does not give it back. So the monitor watches the launcher
+group's leader (pid, pgid and start time recorded at start) in its 10 ms loop and latches "the
+launcher left" when that leader is stopped or gone. The latch clears when the leader runs as the
+terminal's owner again, as after `fg`. At the restore:
+- The payload's group or the launcher's group as owner, or any owner while no stop pass-through
+  is in progress and the latch is clear, gets the saved modes. That covers a descendant that took
+  the foreground in its own group.
+- The foreground moves back to the launcher's group only while the leader runs and the owner is
+  not the shell's group, the first group up the launcher's parent chain.
+- Otherwise the monitor touches neither. A shell owner after the launcher was killed, stopped or
+  continued in the background, or a job that shell started, keeps the terminal and its modes.
+
+What bites: a leader not found at start, as in a launch whose group leader already ended
+(`true | java ...`), leaves the state UNKNOWN, which never latches and counts as running. The guard
+then compares the owner only to the shell's own group, so a job that shell started, in its own
+group, is treated like any other owner: it gets the saved modes and the foreground moves from it to
+the launcher's group. A stop shorter than one sample can be missed. The check and the `tcsetpgrp`
+are two calls with no compare-and-set. The sandbox lets a payload set the terminal's foreground
+itself, so a payload process can take it back after any restore, until warden reaps it. A payload
+root that hands the foreground to the shell's group and then exits leaves a running launcher
+without the terminal, because the guard keeps it with the shell: ^C and ^Z reach the shell's group
+until the launcher reads and SIGTTIN stops it. A descendant can do the same after any restore, so
+this gives the payload nothing new.
+
+> `SessionSocketTerminalEnforcementTest#theRestoreLeavesTheForegroundWithTheGroupThatOwnsItOnceTheLaunchLeftIt`
+> (a shell that took the terminal back after the launcher's SIGKILL, a launcher stopped then sent to the background with
+> the shell or a shell job as owner, a payload that handed the foreground to the shell, and a launcher that reads after a
+> nested payload), `SessionSocketTerminalEnforcementTest#inheritedTerminalLimitsAreMeasuredWithRealKernelSignals`,
+> `SessionSocketTerminalEnforcementTest#launcherKilledUnderaParentWithoutJobControlLeavesTheForegroundWithThePayloadsGroup`
+> (no foreground move once the leader is gone),
+> `SessionSocketTerminalEnforcementTest#launcherStoppedOutsideaPassThroughAndBroughtBackByFgTakesTheForegroundBackFromaThirdGroupAtTheRestore`
+> (the latch clears on `fg`),
+> `SessionSocketTerminalEnforcementTest#launchWhoseGroupHasNoLeaderTakesTheForegroundBackFromThePayloadsGroupAtTheRestore`
+> (UNKNOWN counts as running).
+
+A registered JVM shutdown hook requests monitor cleanup before normal
 JVM exit or SIGTERM completes. SIGKILL cannot run that hook.
 
-macOS revokes old PTY slave descriptors when their session leader exits. For EMBEDDED, the monitor
+A hangup of the user's terminal reaches the monitor through its sentinel, which stays in the
+launcher's group, the group the shell sends SIGHUP to. The monitor then kills the payload's group,
+reaps the root and reports CLOSED, as it does for the launcher's CLOSE. A launcher that ignores or
+handles SIGHUP outlives the hangup, and its close then succeeds and stops the proxy. Before, that
+ending reported no CLOSED, so the close threw for the missing acknowledgement and kept the proxy
+under the rule for a throwing stop. The JVM then lived on the proxy's threads after its main thread
+returned, in 5 of 5 runs of a launch behind `trap "" HUP`.
+
+> `SessionSocketTerminalEnforcementTest#terminalRevocationAndShellExitReleaseThePublicLaunch` (`hangup-ignored`)
+
+macOS revokes old PTY slave descriptors when their session leader exits. The EMBEDDED root leads
+the embedder's PTY session, so its normal end both revokes the monitor's terminal and reparents the
+monitor. The traced failures show both done at the failed read, not their order. The monitor
+therefore reads the terminal's foreground only for INHERIT. There a failed read, at any pass of
+the loop until the launcher's CLOSE, ends the session the way a hangup does: the monitor kills the
+payload's group, reaps the root and reports CLOSED, so the close returns. It first sends a notice,
+which the launcher's diagnostics consumer receives as a line starting with
+`macOS session monitor: Terminal revoked`, naming when the monitor saw it: after the payload ended,
+while the payload was stopped and handed to the shell, or while the payload ran. Before, every such
+read refused, and the close threw "Terminal revoked before the launcher closed the session". That
+refusal protected nothing, since its end ran the same cleanup as the hangup's. It also reached
+launchers that had done nothing wrong: a payload that ended with status 0, a launcher stopped, sent
+to the background with `bg` and its shell then exited, refused in 5 of 5 runs, as did ^Z during the
+payload, `bg` and the shell's exit. In both the launcher's JVM was still alive 3 s after the close,
+on the proxy kept for the throwing stop. A hangup the monitor handles first still ends the session
+without that notice.
+
+> `SessionSocketTerminalEnforcementTest#terminalRevokedBeforeTheCloseEndsTheSessionAsaHangupWithaNoticeAndaCloseThatReturns`
+> (`revoked-ended`, `revoked-suspended`)
+
+The loop of an EMBEDDED monitor
+ends only when its parent is no longer the root, on a hangup or on the launcher's CLOSE. Before
+this, an ended EMBEDDED launch could answer the caller's next step with "Terminal revoked during
+stop pass-through", the INHERIT refusal's earlier wording, or leave it to its 10 s bound, in about one of
+ten runs of the terminal class
+(`SessionSocketTerminalEnforcementTest#payloadPtyCreationRequiresThePublicOptInAndNeverEnablesInputInjection`,
+`SessionSocketTerminalEnforcementTest#anotherSessionsTerminalHasTheMeasuredAccessBeforeAndAfterLaunch`). The end races
+the reparenting, so no row stages it deterministically.
+For EMBEDDED, the monitor
 reopens the saved device and compares its device and inode identity before restoring modes.
 A different identity is left alone. Mode comparisons exclude the kernel's PENDIN bookkeeping bit.
 Embedded `waitFor` also waits for monitor cleanup within the caller's remaining timeout. The
@@ -1317,7 +1393,7 @@ sessions without the ownership format require separate trusted recovery.
 > `SessionSocketLaunchInterruptTest#anInterruptArrivingInsideTheLaunchRefusesKeepsTheFlagAndLeavesNothingBehind`,
 > `SessionSocketLaunchInterruptTest#anObservedInterruptBeforeHandoverRefusesAndKillsAnyPayloadAlreadyStarted`,
 > `SessionSocketRearrangementEnforcementTest#closeEndsAnAlreadyDetachedDescendantBeforeRemovingItsDirectory`,
-> `SessionSocketRearrangementEnforcementTest#theNextLaunchReclaimsThePreviousLaunchersDirectoryAndProfileAfterItsDeath`
+> `SessionSocketRearrangementEnforcementTest#theNextLaunchReclaimsThePreviousLaunchersDirectoryAfterItsDeathAndFindsNoProfileBesideIt`
 
 The proxy route and a loopback control-plane round trip are checked with the socket grant present.
 Launch, connect and check-only costs are emitted by the kernel benchmarks, with their baselines.
@@ -1366,18 +1442,29 @@ concurrent forced kill.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest.termRacingForcedDestroyOnMacIsHandledByNoPayloadProcessOnceTheForcedCallReturned`.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest`: `closeEndsChildIgnoringTermInsideTheSandbox`
 
-A close whose stop throws keeps what protects the host until the JVM exits: the proxy with its holds
-on the other loopback addresses and the wildcards, the budget reservation that counts them, and a
-bind guard on the control-plane port. This holds for any throw from the stop. The guard closes
-before the stop, so a kill it has begun ends before any TERM, and a new one starts on the same port
-when the stop throws. That new guard reaches only the tree it can walk, so a child macOS reparented
-away from that tree is outside it, an open gap held by no test that needs the tree read through
-libproc. A proxy that fails to stop keeps its holds and the reservation too. A launch that fails
-after its process started, and whose end of that process throws, keeps the proxy and the reservation
-the same way. When that end does not throw it has only sent a forced kill, and the proxy and the
-reservation are released without waiting for the tree to end, an open gap held by no test that also
-needs the tree read through libproc. On a close, only a stop that succeeds releases them, once. The
-profile file is removed either way.
+A close whose stop throws keeps what protects the host while the consumer's JVM lives: the proxy with
+its holds on the other loopback addresses and the wildcards, the budget reservation that counts them,
+and a bind guard on the control-plane port. This holds for any throw from the stop. Every thread they
+run on is a daemon thread, Jetty's pool and the server's and the client's schedulers included, so they
+do not keep the JVM alive: a JVM whose main thread returns after such a throw ends, and the holds end
+with it. A payload process the stop missed, a `setsid` child outside the killed group for example,
+then keeps a profile pinned to a proxy port that nothing holds any more, as it already did when the
+consumer called `System.exit` after the throw. Before, Jetty's threads were not daemon threads, so
+the JVM lived on them after its main thread returned until it was killed.
+
+> `SessionSocketTerminalEnforcementTest#consumerWhoseCloseThrowsEndsItsJvmOnceItsMainReturns`,
+> `LaunchThreadsEnforcementTest#runningSessionHoldsNoThreadThatKeepsTheConsumersJvmAlive`,
+> `SandboxProxyThreadPoolTest#startsNoThreadThatKeepsTheJvmAliveWhileItForwards`
+
+The guard closes before the stop, so a kill it has begun ends
+before any TERM, and a new one starts on the same port when the stop throws. That new guard reaches
+only the tree it can walk, so a child macOS reparented away from that tree is outside it, an open
+gap held by no test that needs the tree read through libproc. A proxy that fails to stop keeps its
+holds and the reservation too. A launch that fails after its process started, and whose end of that
+process throws, keeps the proxy and the reservation the same way. When that end does not throw it
+has only sent a forced kill, and the proxy and the reservation are released without waiting for the
+tree to end, an open gap held by no test that also needs the tree read through libproc. On a close,
+only a stop that succeeds releases them, once. The profile file is removed either way.
 
 > `OsSandboxedProcessStopFailureTest`: `closeWhoseStopOfaLivePayloadThrowsKeepsTheProxysHoldsAndItsReservation`,
 > `closeWhoseStopThrowsAfterTheDirectChildEndedKeepsTheHoldsWhileaDescendantLives`,
@@ -1427,10 +1514,13 @@ failed, and a listener seen after it as one the tree may still hold, never as on
 The question names no process because a pid list built from `ProcessHandle.descendants` loses a child that left the
 tree: after a double fork and `setsid` its parent is launchd and no descendant walk reaches it. That has a price. A
 listener on the wildcard address of that port, of any user, costs the payload its life within one poll, and it stays
-running. warden chose that because the answer carries no owner. Destroying the payload is what the guard can do without
-being able to tell, and leaving the holder alone is what it must do for the same reason. A listener that left the tree
-keeps listening after the tree is gone, and the third query's report is what the operator has. The guard keeps asking
-after the direct process exits, until `close`, because a wrapper that exits at once would otherwise end the guard.
+running. warden chose that because the answer carries no owner. Destroying the payload is what the guard can do
+without being able to tell, and leaving the holder alone is what it must do for the same reason. A payload's listener
+that left the tree ends with the destroy all the same, because the session's cleanup finds the session's processes by
+their signature and not by a walk, so the third query reports nothing listening. The same cleanup ends a child
+reparented before a failed launch. A listener of another user stays running, and the third query's report is what the
+operator has. The guard keeps asking after the direct process exits, until `close`, because a wrapper that exits at
+once would otherwise end the guard.
 
 A guard that cannot see does not end silently. A failed start, no answer within 3 s, a nonzero exit, anything on
 stderr and a missing header are no answer rather than nothing bound, whatever rows came beside them. A pipe that fills
@@ -1697,20 +1787,11 @@ Node directly with its log outside filesystem grants.
   row, which is no listener, and that connection still serves. Blind time widens all of this to the 22 s above. After the
   guard stops, on a violation once its third query has answered or on `close`, nobody asks, so a process that outlives
   `close` can bind the port later.
-- **A child that left the tree.** `destroyForcibly()`, `close()`, a failed launch and the guard reach the
-  descendants of a direct process that is alive. A double-forked child has launchd as its parent whether the direct
-  process is alive or gone, and any child of a direct process that exited before the call has too. No walk reaches
-  them, and `isAlive()` and `waitFor()` follow the direct process alone, so they report the end while it runs. The window is
-  the same for a close and for a launch that fails after its start, which closes the process it built: a child
-  forked between the walk and the kill, or between the walk and the TERM that ends its parent, is never signalled.
-  A failed launch meets it most, because the payload is still forking: on a macOS guest a few of every hundred
-  failed launches leave a payload child running, whether the failure kills the tree after one walk or closes the
-  process. A survivor keeps the payload's Seatbelt profile, which no process can drop:
-  it reads, writes and executes only what the rules grant, signals only processes of the same sandbox, and reaches
-  the network only through the proxy's loopback port, which accepts nothing once the close or the failed launch
-  has returned. It keeps the CPU, the files the rules let it write, and the control-plane port it may bind, which
-  the guard no longer watches after the close. Nothing kills it. Linux holds it by the namespace emptying out, and
-  there `isAlive()` and `waitFor()` follow the namespace's end.
+- **A child that left the tree.** A double-forked child has launchd as its parent, and `isAlive()` and `waitFor()`
+  follow the direct process alone, so they report the end while such a child runs. The session's cleanup on `close()`,
+  on a failed launch and on the guard's destroy ends it all the same, because it finds the session's processes by their
+  signature. Linux holds it by the namespace emptying out, and there `isAlive()` and `waitFor()` follow the namespace's
+  end.
 - **A payload's cleanup trap may not run on a close.** A `/bin/sh` that waits on a foreground child and is asked to
   stop together with that child and its parent, which is the order a close sends its TERMs in, can end without
   running its TERM trap, outside warden as well as through the launcher. A trap of a shell that waits with `wait` on
@@ -1718,11 +1799,6 @@ Node directly with its log outside filesystem grants.
 - **An "everyone" ACL leaves `st_mode` untouched and no portable attribute view reports it**, which is
   why the owner-reachability check over warden's state directory is Linux-only. A test would set such
   an ACL and assert the mode bits do not change.
-- **What `(target others)` reaches under a bare `sandbox-exec`.**
-  `everyAcceptedSignalTargetIsClassifiedAgainstDescendantsAndOutsideProcesses` classifies it from a
-  launcher session only. The decided target is `same-sandbox`, so nothing ships with `others`. A test
-  would signal a sibling under a byte-identical profile and an unsandboxed process from a bare
-  `sandbox-exec` under `(target others)`, with the launcher session as the control.
 
 Unsupported systems are checked by `UnsupportedPlatformLaunchTest`: Windows, FreeBSD and an
 unknown system refuse through the launch API before profile preparation, validation or process

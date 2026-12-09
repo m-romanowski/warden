@@ -1,8 +1,12 @@
 package dev.marcinromanowski.warden.core;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 final class StubMacOsProcessAccess implements MacOsProcessAccess {
   static final UUID BOOT = UUID.fromString("00000000-0000-0000-0000-000000000001");
@@ -10,6 +14,8 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   UUID boot = BOOT;
   final List<Integer> signals = new ArrayList<>();
   final List<MacOsProcessSnapshot> signalIdentities = new ArrayList<>();
+  final Map<Integer, List<MacOsProcessRead>> listedAhead = new LinkedHashMap<>();
+  final Map<Integer, Integer> sandboxAnswers = new HashMap<>();
   int sandboxQueries;
   int signatureQueries;
   int prefix = 64;
@@ -24,6 +30,8 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   boolean childAfterKill;
   boolean interruptOnStop;
   boolean neverStop;
+  boolean setuidOnStop;
+  boolean currentWithoutSameUserCheck;
   long now;
 
   @Override
@@ -34,19 +42,33 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   @Override
   public List<Integer> ownUserProcesses() {
     now += 1_000_000;
-    return current == null ? List.of() : List.of(current.pid());
+    return Stream.concat(listedAhead.keySet()
+        .stream(), current == null ? Stream.empty() : Stream.of(current.pid()))
+        .toList();
   }
 
   @Override
-  public MacOsProcessSnapshot identity(int pid) {
+  public MacOsProcessRead read(int pid) {
     now += 1_000_000;
-    return current;
+    List<MacOsProcessRead> answers = listedAhead.get(pid);
+    if (answers != null) {
+      return answers.size() > 1 ? answers.removeFirst() : answers.getFirst();
+    }
+    if (current == null) {
+      return MacOsProcessRead.gone();
+    }
+    return currentWithoutSameUserCheck ? readWithoutSameUserCheck(current) : MacOsProcessRead.answered(current);
+  }
+
+  static MacOsProcessRead readWithoutSameUserCheck(MacOsProcessSnapshot identity) {
+    return MacOsProcessRead.withoutSameUserCheck(identity,
+        "Cannot read macOS process identity pid=" + identity.pid() + " bytes=0 errno=1");
   }
 
   @Override
   public int sandboxed(int pid) {
     sandboxQueries++;
-    return 1;
+    return sandboxAnswers.getOrDefault(pid, 1);
   }
 
   @Override
@@ -107,6 +129,10 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     }
     if (dropSignatureOnStop) {
       prefix = 0;
+    }
+    if (setuidOnStop) {
+      current = new MacOsProcessSnapshot(current.pid(), 0, current.state(), current.uniqueId(), current.version());
+      currentWithoutSameUserCheck = true;
     }
   }
 

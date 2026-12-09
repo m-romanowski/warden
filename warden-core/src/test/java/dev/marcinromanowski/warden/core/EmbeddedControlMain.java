@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class EmbeddedControlMain {
+  private static final String UNIX_DOMAIN_PROXY = "proxy started unixDomainSocket=";
+
   private EmbeddedControlMain() {}
 
   public static void main(String[] arguments) throws Exception {
@@ -23,6 +25,10 @@ final class EmbeddedControlMain {
     var launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), message -> {
       if (message.startsWith("proxy started port=")) {
         publish(root, "proxy-port", message.substring(19)
+            .split(" ")[0]);
+      }
+      if (message.startsWith(UNIX_DOMAIN_PROXY)) {
+        publish(root, "proxy-socket", message.substring(UNIX_DOMAIN_PROXY.length())
             .split(" ")[0]);
       }
     });
@@ -71,6 +77,9 @@ final class EmbeddedControlMain {
               }
             }
           }
+        }
+        if (known.size() >= 2 && !Files.exists(root.resolve("identities-retained"))) {
+          publish(root, "identities-retained", "true");
         }
         primary.waitFor(Duration.ofMillis(10));
       }

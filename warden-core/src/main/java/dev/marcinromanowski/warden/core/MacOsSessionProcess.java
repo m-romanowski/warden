@@ -175,6 +175,12 @@ final class MacOsSessionProcess extends Process {
     return status;
   }
 
+  void reportNoticesTo(java.util.function.Consumer<String> notices) {
+    if (control != null) {
+      control.reportNoticesTo(notices);
+    }
+  }
+
   @Override
   public boolean isAlive() {
     if (control == null || control.embedded()) {

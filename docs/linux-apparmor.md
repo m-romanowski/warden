@@ -573,7 +573,8 @@ runtime needs and the label the kernel renders are in the unheld section.
 An interrupt of the launching thread before the byte refuses the launch with `SandboxLaunchInterruptedException`, whose
 cause is the interruption, and keeps the thread's flag. The waits warden can leave cleanly end at it: the session
 start's wait, which abandons that start as its bound does, and the capture's, which kills the init through its pidfd
-and then waits for the outer within its bound. The steps whose halfway stop would leave something behind finish first,
+and then waits for the outer within its bound, and the wait of up to 500 ms for the backend of an `EMBEDDED` terminal
+whose root ended. The steps whose halfway stop would leave something behind finish first,
 then the launch refuses and releases them: the sudo load, which is unloaded at once rather than left to a sweep, the
 writes of the session's files and the proxy's start. An interrupt after the byte changes nothing. A
 `Future.cancel(true)` that lands after the byte drops the process the launch returned, and
@@ -582,11 +583,13 @@ returned.
 
 > `LinuxLaunchInterruptEnforcementTest`: `interruptWhileTheSessionsStartIsBlockedRefusesAtOnceKeepsTheFlagAndReleasesTheSessionOnceThatStartEnds`,
 > `interruptWhileTheCaptureWaitsForAnInitRefusesAtOnceEndsTheOuterKeepsTheFlagAndLeavesNoSession`,
-> `interruptDuringTheSudoLoadLetsTheLoadEndThenRefusesUnloadsAtOnceAndKeepsTheFlag`,
-> `interruptedLaunchOfAnOuterThatNeverCarriesTheLabelIsRefusedAtOnceAsInterruptedEndsTheOuterAndKeepsTheFlag`,
-> `interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesOnlyAsInterruptedAndKeepsTheFlag`,
-> `loadCommandOnAnInterruptedThreadRunsToItsOwnEndAndKeepsTheStatusForTheLaunchToRefuse`,
-> `theProxySharedByLinuxAndMacOsFinishesAnInterruptedStartAndKeepsTheFlagForTheLaunchToRefuse`
+> `interruptWhileTheSudoLoadIsWaitedForLetsTheLoadEndThenRefusesUnloadsAtOnceAndKeepsTheFlag`, whose interrupt lands
+> while `sudo` runs the load,
+> `LaunchGateEnforcementTest`: `interruptedLaunchOfAnOuterThatNeverCarriesTheLabelIsRefusedAtOnceAsInterruptedEndsTheOuterAndKeepsTheFlag`,
+> `PayloadDeliveryEnforcementTest`: `interruptAtAnyMomentAfterTheStartOfLaunchWithLargeEnvironmentRefusesOnlyAsInterruptedAndKeepsTheFlag`,
+> `PrivilegedProcessesTest`: `loadCommandOnAnInterruptedThreadRunsToItsOwnEndAndKeepsTheStatusForTheLaunchToRefuse`,
+> `SandboxProxyInterruptionTest`: `theProxySharedByLinuxAndMacOsFinishesAnInterruptedStartAndKeepsTheFlagForTheLaunchToRefuse`,
+> `EmbeddedFastExitTest`: `interruptionWhileResolvingTheEndedBackendRefusesAsAnInterruptedLaunchAndKeepsTheFlag`
 
 One session loads three profiles as a unit: a confinement profile attached to the session's own bwrap
 copy, which lets an unprivileged bwrap build its namespaces, a capability-stripping profile stacked
@@ -804,19 +807,40 @@ own PTY, so descriptor 0 is that terminal and never carries the byte, and bytes 
 nothing go and reach the payload after it. The bridge runs the loader with `--terminal`, and once the byte came the
 loader ignores SIGTTOU, makes its own process group, gives that group the terminal's foreground with `TIOCSPGRP` on
 descriptor 0, puts TSTP, TTIN and TTOU back to their defaults and execs the shell as for `NONE`. So the payload leads a
-group in the terminal's foreground, which Ctrl-Z stops and a resume continues, under any POSIX shell, and the shell
-reads no startup file. A failure of those steps ends the loader with 76, 77 or 78. Inside the pid namespace the
-outer's session and group read as 0, so a shell's own job control cannot take the terminal there, which is why the
-loader does it.
+group in the terminal's foreground, which Ctrl-Z stops and a resume continues, under any POSIX shell, and it gets the
+three signals at their defaults even when the embedder started it with them ignored. The final shell runs with `-c`,
+not interactive, so it reads no interactive startup file: not `ENV` under a POSIX shell, not `~/.bashrc` under bash.
+bash still sources a `BASH_ENV` that the caller put into the payload's environment, as it does for `NONE`, inside the
+sandbox. A failure of those steps ends the loader with 76, 77 or 78. Inside the pid namespace the outer's session and
+group read as 0, so a shell's own job control cannot take the terminal there, which is why the loader does it.
+
+A root that ended after the capture and before the byte is refused by name, "ended after warden captured its init and
+before warden let the payload go", and no byte is written. A root that ended before its init could be read is the
+capture's refusal. Neither lets a payload go.
 
 > `LinuxEmbeddedGateEnforcementTest`: `bytesTypedOnTheTerminalBeforeTheReleaseLetNothingGoAndReachThePayloadAfterIt`,
 > `payloadOnTheTerminalHoldsNeitherTheGatesDescriptorNorTheEnvironmentsWhileItHoldsItsOwnStandardOnes`,
 > `payloadOnTheTerminalLeadsItsOwnGroupAndHoldsTheTerminalsForegroundUnderaPosixShell`,
 > `payloadOnTheTerminalIsStoppedByControlZedAndGoesOnOnceResumedUnderaPosixShell`,
-> `payloadOnTheTerminalReadsNoStartupFileUnderaPosixShell`,
-> `embeddedLaunchWhoseOuterEndedBeforeTheReleaseIsRefusedAndLetsNoPayloadGo`,
-> `terminalRoleWhoseInputIsNoTerminalStartsNothingAndSaysTheForegroundWasRefused`,
+> `payloadOnTheTerminalIsStoppedByControlZedThoughItsAncestorIgnoredTheStopSignal`,
+> `payloadOnTheTerminalGetsTheJobControlSignalsAtTheirDefaultsThoughItsAncestorIgnoredThem`,
+> `payloadOnTheTerminalReadsNoInteractiveStartupFileUnderaPosixShell`,
+> `payloadOnTheTerminalReadsNoInteractiveStartupFileButTheBashEnvItsCallerGaveUnderBash`,
+> `embeddedLaunchWhoseRootEndedAfterItsInitWasCapturedIsRefusedNamingThatEndAndLetsNoPayloadGo`,
+> `embeddedLaunchWhoseRootEndedBeforeItsInitWasCapturedIsRefusedAndLetsNoPayloadGo`,
+> `PayloadLoaderBinaryTest`: `terminalRoleWhoseInputIsNoTerminalStartsNothingAndSaysTheForegroundWasRefused`,
+> `terminalRoleWhoseSignalTheKernelRefusesToSetStartsNothingAndSaysSo`,
+> `terminalRoleWhoseGroupTheKernelRefusesToMakeStartsNothingAndSaysSo`,
 > `terminalRoleTouchesNoTerminalBeforeTheGatesByte`, `terminalRoleWithTheFinalShellGivenAsRelativePathStartsNothing`
+
+`--die-with-parent` ends an `EMBEDDED` session when the thread that forked the outer command ends, and that fork is the
+embedder's. `EmbeddedTerminalStarter` says what this asks of it: fork on the calling thread, which is warden's
+session-start thread and lives as long as the JVM, or from a helper process that ends with the JVM. A helper that outlives
+a JVM killed with `SIGKILL` keeps the session running, still confined, until the helper ends. warden does not hold this
+for any embedder by itself: a watcher inside the sandbox would be a process the payload can signal, and one outside it
+would have to stand in bwrap's place as the terminal's root and change the terminal's job control. Either way nothing
+but the next sweep removes the session's directory and policy, and the row holds that the sweep leaves nothing of either
+session (`LinuxEmbeddedJvmDeathEnforcementTest#embeddedSessionWhoseBackendEndsWithItsJvmEndsOnceThatJvmIsKilledWhileaBackendOutlivingItKeepsItRunningAndTheSweepReclaimsBoth`).
 
 Once the byte is written, a killed outer ends the init by its parent-death signal, and a launcher killed right after the
 byte leaves no process and a session the next sweep reclaims

@@ -138,8 +138,8 @@ final class SessionSocketDirectory implements AutoCloseable {
     }
     String monitorReadGuard =
         """
-        (deny file-read* file-read-data file-read-metadata file-read-xattr \
-        (require-all (subpath %s) (require-not %s) (regex #"^.*/m[^/]*$")))
+        (deny file-read-data file-read-xattr \
+        (require-all (subpath %s) (require-not %s) (regex #"^.*/m[^/]*$") (require-not (vnode-type DIRECTORY))))
         """
             .formatted(SbplString.literal(directory.getParent()
             .toString()), subpath);

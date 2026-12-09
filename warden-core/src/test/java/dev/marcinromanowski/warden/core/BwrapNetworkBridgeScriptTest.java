@@ -253,10 +253,13 @@ class BwrapNetworkBridgeScriptTest {
           for (String line : lines) {
             boolean runsPlumbing = line.contains(SOCAT.toString()) || line.contains(SLEEP.toString());
             plumbing += runsPlumbing ? 1 : 0;
-            if (runsPlumbing != line.contains(CLOSED)) {
+            boolean closesTheJobsGroup = line.equals(")" + CLOSED);
+            if (runsPlumbing != line.contains(CLOSED) && !closesTheJobsGroup) {
               outsideTheRule.add(mode + ": " + line);
             }
           }
+          assertThat(lines)
+              .containsOnlyOnce(")" + CLOSED);
           assertThat(plumbing)
               .isEqualTo(controlPlanePort.isPresent() ? 7 : 3);
           assertThat(lines.getLast())

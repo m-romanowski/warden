@@ -81,7 +81,9 @@ final class BwrapNetworkBridgeScript {
           }
         }
     );
-    script.append(")\n\n")
+    script.append(")")
+        .append(WITHOUT_THE_LOADERS_DESCRIPTORS)
+        .append("\n\n")
         .append("ready=0\n")
         .append("i=0\n")
         .append("while [ \"$i\" -lt ")

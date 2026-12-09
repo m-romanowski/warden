@@ -57,10 +57,14 @@ the public API. See [the runner and evidence limits](linux-real-tui-verification
 
 The payload loader gives the application a non-orphaned foreground group, which fixes the direct
 OpenCode SIGTSTP failure. It needs no particular shell: the final shell is `LinuxHostTools.shell`,
-which reads no startup file, and the job-control signal dispositions are the defaults at its exec.
+which runs with `-c` and reads no interactive startup file, though bash sources a `BASH_ENV` the caller
+gave, and the job-control signal dispositions are the defaults at its exec, even when the embedder
+started the terminal's root with them ignored.
 
 > `payloadOnTheTerminalLeadsItsOwnGroupAndHoldsTheTerminalsForegroundUnderaPosixShell`,
-> `payloadOnTheTerminalReadsNoStartupFileUnderaPosixShell`,
+> `payloadOnTheTerminalReadsNoInteractiveStartupFileUnderaPosixShell`,
+> `payloadOnTheTerminalReadsNoInteractiveStartupFileButTheBashEnvItsCallerGaveUnderBash`,
+> `payloadOnTheTerminalGetsTheJobControlSignalsAtTheirDefaultsThoughItsAncestorIgnoredThem`,
 > `embeddedBootstrapPreservesArgumentsWithoutReadingTheStartupFileItsEnvironmentNames`
 
 OpenCode uses `--standalone` and explicit LOCK on its private data. Claude uses supported `--bare`,
@@ -147,7 +151,13 @@ trees were archived and removed.
 
 The 26 exploratory rows above used a guest-only process factory seam. They are measurements,
 not repository regression tests and do not hold the new public terminal API. In particular they
-do not establish public EMBEDDED cleanup, JVM death, Vim suspend/resume, or terminal restoration.
+do not establish public EMBEDDED cleanup, Vim suspend/resume, or terminal restoration. JVM death
+under EMBEDDED is held by its own row: a probe JVM whose backend ends with it is killed with
+`SIGKILL` after its launch let the payload go, and within 3 s no process of the session is left.
+The same probe with a backend that outlives the JVM leaves the session running, still confined,
+which is why `EmbeddedTerminalStarter` asks the backend's fork to end with the JVM. The next sweep
+then leaves neither session nor profile
+(`LinuxEmbeddedJvmDeathEnforcementTest#embeddedSessionWhoseBackendEndsWithItsJvmEndsOnceThatJvmIsKilledWhileaBackendOutlivingItKeepsItRunningAndTheSweepReclaimsBoth`).
 The current API refuses INHERIT before starting tools because its inherited foreground group
 can deliver Ctrl-C to the JVM. The public NONE and EMBEDDED regressions above supersede the seam
 as evidence for the current launch API.

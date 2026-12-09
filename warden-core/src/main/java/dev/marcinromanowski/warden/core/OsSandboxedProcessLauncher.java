@@ -229,7 +229,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
               .macOsProfileCheck());
       LaunchInterrupts.refuseIfInterrupted("while warden checked the session's profile");
       process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path(), owner::enroll);
-      LaunchInterrupts.refuseIfInterrupted("once sandbox-exec started");
+      LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("once sandbox-exec started");
       owner.requireEnrolled();
       sandboxedProcess = OsSandboxedProcess.inSession(
           process,
@@ -241,7 +241,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
           () -> host.portListeners(request.timeouts(), checked.netstat())
       );
       diagnostics.accept("sandboxed process started pid=" + process.pid());
-      LaunchInterrupts.refuseIfInterrupted("before warden handed the payload over");
+      LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("before warden handed the payload over");
       return sandboxedProcess;
     } catch (Throwable launchFailure) {
       if (sandboxedProcess != null) {

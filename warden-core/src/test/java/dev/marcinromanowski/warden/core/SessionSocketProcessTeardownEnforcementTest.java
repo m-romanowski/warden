@@ -71,7 +71,7 @@ class SessionSocketProcessTeardownEnforcementTest {
   void closeEndsTheDescendantThePayloadForksAfterSigterm() throws Exception {
     OsSandboxedProcess session = session(
         """
-        trap 'echo trapped >> trap.log; /bin/sleep 60 & echo $! > late.pid' TERM
+        trap 'echo trapped >> trap.log; /bin/sleep 60 & echo $! > late.pid.next; /bin/mv late.pid.next late.pid' TERM
         echo > ready
         while :; do /bin/sleep 0.05; done
         """, Duration.ofSeconds(1));

@@ -38,7 +38,7 @@ For an unrelated policy fixed independently of the sampled bits, accidental agre
 64 permissions has probability `2^-64` per comparison. This bound holds even when the policy
 depends on filenames. It assumes independent random bits, not merely random names. Repeated
 independent comparisons accumulate risk. It is a probabilistic membership predicate. The scope
-is the launcher's UID. A malicious unsandboxed process of that UID can read private session data
+is the launcher's effective UID. A malicious unsandboxed process of that UID can read private session data
 and already has permission to signal that user's processes. This mechanism does not establish
 an isolation boundary against that actor. A payload cannot discard its inherited Seatbelt profile.
 
@@ -53,12 +53,39 @@ The birth filter and independently sampled 64-bit signature replace that predica
 
 ## Termination and recovery
 
-Native cleanup enumerates the launcher's UID. It sends STOP using the verified audit token,
+Native cleanup enumerates the processes whose effective UID is the launcher's. It sends STOP using the verified audit token,
 waits for a stopped state under the same unique ID, and rechecks membership and the token epoch.
 A successful STOP return alone is insufficient: an exec/CONT race can leave the process running.
 The implementation retries with a newly inspected epoch of the same kernel process until the
 bounded deadline. It then sends KILL using the acknowledged STOP token. A mismatch or later
 failure sends CONT using that same token. There is no numeric-PID fallback.
+
+A process can change its credentials between the listing and the identity read. A `ps`, `top` or
+`sudo` the user starts while a session closes is the ordinary case: the process of the user execs a
+setuid program, and the kernel then refuses the full identity read with `EPERM`, because that read
+requires the caller's effective UID. Cleanup then reads the same pid through the calls the kernel
+answers without that check, the short BSD info for the effective UID and state, then the unique
+identifier info for the unique ID and pid version. The unique ID is read last, so a unique ID equal
+to an earlier read shows that the effective UID belongs to that same process and not to one that
+reused the pid.
+- A process now under another effective UID is not a member. The listing selects by effective
+  UID, and a member cannot change its own, because a setuid program does not run under the
+  session profile. Refusing here would fail a close whenever the user happens to run `ps`.
+- A process whose second read reports the launcher's effective UID, such as a setuid program that
+  dropped its privilege between the reads, is scanned again. The cleanup deadline bounds this, and
+  the deadline error names the last process it could not decide and what was read.
+- A verified member that its stop sees under another effective UID with its unique ID refuses the
+  cleanup after CONT to its original token. A member cannot reach another effective UID, so this
+  refuses rather than counting a silent mismatch.
+- Any other failure of either read refuses, as does an `EPERM` for the enrolled root at launch,
+  where the root has not been released to exec.
+
+> `MacOsSessionReaperTest#listedProcessNowRunningUnderAnotherEffectiveUidIsSkippedAndTheMemberListedAfterItIsStillKilled`,
+> `MacOsSessionReaperTest#processReadWithoutTheSameUserCheckUnderTheLaunchersEffectiveUidIsScannedAgain`,
+> `MacOsSessionReaperTest#processThatKeepsAnsweringOnlyWithoutTheSameUserCheckIsNamedByTheDeadline`,
+> `MacOsSessionReaperTest#stoppedMemberSeenUnderAnotherEffectiveUidRefusesAndGetsItsOriginalTokenContinued`,
+> `MacOsSessionCredentialChangeEnforcementTest#launchdIsReadWithoutTheSameUserCheckUnderItsOwnEffectiveUidWhileAnOwnChildIsReadInFull`,
+> `MacOsSessionCredentialChangeEnforcementTest#cleanupScanThatListsLaunchdAheadOfTheSessionStillKillsTheSessionRoot`
 
 `destroyForcibly()` attempts this scan after the existing group and retained-handle steps. Close
 finishes the monitor, releases the proxy, then performs native cleanup before removing D. A
@@ -76,8 +103,14 @@ A second same-JVM open is rejected before opening the inode: closing any other d
 that inode could release POSIX locks. The record contains the boot identity, enrolled root,
 64 names and bits, and a profile basename field that a current launch leaves empty. It never selects an arbitrary outside path.
 The launcher reserves `m-owner-v1`, `m-control/` and its random `m-<32 hex>` marker names inside D.
-The payload cannot read or modify the record or access the monitor control directory, even
-through a broad caller filesystem grant. Other session directory and ancestor guards remain.
+The payload cannot read the bytes of the record or of the monitor's FIFOs, nor modify, link or
+clone them, even through a broad caller filesystem grant. It sees their names and metadata, in its
+own session and in another, so a walk of the temporary directory with `find` or `du` exits 0.
+Other session directory and ancestor guards remain.
+
+> `SeatbeltProfileFileEnforcementTest#payloadWalksAndCleansItsTemporaryDirectoryWhileProfileLiesBesideIt`,
+> `SeatbeltProfileFileEnforcementTest#payloadGrantedItsTemporaryDirectorySeesAnotherSessionsOwnershipNamesAndReadsNoneOfTheirBytes`,
+> `MacOsSessionOwnershipEnforcementTest`
 
 A new launch sweeps abandoned records in its verified P before creating its own D. Busy locks
 are skipped, including another JVM's active session. For an abandoned session it validates the

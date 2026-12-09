@@ -36,6 +36,32 @@ class MacOsSessionStoreTest {
   }
 
   @Test
+  void anInterruptOfTheCreatingThreadLeavesTheOwnershipRecordWrittenItsLockHeldAndTheFlagSet() throws Exception {
+    SessionSocketDirectory directory = directory();
+    MacOsSessionOwner owner;
+    boolean kept;
+    Thread.currentThread()
+        .interrupt();
+    try {
+      owner = owner(directory);
+    } finally {
+      kept = Thread.interrupted();
+    }
+    directory.own(owner);
+    try {
+      assertThat(kept)
+          .isTrue();
+      assertThat(Files.size(directory.path()
+          .resolve(MacOsSessionMetadata.FILE_NAME)))
+          .isPositive();
+      assertThat(MacOsSessionLease.acquire(directory.path()))
+          .isEmpty();
+    } finally {
+      directory.close();
+    }
+  }
+
+  @Test
   void thePendingSessionNeverOpensTheNativeBackendAndRemovesItsPairedProfile() throws Exception {
     final Path directory = abandon(false);
     Path profile;

@@ -1,6 +1,8 @@
 import fcntl,json,os,pathlib,pty,select,signal,struct,sys,termios,time
 root=pathlib.Path(sys.argv[1]);pipe_input=sys.argv[2].endswith("-pipe");mode=sys.argv[2].removesuffix("-pipe");command=sys.argv[3:]
 ready_read,ready_write=os.pipe();release_read,release_write=os.pipe()
+def publish(name,text):
+    pending=root/(name+'.next');pending.write_text(text);pending.replace(root/name)
 pid,master=pty.fork()
 if not pid:
     os.close(ready_read);os.close(release_write)
@@ -17,17 +19,17 @@ if not pid:
     os.execv(command[0],command)
 os.close(ready_write);os.close(release_read)
 assert os.read(ready_read,1)==b'R';os.close(ready_read)
-pid_file=root/'embedded.pid';pid_next=pid_file.with_suffix('.next');pid_next.write_text(str(pid));pid_next.replace(pid_file)
+publish('embedded.pid',str(pid))
 before=termios.tcgetattr(master)
-(root/'embedded-before').write_text(json.dumps(before,default=lambda value:value.hex()))
+publish('embedded-before',json.dumps(before,default=lambda value:value.hex()))
 os.write(release_write,b'G');os.close(release_write)
 observer=os.fork()
 if not observer:
-    pid_file=root/'observer.pid';pid_next=pid_file.with_suffix('.next');pid_next.write_text(str(os.getpid()));pid_next.replace(pid_file)
+    publish('observer.pid',str(os.getpid()))
     end=time.monotonic()+10
     while not (root/'closed').exists() and time.monotonic()<end:time.sleep(.01)
     after=termios.tcgetattr(master)
-    (root/'embedded-after').write_text(json.dumps(after,default=lambda value:value.hex()))
+    publish('embedded-after',json.dumps(after,default=lambda value:value.hex()))
     os.close(master)
     os._exit(0)
 start=time.monotonic();sent=False;continued=False;resized=False;status=None;anchor_killed=False;force_requested=False

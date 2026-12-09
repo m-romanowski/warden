@@ -22,6 +22,30 @@ for my $index (0..$environment_count-1) {
   else { delete $ENV{$key}; }
 }
 my $launcher_group = getpgrp();
+sub process_info {
+  my ($pid) = @_;
+  my $info = "\0" x 136;
+  return () unless syscall(336, 2, $pid, 3, 0, $info, length($info)) == 136;
+  return unpack('I30Q2', $info);
+}
+sub leader_birth {
+  my @leader = process_info($launcher_group);
+  return undef unless @leader && $leader[3] == $launcher_group && $leader[25] == $launcher_group;
+  return join(':', @leader[30, 31]);
+}
+# No leader at start leaves the state UNKNOWN, which never latches and counts as running.
+my $leader_birth = $terminal_mode eq 'INHERIT' ? leader_birth() : undef;
+my $shell_group = -1;
+if ($terminal_mode eq 'INHERIT') {
+  my $ancestor = getppid();
+  for (1..16) {
+    last if $ancestor <= 1;
+    my @process = process_info($ancestor);
+    last unless @process && $process[3] == $ancestor;
+    if ($process[25] != $launcher_group) { $shell_group = $process[25]; last; }
+    $ancestor = $process[4];
+  }
+}
 my $embedded = $terminal_mode eq 'EMBEDDED';
 my ($tty, $original_modes, $foreground, $device_name, $device_handle, $device_identity);
 my $terminal_error = '';
@@ -69,7 +93,7 @@ sub terminal {
   POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new(POSIX::SIGTTOU()), $mask) or die "Cannot block SIGTTOU: $!";
   my $error;
   eval {
-    POSIX::tcsetpgrp(fileno($tty), $group) or die "Cannot restore terminal foreground: $!" unless $embedded;
+    POSIX::tcsetpgrp(fileno($tty), $group) or die "Cannot restore terminal foreground: $!" unless $embedded || !$group;
     if ($embedded) {
       my $restore;
       if (!sysopen($restore, $device_name, 2 | 4 | 0x20000)) {
@@ -144,6 +168,10 @@ sub error_line {
   my ($error) = @_;
   send_line('ERROR ' . unpack('H*', substr($error, 0, 1024)));
 }
+sub notice_line {
+  my ($notice) = @_;
+  send_line('NOTICE ' . unpack('H*', substr($notice, 0, 1024)));
+}
 if ($terminal_error) { error_line($terminal_error); exit 127; }
 pipe(my $group_read, my $group_write) or die "Cannot establish group handshake: $!";
 pipe(my $gate_read, my $gate_write) or die "Cannot establish exec gate: $!";
@@ -217,6 +245,7 @@ my $stopped = 0;
 my $reaped = 0;
 my $reported = 0;
 my $terminal_released = 0;
+my $launcher_left = 0;
 my $buffer = '';
 my ($embedded_birth, $embedded_modes);
 sub embedded_state {
@@ -289,14 +318,41 @@ sub group_signal {
   }
   die "Cannot signal session process group: $!";
 }
+sub leader_state {
+  return 'UNKNOWN' unless defined($leader_birth);
+  my @leader = process_info($launcher_group);
+  return 'GONE' unless @leader && $leader[3] == $launcher_group && $leader[25] == $launcher_group
+    && join(':', @leader[30, 31]) eq $leader_birth;
+  return 'STOPPED' if $leader[1] == 4;
+  return 'RUNNING' if $leader[1] >= 1 && $leader[1] <= 3;
+  return 'GONE';
+}
+# The shell takes the terminal back once the launcher's job stopped or ended, and keeps it until its fg.
+sub observe_launcher {
+  my ($current) = @_;
+  my $leader = leader_state();
+  if ($leader eq 'STOPPED' || $leader eq 'GONE') { $launcher_left = 1; }
+  elsif ($leader eq 'RUNNING' && defined($current) && $current == $launcher_group) { $launcher_left = 0; }
+  return $leader;
+}
 sub restore_terminal {
   return if $terminal_released;
     if ($embedded && $owns_terminal) { terminal($launcher_group, $original_modes); }
     elsif ($owns_terminal) {
       my $current = POSIX::tcgetpgrp(fileno($tty));
-      terminal($launcher_group, $original_modes) if !$passed || $current == $group || $current == $launcher_group;
+      my $leader = observe_launcher($current);
+      my $held = defined($current) && $current > 0 && ($current == $group || $current == $launcher_group || (!$passed && !$launcher_left));
+      my $reclaim = ($leader eq 'RUNNING' || $leader eq 'UNKNOWN') && $current != $shell_group;
+      terminal($reclaim ? $launcher_group : 0, $original_modes) if $held;
     }
   $terminal_released = 1;
+}
+sub revoked {
+  my ($reason) = @_;
+  my $state = $ended ? 'after the payload ended' : $passed ? 'while the payload was stopped and handed to the shell'
+    : 'while the payload ran';
+  notice_line("Terminal revoked $state, before the launcher closed the session, so the session ended as on a hangup: $reason");
+  $hangup = 1;
 }
 sub cleanup {
   my @failures;
@@ -428,11 +484,14 @@ if (length($exec_error)) {
         $resumer = 0;
       }
     }
-    my $current = $tty ? POSIX::tcgetpgrp(fileno($tty)) : undef;
-    die "Terminal revoked during stop pass-through: $!" if $tty && (!defined($current) || $current < 0);
+    # EMBEDDED never reads the terminal here, because its root leads the PTY session and the root's end revokes it.
+    my $current = $tty && !$embedded ? POSIX::tcgetpgrp(fileno($tty)) : undef;
+    if ($tty && !$embedded && (!defined($current) || $current < 0)) { revoked($!); last; }
+    observe_launcher($current) if $tty && !$embedded;
     if (!$embedded && !$ended && $stopped && !$passed && !$owns_terminal && defined($current) && $current == $launcher_group) {
       # A launch that began with & has now been brought to the foreground.
       $owns_terminal = 1;
+      $launcher_left = 0;
       terminal($group, $original_modes);
       group_signal('CONT');
     } elsif (!$embedded && !$ended && $owns_terminal && $stopped && !$passed && !$stop_refused
@@ -445,7 +504,7 @@ if (length($exec_error)) {
       if (!defined($resumer)) {
         my $reason = "Stop pass-through refused because resumer fork failed: $!";
         close($resume_read); close($resume_write); close($resume_gate); close($release_resume);
-        error_line($reason);
+        notice_line($reason);
         $stop_refused = 1;
         next;
       }
@@ -480,6 +539,7 @@ if (length($exec_error)) {
     }
     if ($passed && ($handoff_observed || $external_continue) && !$ended && $current == $launcher_group) {
       terminal($group, $payload_modes);
+      $launcher_left = 0;
       group_signal('CONT');
       $passed = 0;
     }
@@ -521,6 +581,7 @@ if (length($exec_error)) {
     }
   }
   cleanup();
+  send_line('CLOSED') if $hangup;
 };
 if ($@) {
   my $error = $@;

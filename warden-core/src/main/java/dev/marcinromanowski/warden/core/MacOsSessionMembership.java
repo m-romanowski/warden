@@ -18,9 +18,13 @@ final class MacOsSessionMembership {
     if (!sameBoot) {
       return new MacOsSessionObservation(null, MacOsSessionMatch.NONE);
     }
-    MacOsProcessSnapshot before = kernel.identity(pid);
+    MacOsProcessRead first = kernel.read(pid);
+    MacOsProcessSnapshot before = first.observedIdentity();
     if (before == null || before.zombie() || before.uid() != root.uid()) {
       return new MacOsSessionObservation(before, MacOsSessionMatch.NONE);
+    }
+    if (first.sameUserRefused()) {
+      return new MacOsSessionObservation(before, MacOsSessionMatch.RETRY);
     }
     if (root.matches(before)) {
       return new MacOsSessionObservation(before, MacOsSessionMatch.ROOT);
@@ -36,11 +40,12 @@ final class MacOsSessionMembership {
       return new MacOsSessionObservation(before, MacOsSessionMatch.NONE);
     }
     int prefix = kernel.matchingPrefix(pid, signature);
-    MacOsProcessSnapshot after = kernel.identity(pid);
+    MacOsProcessRead second = kernel.read(pid);
+    MacOsProcessSnapshot after = second.observedIdentity();
     if (after == null || after.zombie()) {
       return new MacOsSessionObservation(after, MacOsSessionMatch.NONE);
     }
-    if (!before.sameProcess(after) || prefix < 0) {
+    if (second.sameUserRefused() || !before.sameProcess(after) || prefix < 0) {
       return new MacOsSessionObservation(after, MacOsSessionMatch.RETRY);
     }
     MacOsSessionMatch match = prefix == MacOsSessionSignature.BITS ? MacOsSessionMatch.DESCENDANT : MacOsSessionMatch.NONE;
@@ -48,7 +53,8 @@ final class MacOsSessionMembership {
   }
 
   private MacOsSessionObservation recheckAfterDisappearance(int pid) {
-    MacOsProcessSnapshot after = kernel.identity(pid);
+    MacOsProcessSnapshot after = kernel.read(pid)
+        .observedIdentity();
     return new MacOsSessionObservation(after, after == null || after.zombie() ? MacOsSessionMatch.NONE : MacOsSessionMatch.RETRY);
   }
 }

@@ -65,6 +65,6 @@ class SeatbeltLauncherTerminalEnforcementTest {
     assertThat(launcher.output())
         .contains("launcher done");
     assertThat(Files.readString(scratch.resolve("root.log")))
-        .contains("open=granted", "tiocsti=EPERM");
+        .isEqualTo("open=Operation not permitted\n");
   }
 }

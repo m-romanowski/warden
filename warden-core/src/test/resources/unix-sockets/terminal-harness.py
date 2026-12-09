@@ -19,12 +19,25 @@ if not pid:
         environment['DYLD_LIBRARY_PATH']=str(pathlib.Path(shell_path).parent/'lib')
     os.execve(shell_path,choices[shell_name],environment)
 original=termios.tcgetattr(master)
-if shell_name=='tcsh':os.write(master,b"set prompt='WARDEN_PROMPT> '\r")
+if shell_name=='tcsh':os.write(master,b"set prompt='WARDEN_''PROMPT> '\r")
 trusted_continued=False
 limit_beat=None;limit_time=None
 bg_at=None;bg_beat=None
 scenario_at=None;scenario_beat=None;scenario_checked=False
 self_stop_at=None;self_stop_observed=None
+proof_modes=('shell-first-kill','external-bg-job','external-bg-read','shell-steer')
+stage=0;job_group=None;latch_modes=None;shell_check=None
+def publish(name,text=''):
+    next_file=root/(name+'.next');next_file.write_text(text);next_file.replace(root/name)
+def jvm_gone():
+    try:os.kill(int((root/'jvm.pid').read_text()),0)
+    except ProcessLookupError:return True
+    return False
+def settled_modes():
+    modes=termios.tcgetattr(master);modes[3]&=~termios.PENDIN
+    return modes
+def shell_at_prompt(count):
+    return os.tcgetpgrp(master)==pid and output.count(b'WARDEN_PROMPT> ')>=count and not termios.tcgetattr(master)[3]&termios.ICANON
 output=bytearray();start=time.monotonic();sent=False;resized=False;continued=False;killed=False;status=None;launched=False;resume_sent=False;finish_sent=False
 try:
     while time.monotonic()-start<8:
@@ -40,6 +53,7 @@ try:
             body=f'stty -g > {before}; {launch}'
             if mode=='background':body+=' & wait $!'
             if mode=='background-fg':body+=' &'
+            if mode=='leaderless':body=f'stty -g > {before}; true | {launch} 0<&1'
             os.write(master,(body+'\r').encode());launched=True
         events=(root/'events').read_text() if (root/'events').exists() else ''
         if mode in ('self-tstp','self-stop') and 'SELF_SUSPEND' in events and self_stop_observed is None:
@@ -87,20 +101,55 @@ try:
         if mode=='less' and (root/'payload.pid').exists() and time.monotonic()-start>.8 and not sent:
             os.write(master,b'q');sent=True
         if 'READY' in events and not sent:
-            if mode in ('close','kill','escape','nested') and not (root/'descendant.pid').exists():continue
-            if mode in ('guard','fork-limit','tostop-limit','external-limit','output-limit'):pass
+            if mode in ('close','kill','escape','nested','nested-after-exit') and not (root/'descendant.pid').exists():continue
+            if mode in ('guard','fork-limit','tostop-limit','external-limit','output-limit','shell-steer'):pass
+            elif mode in ('external-bg-job','external-bg-read','external-stop-fg'):
+                os.kill(int((root/'jvm.pid').read_text()),signal.SIGSTOP);stage=1
             elif mode=='headless':(root/'close').touch()
             elif mode=='interrupt':os.write(master,b'\x03')
             elif mode=='quit':os.write(master,b'\x1c')
             elif mode in ('suspend','bg-suspend','kill-stopped','group-kill-stopped','hup-group-stopped'):os.write(master,b'\x1a')
-            elif mode in ('close','nested'):(root/'close').touch()
-            elif mode in ('kill','escape','rejoin-kill'):
+            elif mode in ('close','nested','nested-after-exit'):(root/'close').touch()
+            elif mode in ('kill','escape','rejoin-kill','shell-first-kill'):
                 os.kill(int((root/'jvm.pid').read_text()),signal.SIGKILL);killed=True
             elif mode=='exit-no-close':(root/'exit-jvm').touch()
             elif mode=='term-no-close':os.kill(int((root/'jvm.pid').read_text()),signal.SIGTERM)
             elif mode!='background' and not (embedded_outer and mode in ('self-tstp','self-stop')):os.write(master,b'q')
             sent=True
-        if (root/'read-before-close').exists() and not continued:
+        if mode=='shell-first-kill' and killed and stage==0 and jvm_gone() and shell_at_prompt(2):
+            try:os.killpg(int((root/'jvm.pid').read_text()),0);alive=True
+            except ProcessLookupError:alive=False
+            latch_modes=settled_modes();publish('launcher-group-alive',json.dumps(alive));publish('shell-took-terminal');stage=1
+        if mode in ('external-stop-fg','leaderless') and 'READY' in events and not (root/'launcher-group').exists():
+            group=os.getpgid(int((root/'jvm.pid').read_text()))
+            try:os.kill(group,0);leader=True
+            except ProcessLookupError:leader=False
+            publish('launcher-group',f'group={group}\nleader={leader}\n')
+        if mode=='external-stop-fg':
+            if stage==1 and (root/'launcher-left-seen').exists() and shell_at_prompt(2):
+                os.write(master,b'fg\r');stage=2
+            elif stage==2 and (root/'launcher-back-seen').exists():
+                publish('take-foreground');stage=3
+        if mode in ('external-bg-job','external-bg-read'):
+            if stage==1 and (root/'launcher-left-seen').exists() and shell_at_prompt(2):
+                os.write(master,b'bg\r');stage=2
+            elif stage==2 and shell_at_prompt(3) and 'T' not in subprocess.run(['/bin/ps','-o','stat=','-p',(root/'jvm.pid').read_text()],capture_output=True,text=True).stdout:
+                if mode=='external-bg-job':
+                    os.write(master,f'/bin/cat > {shlex.quote(str(root/"job-read"))}\r'.encode());stage=3
+                else:
+                    latch_modes=settled_modes();publish('close');stage=4
+            elif stage==3 and os.tcgetpgrp(master) not in (pid,int((root/'jvm.pid').read_text())):
+                job_group=os.tcgetpgrp(master);latch_modes=settled_modes();publish('close');stage=4
+        if mode=='shell-steer' and stage==0 and 'STEERED' in events and os.tcgetpgrp(master)==pid:
+            publish('close');stage=4
+        if mode in proof_modes and shell_check is None and (root/'restore-proof').exists():
+            shell_check=dict(owner=os.tcgetpgrp(master),shell=pid,job_group=job_group,
+                             modes_equal='unrecorded' if latch_modes is None else settled_modes()==latch_modes)
+            publish('shell-check',''.join(f'{key}={value}\n' for key,value in shell_check.items()))
+            if mode=='external-bg-job':os.write(master,b'job-line\r\x04')
+            elif mode in ('shell-first-kill','external-bg-read'):
+                os.write(master,b'read -r warden_line; echo "SHELL_READ=$warden_line"\rshell-reads\r')
+        if ((root/'read-before-close').exists() or (root/'read-after-close').exists()) and not continued:
             os.write(master,b'k\n');continued=True
         suspending=mode in ('self-tstp','self-stop','suspend','vim-suspend','bg-suspend','kill-stopped','group-kill-stopped','hup-group-stopped')
         if mode=='background-fg' and (root/'payload.pid').exists() and not resume_sent:
@@ -147,6 +196,9 @@ try:
         done=launched and gone and os.tcgetpgrp(master)==pid
         if mode=='guard' and not (root/'closed').exists():done=False
         if mode=='escape' and 'ESCAPED_WRITE' not in events:done=False
+        if mode in proof_modes and shell_check is None:done=False
+        if mode in ('shell-first-kill','external-bg-read') and b'SHELL_READ=shell-reads' not in output:done=False
+        if mode=='external-bg-job' and not ((root/'job-read').exists() and 'job-line' in (root/'job-read').read_text()):done=False
         if done and not finish_sent:
             os.write(master,f'stty -g > {after}; exit\r'.encode());finish_sent=True
         waited,code=os.waitpid(pid,os.WNOHANG)

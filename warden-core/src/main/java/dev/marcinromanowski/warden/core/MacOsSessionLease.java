@@ -43,7 +43,8 @@ final class MacOsSessionLease implements AutoCloseable {
     try {
       MacOsSessionFile.verifyAttributes(path, false);
       channel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-      FileLock lock = channel.tryLock();
+      FileChannel opened = channel;
+      FileLock lock = LaunchInterrupts.apartFromInterrupts(opened::tryLock);
       if (lock == null) {
         channel.close();
         OPENED.remove(path);

@@ -33,6 +33,7 @@ class MacOsSessionForeignPolicyEnforcementTest {
     var launcher = MacOsLaunchers.of(_ -> {}, privateTemporary, UnaryOperator.identity(),
         (command, output, timeout) -> {
           directory.set(output);
+          MacOsOwnershipFixtures.keep(command, temporary.resolve(MacOsOwnershipFixtures.PROFILE));
           SeatbeltProfileValidator.verify(command, output, timeout);
         }, OsSandboxedProcessLauncher::startProcess, new MacOsDirectoryAcl());
     Process foreign = older ? foreign(policy, null) : null;
@@ -52,7 +53,7 @@ class MacOsSessionForeignPolicyEnforcementTest {
         assertThat(Long.compareUnsigned(identity.uniqueId(), root.uniqueId()) < 0)
             .isEqualTo(older);
         var ownerRoot = new MacOsSessionRoot(root.pid(), root.uid(), root.uniqueId(), kernel.bootSession());
-        var signature = MacOsOwnershipFixtures.signature(directory.get());
+        var signature = MacOsOwnershipFixtures.signature(temporary.resolve(MacOsOwnershipFixtures.PROFILE), directory.get());
         var observed = new MacOsSessionMembership(kernel, ownerRoot, signature)
             .observe(identity.pid());
         assertThat(observed.match())

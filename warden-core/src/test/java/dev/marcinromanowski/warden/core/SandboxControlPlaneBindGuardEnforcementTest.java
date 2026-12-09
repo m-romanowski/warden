@@ -102,12 +102,17 @@ class SandboxControlPlaneBindGuardEnforcementTest {
           .isFalse();
       long left = guarded.pidInTheLog();
       List<String> reported = guarded.reportedThroughWhatStillListens();
+      boolean leftAlive = ProcessHandle.of(left)
+          .map(ProcessHandle::isAlive)
+          .orElse(false);
       ProcessHandle.of(left)
           .ifPresent(ProcessHandle::destroyForcibly);
       assertThat(reported)
           .anyMatch(message -> message.contains("last user of this socket was pid " + left));
       assertThat(reported)
-          .anyMatch(message -> message.contains("still listens, outside the process tree and left running"));
+          .anyMatch(message -> message.contains("after the destroy: nothing listens outside loopback"));
+      assertThat(leftAlive)
+          .isFalse();
       guarded.closeLeavesNothing();
     }
   }
@@ -186,11 +191,15 @@ class SandboxControlPlaneBindGuardEnforcementTest {
         ProcessHandle.of(left)
             .ifPresent(ProcessHandle::destroyForcibly);
         SandboxedPayloadRows.pause(Duration.ofSeconds(1));
+        List<String> fromTheProxyStop = byTheClose.subList(byTheClose.indexOf(byTheClose.stream()
+            .filter(message -> message.startsWith("proxy stopped"))
+            .findFirst()
+            .orElseThrow()), byTheClose.size());
 
         assertThat(byTheClose)
-            .anyMatch(message -> message.contains("still listens, outside the process tree and left running"));
-        assertThat(byTheClose.getLast())
-            .startsWith("proxy stopped");
+            .anyMatch(message -> message.contains("after the destroy: nothing listens outside loopback"));
+        assertThat(fromTheProxyStop)
+            .noneMatch(message -> message.startsWith("control-plane"));
         assertThat(afterTheClose)
             .isEmpty();
       }

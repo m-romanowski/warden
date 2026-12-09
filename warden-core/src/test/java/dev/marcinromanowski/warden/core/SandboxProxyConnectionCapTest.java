@@ -526,7 +526,7 @@ class SandboxProxyConnectionCapTest {
           .isTrue();
       assertThat(threads.get(lines.indexOf(firstFlushLine(lines))))
           .doesNotContain("acceptor")
-          .doesNotStartWith("Scheduler");
+          .doesNotStartWith("warden-proxy-scheduler");
     }
   }
 

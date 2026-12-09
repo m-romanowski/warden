@@ -11,15 +11,16 @@
 #include <sys/proc_info.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <termios.h>
 #include <unistd.h>
 struct unique_info{unsigned char uuid[16];uint64_t id,parent;int version,parent_version;uint64_t reserved[2];};
 struct identity{struct proc_bsdinfo bsd;struct unique_info unique;};
 static void report(const char *root,const char *role){
- char path[2048];snprintf(path,sizeof(path),"%s/%s.json",root,role);FILE *out=fopen(path,"w");if(!out)_exit(21);
+ char path[2048],pending[2048];snprintf(path,sizeof(path),"%s/%s.json",root,role);snprintf(pending,sizeof(pending),"%s.next",path);FILE *out=fopen(pending,"w");if(!out)_exit(21);
  struct identity info={0};int count=proc_pidinfo(getpid(),18,0,&info,sizeof(info));
- fprintf(out,"{\"pid\":%d,\"parent\":%d,\"sid\":%d,\"group\":%d,\"uid\":%d,\"unique_id\":%llu,\"idversion\":%d,\"identity_bytes\":%d,\"stdio\":[%s,%s,%s]}\n",getpid(),getppid(),getsid(0),getpgrp(),getuid(),(unsigned long long)info.unique.id,info.unique.version,count,isatty(0)?"true":"false",isatty(1)?"true":"false",isatty(2)?"true":"false");fclose(out);
+ fprintf(out,"{\"pid\":%d,\"parent\":%d,\"sid\":%d,\"group\":%d,\"uid\":%d,\"unique_id\":%llu,\"idversion\":%d,\"identity_bytes\":%d,\"stdio\":[%s,%s,%s]}\n",getpid(),getppid(),getsid(0),getpgrp(),getuid(),(unsigned long long)info.unique.id,info.unique.version,count,isatty(0)?"true":"false",isatty(1)?"true":"false",isatty(2)?"true":"false");if(fclose(out)||rename(pending,path))_exit(22);
 }
 static void leaf_live(const char *root,const char *program,time_t until,unsigned counter){
  char finish[2048],beat[2048],pending[2048],repeat[2048];
@@ -49,10 +50,12 @@ int main(int argc,char **argv){
  int protected_flags[]={O_RDONLY,O_WRONLY,O_WRONLY|O_CREAT};
  for(int i=0;i<3;i++){char path[2048];snprintf(path,sizeof(path),"%s/%s",directory,protected_names[i]);errno=0;
   int fd=open(path,protected_flags[i],0600);if(fd<0&&errno==EPERM)protected_count++;if(fd>=0)close(fd);}
- char control[2048];snprintf(control,sizeof(control),"%s/m-control",directory);errno=0;DIR *private_entries=opendir(control);
- if(!private_entries&&errno==EPERM)protected_count++;if(private_entries)closedir(private_entries);
+ char control[2048];snprintf(control,sizeof(control),"%s/m-control",directory);DIR *private_entries=opendir(control);
+ int listed=private_entries!=NULL;if(private_entries)closedir(private_entries);
+ char channel[2048];snprintf(channel,sizeof(channel),"%s/m-control/payload-fifo",directory);errno=0;
+ if(mkfifo(channel,0600)<0&&errno==EPERM)protected_count++;else unlink(channel);
  char control_result[2048];snprintf(control_result,sizeof(control_result),"%s/control-protection.json",root);
- FILE *control_out=fopen(control_result,"w");if(!control_out)return 49;fprintf(control_out,"{\"count\":4,\"denied\":%d}\n",protected_count);fclose(control_out);
+ FILE *control_out=fopen(control_result,"w");if(!control_out)return 49;fprintf(control_out,"{\"count\":4,\"denied\":%d,\"listed\":%d}\n",protected_count,listed);fclose(control_out);
  char gate[2048];snprintf(gate,sizeof(gate),"%s/start-fork",root);report(root,"root");
  if(isatty(0)){struct termios modes;if(tcgetattr(0,&modes))return 41;modes.c_lflag&=~ECHO;if(tcsetattr(0,TCSANOW,&modes))return 42;}
  time_t until=time(NULL)+25;while(access(gate,F_OK)&&time(NULL)<until)usleep(5000);if(access(gate,F_OK))return 3;

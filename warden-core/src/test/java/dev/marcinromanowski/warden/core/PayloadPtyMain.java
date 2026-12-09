@@ -10,6 +10,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.TerminalMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -48,11 +49,11 @@ final class PayloadPtyMain {
     if (mode == TerminalMode.EMBEDDED) {
       request.embeddedTerminal(prepared -> startBackend(root, prepared));
     }
-    Files.writeString(root.resolve("jvm.pid"), Long.toString(ProcessHandle.current()
-        .pid()));
+    publish(root, "jvm.pid", ProcessHandle.current()
+        .pid());
     try (var process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
         .launch(request.build())) {
-      Files.writeString(root.resolve("payload.pid"), Long.toString(process.pid()));
+      publish(root, "payload.pid", process.pid());
       long deadline = System.nanoTime() + Duration.ofSeconds(6)
           .toNanos();
       while (process.isAlive() && !Files.exists(root.resolve("close")) && System.nanoTime() < deadline) {
@@ -72,6 +73,12 @@ final class PayloadPtyMain {
         throw new IllegalStateException("PTY backend did not record final terminal modes");
       }
     }
+  }
+
+  private static void publish(Path root, String name, long pid) throws java.io.IOException {
+    Path pending = root.resolve(name + ".next");
+    Files.writeString(pending, Long.toString(pid));
+    Files.move(pending, root.resolve(name), StandardCopyOption.ATOMIC_MOVE);
   }
 
   private static Process startBackend(Path root, EmbeddedTerminalLaunch prepared) throws java.io.IOException {

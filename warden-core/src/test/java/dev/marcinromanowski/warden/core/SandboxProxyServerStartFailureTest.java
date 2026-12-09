@@ -67,6 +67,8 @@ class SandboxProxyServerStartFailureTest {
     return thread.getName()
         .startsWith("qtp") || thread.getName()
         .startsWith("proxy-client") || thread.getName()
-        .startsWith("Scheduler");
+        .startsWith("Scheduler") || thread.getName()
+        .startsWith("warden-proxy-scheduler") || thread.getName()
+        .startsWith("warden-proxy-client-scheduler");
   }
 }

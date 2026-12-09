@@ -12,10 +12,14 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 class LinuxLaunchInterruptEnforcementTest {
 
   private static final Duration INTERRUPT_AFTER = Duration.ofMillis(300);
+  private static final long LOAD_POLL_NANOS = 200_000;
   private static final Duration REFUSED_WITHIN = Duration.ofSeconds(5);
   private static final Duration RELEASED_WITHIN = Duration.ofSeconds(15);
   private static final Duration NEVER_LABELLED_BOUND = Duration.ofSeconds(10);
@@ -103,18 +108,20 @@ class LinuxLaunchInterruptEnforcementTest {
   }
 
   @Test
-  void interruptDuringTheSudoLoadLetsTheLoadEndThenRefusesUnloadsAtOnceAndKeepsTheFlag() throws Exception {
+  void interruptWhileTheSudoLoadIsWaitedForLetsTheLoadEndThenRefusesUnloadsAtOnceAndKeepsTheFlag() throws Exception {
     Path root = root("load");
+    AtomicReference<String> landed = new AtomicReference<>("never");
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {})
-        .loadingAfter(() -> Thread.currentThread()
-            .interrupt());
+        .loadingAfter(() -> interruptOnceTheLoadRuns(Thread.currentThread(), landed));
     long began = System.nanoTime();
     Throwable refused = catchThrowable(() -> launcher(host)
         .launch(request(root, root.resolveSibling("load.log"))));
     Duration took = Duration.ofNanos(System.nanoTime() - began);
     boolean kept = Thread.interrupted();
-    System.out.println("OBSERVED took " + took.toMillis() + " ms " + refused);
+    System.out.println("OBSERVED took " + took.toMillis() + " ms, the interrupt landed " + landed.get() + ", " + refused);
 
+    assertThat(landed.get())
+        .isIn("while the load ran", "as the load ended");
     assertRefusedAsInterrupted(refused, kept, took);
     assertThat(host.outer())
         .isNull();
@@ -150,6 +157,41 @@ class LinuxLaunchInterruptEnforcementTest {
         .filesystemRule(FilesystemRule.allow(RulePath.tree(root), "markers", AccessKind.READ, AccessKind.WRITE, AccessKind.EXECUTE))
         .timeouts(timeouts)
         .build();
+  }
+
+  private static void interruptOnceTheLoadRuns(Thread launching, AtomicReference<String> landed) {
+    Thread.ofPlatform()
+        .daemon()
+        .start(() -> {
+          long deadline = System.nanoTime() + REFUSED_WITHIN.toNanos();
+          while (System.nanoTime() - deadline < 0) {
+            Optional<ProcessHandle> load = ProcessHandle.current()
+                .children()
+                .filter(LinuxLaunchInterruptEnforcementTest::runsTheLoad)
+                .findFirst();
+            if (load.isPresent()) {
+              boolean ranBefore = load.get()
+                  .isAlive();
+              launching.interrupt();
+              boolean ranAfter = load.get()
+                  .isAlive();
+              landed.set(ranAfter ? "while the load ran" : ranBefore ? "as the load ended" : "after the load ended");
+              return;
+            }
+            LockSupport.parkNanos(LOAD_POLL_NANOS);
+          }
+        });
+  }
+
+  private static boolean runsTheLoad(ProcessHandle child) {
+    try {
+      List<String> arguments = List.of(new String(Files.readAllBytes(Path.of("/proc", String.valueOf(child.pid()), "cmdline")),
+          StandardCharsets.UTF_8)
+          .split("\0"));
+      return arguments.contains(AppArmorSessionPolicy.POLICY_HELPER.toString()) && arguments.contains("load");
+    } catch (IOException gone) {
+      return false;
+    }
   }
 
   private static void interruptThisThreadAfter(Duration delay) {

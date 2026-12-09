@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.EmbeddedTerminalState;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.TerminalMode;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -12,12 +13,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 final class MacOsSessionControl {
@@ -39,6 +43,8 @@ final class MacOsSessionControl {
   private volatile boolean cleanupAcknowledged;
   private volatile java.util.List<MacOsProcessIdentity> helpers = java.util.List.of();
   private volatile SandboxEstablishmentException monitorFailure;
+  private final List<String> heldNotices = new ArrayList<>();
+  private Consumer<String> notices;
   private volatile boolean readingStopped;
   private Thread shutdownHook;
   private final java.util.concurrent.atomic.AtomicBoolean pipesClosed = new java.util.concurrent.atomic.AtomicBoolean();
@@ -101,6 +107,8 @@ final class MacOsSessionControl {
       control.write("OPEN");
       try {
         control.awaitReady(deadline);
+      } catch (SandboxLaunchInterruptedException interrupted) {
+        throw interrupted;
       } catch (SandboxEstablishmentException failure) {
         throw new SandboxEstablishmentException(failure.getMessage() + ": " + startupOutput(builder), failure);
       }
@@ -239,7 +247,7 @@ final class MacOsSessionControl {
     } catch (InterruptedException failure) {
       Thread.currentThread()
           .interrupt();
-      throw LaunchInterrupts.refused("while the macOS process monitor handed over its exec", failure);
+      throw LaunchInterrupts.refusedOnceThePayloadMayRun("while the macOS process monitor handed over its exec", failure);
     } catch (ExecutionException | TimeoutException failure) {
       throw new SandboxEstablishmentException("macOS process monitor refused exec handover: " + failure.getMessage(), failure);
     }
@@ -466,6 +474,8 @@ final class MacOsSessionControl {
       acknowledgeReady(line);
     } else if (line.startsWith("EXIT ")) {
       exit.complete(Integer.parseInt(line.substring(5)));
+    } else if (line.startsWith("NOTICE ")) {
+      notice(decoded(line.substring(7)));
     } else if (line.startsWith("ERROR ")) {
       monitorFailure = refusal(line);
       connected.completeExceptionally(monitorFailure);
@@ -518,10 +528,37 @@ final class MacOsSessionControl {
   }
 
   private static SandboxEstablishmentException refusal(String line) {
-    return new SandboxEstablishmentException("macOS session process-group step refused: "
-        + new String(HexFormat.of()
-            .parseHex(line.substring(6)), StandardCharsets.UTF_8)
-            .strip());
+    return new SandboxEstablishmentException("macOS session process-group step refused: " + decoded(line.substring(6)));
+  }
+
+  private static String decoded(String hex) {
+    return new String(HexFormat.of()
+        .parseHex(hex), StandardCharsets.UTF_8)
+        .strip();
+  }
+
+  void reportNoticesTo(Consumer<String> consumer) {
+    List<String> held;
+    synchronized (heldNotices) {
+      notices = consumer;
+      held = List.copyOf(heldNotices);
+      heldNotices.clear();
+    }
+    held.forEach(this::deliver);
+  }
+
+  private void notice(String text) {
+    synchronized (heldNotices) {
+      if (notices == null) {
+        heldNotices.add(text);
+        return;
+      }
+    }
+    deliver(text);
+  }
+
+  private void deliver(String text) {
+    UnattendedDiagnostics.handToThread(() -> notices.accept("macOS session monitor: " + text));
   }
 
   private void notifyMonitorExit() {

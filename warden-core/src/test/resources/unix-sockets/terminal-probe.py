@@ -101,8 +101,27 @@ os.write(fd,b'PAYLOAD_READY\n')
 if mode=='fork-limit':
     os.kill(os.getpid(),signal.SIGSTOP)
     while True:time.sleep(.01)
-if mode=='anchor-ended':
+if mode in ('anchor-ended','idle'):
     while True:time.sleep(.01)
+if mode=='shell-steer':
+    signal.signal(signal.SIGTTOU,signal.SIG_IGN)
+    os.tcsetpgrp(fd,os.getpgid(int(os.environ['WARDEN_TEST_JVM_PARENT_PID'])))
+    record('STEERED',fg=os.tcgetpgrp(fd))
+    while True:time.sleep(.01)
+if mode=='third-owner':
+    while not (root/'take-foreground').exists():time.sleep(.005)
+    child=os.fork()
+    if not child:
+        os.setpgid(0,0)
+        signal.signal(signal.SIGTTOU,signal.SIG_IGN)
+        os.tcsetpgrp(fd,os.getpid())
+        pid_file=root/'descendant.pid';pid_next=pid_file.with_suffix('.next');pid_next.write_text(str(os.getpid()));pid_next.replace(pid_file)
+        record('THIRD_OWNER',fg=os.tcgetpgrp(fd))
+        while True:time.sleep(.01)
+    until=time.monotonic()+2
+    while 'THIRD_OWNER' not in (root/'events').read_text() and time.monotonic()<until:time.sleep(.005)
+    time.sleep(.2)
+    os._exit(0)
 if mode=='tostop-limit':
     modes=termios.tcgetattr(fd);modes[3]|=termios.TOSTOP
     termios.tcsetattr(fd,termios.TCSANOW,modes)

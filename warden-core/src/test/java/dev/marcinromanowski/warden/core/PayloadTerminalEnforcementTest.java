@@ -117,6 +117,7 @@ class PayloadTerminalEnforcementTest {
               .sandboxRoot(root)
               .workingDirectory(root.toFile())
               .logFile(log.toFile())
+              .allowOwnPtyReadingUsersTerminals(true)
               .allowFilesystem(RulePath.tree(root), "the program", AccessKind.READ, AccessKind.WRITE, AccessKind.EXECUTE)
               .allowFilesystem(RulePath.tree(Path.of("/dev")), "a terminal of its own", AccessKind.READ, AccessKind.WRITE)
               .build())) {

@@ -48,7 +48,7 @@ final class MacOsSessionStore {
     }
     MacOsSessionLease lease = acquired.orElseThrow();
     try {
-      MacOsSessionMetadata metadata = MacOsSessionMetadata.read(directory, lease, acl);
+      MacOsSessionMetadata metadata = LaunchInterrupts.apartFromInterrupts(() -> MacOsSessionMetadata.read(directory, lease, acl));
       MacOsSessionOwner owner = MacOsSessionOwner.recover(metadata, lease, kernelFactory, budget, diagnostics);
       SessionSocketDirectory.recover(directory, owner)
           .close();

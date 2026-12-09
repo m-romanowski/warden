@@ -150,10 +150,15 @@ standard streams. Warden keeps the proxy in the embedding JVM. The
 same public backend route and its terminal-state and continue-delivery limits. On Linux warden's
 payload loader makes the payload's own process group and gives it the terminal's foreground once the
 launch lets it go, then execs the shell named by `LinuxHostTools.shell`, any POSIX shell, which execs
-the command. No shell remains around the application, and Ctrl-Z stops it.
+the command. That shell runs with `-c`, not interactive, so it reads no interactive startup file,
+though bash still sources a `BASH_ENV` that the caller put into the payload's environment. No shell
+remains around the application, and Ctrl-Z stops it. On Linux an EMBEDDED session ends with the JVM
+only when the backend's fork ends with it, as `EmbeddedTerminalStarter` describes.
 
 An interrupt of the thread that calls `launch` before the payload is handed over refuses the launch
-with `SandboxLaunchInterruptedException` and leaves nothing behind. One that arrives after the
+with `SandboxLaunchInterruptedException` and leaves nothing behind. On Linux no payload has run by
+then. On macOS the payload starts under its profile once the session's monitor enrolled its root,
+before the handover, so a payload that already started is stopped. One that arrives after the
 handover changes nothing. A `Future.cancel(true)` that lands after the handover drops the process
 the launch returned, and `CompletableFuture.cancel(true)` never interrupts its worker at all, so an
 embedder that cancels a launch task closes what that task's launch returned, from inside the task.

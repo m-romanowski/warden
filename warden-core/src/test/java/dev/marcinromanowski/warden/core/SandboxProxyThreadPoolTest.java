@@ -162,6 +162,36 @@ class SandboxProxyThreadPoolTest {
 
   @ParameterizedTest
   @EnumSource(ProxyConnector.class)
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  void startsNoThreadThatKeepsTheJvmAliveWhileItForwards(ProxyConnector connector, @TempDir Path directory) throws Exception {
+    Set<Long> before = threadIds();
+    try (CapOrigin answering = CapOrigin.answering();
+        SandboxProxyServer proxy = connector.startOnItsOwnServer(directory, RULES, NoOp::ignore, answering.resolver());
+        Held clients = new Held()) {
+      ProxyConversation conversation = clients.add(connector.open(proxy, directory));
+      conversation.send(ALLOWED);
+      String head = conversation.readHead();
+      List<Thread> started = Thread.getAllStackTraces()
+          .keySet()
+          .stream()
+          .filter(thread -> !before.contains(thread.threadId()))
+          .toList();
+
+      assertThat(head)
+          .startsWith("HTTP/1.1 200 ");
+      assertThat(started)
+          .filteredOn(thread -> !thread.isDaemon())
+          .extracting(Thread::getName)
+          .isEmpty();
+      assertThat(started)
+          .extracting(Thread::getName)
+          .anyMatch(name -> name.startsWith("warden-proxy-scheduler"))
+          .anyMatch(name -> name.startsWith("warden-proxy-client-scheduler"));
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(ProxyConnector.class)
   @Timeout(value = 180, unit = TimeUnit.SECONDS)
   void answersEveryForwardRequestPromptlyUnderLoadWithUploadsHeld(ProxyConnector connector, @TempDir Path directory)
       throws Exception {

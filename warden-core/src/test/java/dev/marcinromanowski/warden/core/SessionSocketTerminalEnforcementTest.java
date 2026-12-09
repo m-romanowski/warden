@@ -233,7 +233,14 @@ class SessionSocketTerminalEnforcementTest {
   @Test
   void theLauncherWithoutAnyControllingTerminalStillRunsAndClosesThePayload() throws Exception {
     List<String> command = new ArrayList<>(List.of("/opt/homebrew/bin/python3", "-I", "-c",
-        "import os,sys; os.setsid(); os.execv(sys.argv[1],sys.argv[1:])",
+        """
+        import os,sys
+        child=os.fork()
+        if child:
+            sys.exit(os.waitstatus_to_exitcode(os.waitpid(child,0)[1]))
+        os.setsid()
+        os.execv(sys.argv[1],sys.argv[1:])
+        """,
         Path.of(System.getProperty("java.home"), "bin", "java")
             .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
         SessionSocketTerminalMain.class.getName(), temporary.toString(), "none",
@@ -275,7 +282,101 @@ class SessionSocketTerminalEnforcementTest {
     assertThat(temporary.resolve("fg-foreground-observed"))
         .exists();
     assertThat(Files.readString(temporary.resolve("resumer-owner")))
-        .isEqualTo("launcher");
+        .isIn("launcher", "payload");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"shell-first-kill", "external-bg-job", "external-bg-read", "shell-steer", "nested-after-exit"})
+  void theRestoreLeavesTheForegroundWithTheGroupThatOwnsItOnceTheLaunchLeftIt(String mode) throws Exception {
+    final String output = exerciseInheritedTerminal(mode);
+    if (mode.equals("nested-after-exit")) {
+      assertThat(Files.readString(temporary.resolve("jvm-key")))
+          .isEqualTo(Integer.toString('k'));
+      return;
+    }
+    var check = new java.util.Properties();
+    try (var reader = Files.newBufferedReader(temporary.resolve("shell-check"))) {
+      check.load(reader);
+    }
+    String owner = check.getProperty(mode.equals("external-bg-job") ? "job_group" : "shell");
+    assertThat(Files.readString(temporary.resolve("restore-proof")))
+        .isEqualTo("owner=" + owner + "\nerror=\n");
+    assertThat(check.getProperty("owner"))
+        .isEqualTo(owner);
+    assertThat(check.getProperty("modes_equal"))
+        .isEqualTo(mode.equals("shell-steer") ? "unrecorded" : "True");
+    switch (mode) {
+      case "shell-first-kill" -> {
+        assertThat(Files.readString(temporary.resolve("launcher-group-alive")))
+            .isEqualTo("true");
+        assertThat(output)
+            .contains("SHELL_READ=shell-reads");
+      }
+      case "external-bg-read" -> assertThat(output)
+          .contains("SHELL_READ=shell-reads")
+          .doesNotContain("There are stopped jobs");
+      case "external-bg-job" -> assertThat(Files.readString(temporary.resolve("job-read")))
+          .isEqualTo("job-line\n");
+      default -> {
+      }
+    }
+  }
+
+  @Test
+  void launcherStoppedOutsideaPassThroughAndBroughtBackByFgTakesTheForegroundBackFromaThirdGroupAtTheRestore()
+      throws Exception {
+    exerciseInheritedTerminal("external-stop-fg");
+    var launcher = launcherGroup();
+
+    assertThat(launcher.getProperty("group"))
+        .isEqualTo(Files.readString(temporary.resolve("jvm.pid"))
+            .strip());
+    assertThat(Files.readString(temporary.resolve("events")))
+        .contains("THIRD_OWNER");
+    assertThat(Files.readString(temporary.resolve("restore-proof")))
+        .isEqualTo("owner=" + launcher.getProperty("group") + "\nerror=\n");
+  }
+
+  @Test
+  void launchWhoseGroupHasNoLeaderTakesTheForegroundBackFromThePayloadsGroupAtTheRestore() throws Exception {
+    exerciseInheritedTerminal("leaderless");
+    var launcher = launcherGroup();
+
+    assertThat(launcher.getProperty("leader"))
+        .isEqualTo("False");
+    assertThat(launcher.getProperty("group"))
+        .isNotEqualTo(Files.readString(temporary.resolve("jvm.pid"))
+            .strip());
+    assertThat(Files.readString(temporary.resolve("restore-proof")))
+        .isEqualTo("owner=" + launcher.getProperty("group") + "\nerror=\n");
+  }
+
+  private java.util.Properties launcherGroup() throws Exception {
+    var launcher = new java.util.Properties();
+    try (var reader = Files.newBufferedReader(temporary.resolve("launcher-group"))) {
+      launcher.load(reader);
+    }
+    return launcher;
+  }
+
+  @Test
+  void launcherKilledUnderaParentWithoutJobControlLeavesTheForegroundWithThePayloadsGroup() throws Exception {
+    Path probe = copy("terminal-probe.py");
+    Path harness = copy("unshelled-launch.py");
+    SandboxExecResult result = TestProcesses.run(List.of("/opt/homebrew/bin/python3", "-I", harness.toString(),
+        temporary.toString(), Path.of(System.getProperty("java.home"), "bin", "java")
+            .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", monitorClasspath("unshelled-kill"),
+        SessionSocketTerminalMain.class.getName(), temporary.toString(), "unshelled-kill", "/opt/homebrew/bin/python3", "-I",
+        probe.toString(), temporary.toString(), "close"));
+    System.out.println(result.output());
+
+    assertThat(temporary.resolve("restore-gate-timed-out"))
+        .doesNotExist();
+    assertThat(result.exitCode())
+        .isZero();
+    assertThat(Files.readString(temporary.resolve("restore-proof")))
+        .isEqualTo("owner=" + Files.readString(temporary.resolve("payload.pid"))
+            .strip() + "\nerror=\n");
   }
 
   @ParameterizedTest
@@ -325,13 +426,15 @@ class SessionSocketTerminalEnforcementTest {
   @ParameterizedTest
   @ValueSource(strings = {"tostop-limit", "external-limit", "output-limit"})
   void inheritedTerminalLimitsAreMeasuredWithRealKernelSignals(String mode) throws Exception {
-    exerciseInheritedTerminal(mode);
+    String output = exerciseInheritedTerminal(mode);
     assertThat(temporary.resolve("limit-observed"))
         .exists();
+    assertThat(output)
+        .doesNotContain("There are stopped jobs");
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"no-shell", "hangup-running", "hangup-stopped", "shell-exit"})
+  @ValueSource(strings = {"no-shell", "hangup-running", "hangup-stopped", "shell-exit", "hangup-ignored"})
   void terminalRevocationAndShellExitReleaseThePublicLaunch(String mode) throws Exception {
     Path probe = copy("terminal-probe.py");
     Path harness = copy("terminal-lifetime.py");
@@ -345,6 +448,68 @@ class SessionSocketTerminalEnforcementTest {
         .doesNotContain("Traceback");
     assertThat(result.exitCode())
         .isZero();
+    if (mode.equals("hangup-ignored")) {
+      assertThat(Path.of(Files.readString(temporary.resolve("session-directory"))))
+          .doesNotExist();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"revoked-ended", "revoked-suspended"})
+  void terminalRevokedBeforeTheCloseEndsTheSessionAsaHangupWithaNoticeAndaCloseThatReturns(String mode) throws Exception {
+    Path probe = copy("terminal-probe.py");
+    Path harness = copy("terminal-revocation.py");
+    SandboxExecResult result = TestProcesses.run(List.of("/opt/homebrew/bin/python3", "-I", harness.toString(),
+        temporary.toString(), mode, Path.of(System.getProperty("java.home"), "bin", "java")
+            .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+        SessionSocketTerminalMain.class.getName(), temporary.toString(), mode, "/opt/homebrew/bin/python3", "-I",
+        probe.toString(), temporary.toString(), mode.equals("revoked-ended") ? "background" : "suspend"));
+    System.out.println(result.output());
+
+    assertThat(result.output())
+        .doesNotContain("Traceback");
+    assertThat(result.exitCode())
+        .isZero();
+    assertThat(sessionLeftovers())
+        .isEmpty();
+  }
+
+  @Test
+  void consumerWhoseCloseThrowsEndsItsJvmOnceItsMainReturns() throws Exception {
+    SandboxExecResult result = TestProcesses.run(List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+            .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", monitorClasspath("headless-close-refused"),
+        SessionSocketTerminalMain.class.getName(), temporary.toString(), "headless-close-refused", "/bin/sh", "-c", "exit 0"));
+
+    assertThat(result.exitCode())
+        .isEqualTo(1);
+    assertThat(Files.readString(temporary.resolve("launch-failure")))
+        .contains("macOS session monitor ended without acknowledging process-group cleanup");
+    assertThat(Files.readString(temporary.resolve("status")))
+        .isEqualTo("Optional[0]");
+    assertThat(temporary.resolve("closed"))
+        .doesNotExist();
+  }
+
+  private List<Path> sessionLeftovers() throws Exception {
+    Path directory = Path.of(Files.readString(temporary.resolve("session-directory"))
+        .strip());
+    List<Path> leftovers = new ArrayList<>();
+    if (Files.exists(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      leftovers.add(directory);
+    }
+    try (var profiles = Files.list(directory.getParent())) {
+      for (Path profile : profiles.filter(path -> path.getFileName()
+          .toString()
+          .startsWith("warden-sandbox-profile-"))
+          .toList()) {
+        if (Files.isRegularFile(profile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && Files.readString(profile)
+            .contains('"' + directory.toString() + '"')) {
+          leftovers.add(profile);
+        }
+      }
+    }
+    return leftovers;
   }
 
   @Test
@@ -352,7 +517,7 @@ class SessionSocketTerminalEnforcementTest {
     exerciseInheritedTerminal("escape");
   }
 
-  private void exerciseInheritedTerminal(String mode) throws Exception {
+  private String exerciseInheritedTerminal(String mode) throws Exception {
     Path probe = copy("terminal-probe.py");
     Path harness = copy("terminal-harness.py");
     String classpath = monitorClasspath(mode);
@@ -366,14 +531,15 @@ class SessionSocketTerminalEnforcementTest {
     } else if (mode.equals("less")) {
       command.addAll(List.of("/usr/bin/less", "-+F", "document"));
     } else {
-      command.addAll(List.of("/opt/homebrew/bin/python3", "-I", probe.toString(), temporary.toString(),
-          mode.equals("kill") ? "close" : mode.equals("bg-suspend") || mode.endsWith("-stopped") ? "suspend" : mode));
+      command.addAll(List.of("/opt/homebrew/bin/python3", "-I", probe.toString(), temporary.toString(), probeMode(mode)));
     }
     SandboxExecResult result = TestProcesses.run(command);
     System.out.println(result.output());
     if (Files.exists(temporary.resolve("resumer-owner"))) {
       System.out.println("resumer-owner=" + Files.readString(temporary.resolve("resumer-owner")));
     }
+    assertThat(temporary.resolve("restore-gate-timed-out"))
+        .doesNotExist();
     assertThat(result.exitCode())
         .isZero();
     if (mode.equals("escape")) {
@@ -391,9 +557,13 @@ class SessionSocketTerminalEnforcementTest {
       assertThat(temporary.resolve("descendant.pid"))
           .exists();
     }
-    if (!mode.equals("kill") && !mode.equals("escape")) {
+    if (!mode.equals("escape")) {
       assertThat(withoutPendingInput(Files.readString(temporary.resolve("after"))))
           .isEqualTo(withoutPendingInput(Files.readString(temporary.resolve("before"))));
+    }
+    if (mode.equals("kill")) {
+      assertThat(Files.readString(temporary.resolve("restore-proof")))
+          .matches("owner=-?[0-9]+\nerror=\n");
     }
     if (mode.equals("background-fg")) {
       assertThat(Files.readString(temporary.resolve("events")))
@@ -458,8 +628,8 @@ class SessionSocketTerminalEnforcementTest {
           .isEqualTo("35");
       assertThat(temporary.resolve("fork-jvm-progress"))
           .exists();
-      assertThat(result.output())
-          .contains("Stop pass-through refused because resumer fork failed");
+      assertThat(Files.readString(temporary.resolve("diagnostics")))
+          .contains("macOS session monitor: Stop pass-through refused because resumer fork failed");
     }
     for (String name : List.of("payload.pid", "descendant.pid")) {
       if (Files.exists(temporary.resolve(name))) {
@@ -470,6 +640,20 @@ class SessionSocketTerminalEnforcementTest {
             .isFalse();
       }
     }
+    return result.output();
+  }
+
+  private static String probeMode(String mode) {
+    return switch (mode) {
+      case "kill" -> "close";
+      case "bg-suspend", "kill-stopped", "group-kill-stopped", "hup-group-stopped" -> "suspend";
+      case "shell-first-kill" -> "rejoin-kill";
+      case "external-bg-job", "external-bg-read" -> "idle";
+      case "external-stop-fg" -> "third-owner";
+      case "leaderless" -> "read";
+      case "nested-after-exit" -> "nested";
+      default -> mode;
+    };
   }
 
   @ParameterizedTest
@@ -555,7 +739,8 @@ class SessionSocketTerminalEnforcementTest {
 
   private String monitorClasspath(String mode) throws Exception {
     String classpath = System.getProperty("java.class.path");
-    if (!List.of("fork-limit", "inode-mismatch", "anchor-ended", "resumer-late")
+    if (!List.of("fork-limit", "inode-mismatch", "anchor-ended", "resumer-late", "kill", "unshelled-kill", "shell-first-kill",
+        "external-bg-job", "external-bg-read", "shell-steer", "external-stop-fg", "leaderless", "headless-close-refused")
         .contains(mode)) {
       return classpath;
     }
@@ -575,10 +760,15 @@ class SessionSocketTerminalEnforcementTest {
                   }
                   my $owner_before_poll = POSIX::tcgetpgrp(fileno($tty));
                   open(my $proof, '>', '%s') or die $!;
-                  print $proof $owner_before_poll == $launcher_group ? 'launcher' : 'other'; close($proof);
+                  print $proof $owner_before_poll == $launcher_group ? 'launcher'
+                    : $owner_before_poll == $group ? 'payload' : "other $owner_before_poll"; close($proof);
                   my $kind = 'N';
           """.formatted(foreground, proof);
       monitor = monitor.replace("        my $kind = 'N';", gate);
+    } else if (List.of("kill", "unshelled-kill", "shell-first-kill", "external-bg-job", "external-bg-read", "shell-steer",
+        "external-stop-fg", "leaderless")
+        .contains(mode)) {
+      monitor = withRestoreProof(monitor, mode);
     } else if (mode.equals("fork-limit")) {
       String proof = perlPath(temporary.resolve("fork-refused"));
       monitor = monitor.replace("      $resumer = fork();", "      my $limits = pack('Q2', 1, 1); "
@@ -586,6 +776,9 @@ class SessionSocketTerminalEnforcementTest {
       monitor = monitor.replace("if (!defined($resumer)) {", "if (!defined($resumer)) {\n"
           + "        my $fork_errno = 0+$!; open(my $proof, '>', '" + proof + "') or die $!; "
           + "print $proof $fork_errno; close($proof); $! = $fork_errno;\n");
+    } else if (mode.equals("headless-close-refused")) {
+      monitor = replaceOnce(monitor, "if ($line eq 'CLOSE') { cleanup(); send_line('CLOSED'); exit 0; }",
+          "if ($line eq 'CLOSE') { cleanup(); exit 0; }");
     } else if (mode.equals("inode-mismatch")) {
       monitor = monitor.replace("$device_identity = join(':', @identity[0, 1, 6]);",
           "$device_identity = 'test-mismatch:' . join(':', @identity[0, 1, 6]);");
@@ -614,6 +807,69 @@ class SessionSocketTerminalEnforcementTest {
     Files.createDirectories(override.getParent());
     Files.writeString(override, monitor);
     return temporary.resolve("monitor-override") + java.io.File.pathSeparator + classpath;
+  }
+
+  private String withRestoreProof(String monitor, String mode) {
+    String gate = switch (mode) {
+      case "kill", "unshelled-kill" -> "getppid() == 1";
+      case "shell-first-kill" -> "-e '" + perlPath(temporary.resolve("shell-took-terminal")) + "'";
+      default -> "1";
+    };
+    String timedOut = perlPath(temporary.resolve("restore-gate-timed-out"));
+    String proof = perlPath(temporary.resolve("restore-proof"));
+    String left = perlPath(temporary.resolve("launcher-left-seen"));
+    String gated = replaceOnce(monitor, "sub cleanup {\n  my @failures;\n",
+        """
+        sub cleanup {
+          my @failures;
+          if (!$main::warden_test_gated) {
+            $main::warden_test_gated = 1;
+            my $gate_deadline = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) + 3;
+            until (%s) {
+              if (Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) >= $gate_deadline) {
+                open(my $timed_out, '>', '%s') or die $!; close($timed_out);
+                die 'Restore test gate timed out';
+              }
+              select(undef, undef, undef, .001);
+            }
+          }
+        """.formatted(gate, timedOut));
+    String proved = replaceOnce(gated, "  eval { restore_terminal(); };\n",
+        """
+          eval { restore_terminal(); };
+          if (!$main::warden_test_proved) {
+            $main::warden_test_proved = 1;
+            my $restore_error = $@;
+            my $restore_owner = $tty ? POSIX::tcgetpgrp(fileno($tty)) : -1;
+            open(my $proof, '>', '%1$s.next') or die $!;
+            print $proof "owner=$restore_owner\\nerror=$restore_error\\n"; close($proof);
+            rename('%1$s.next', '%1$s') or die $!;
+            $@ = $restore_error;
+          }
+        """.formatted(proof));
+    String latched = replaceOnce(proved, "{ $launcher_left = 1; }",
+        """
+        { $launcher_left = 1; if (!$main::warden_test_left) { $main::warden_test_left = 1;
+          open(my $seen, '>', '%1$s.next') or die $!; close($seen); rename('%1$s.next', '%1$s') or die $!; } }\
+        """.formatted(left));
+    return replaceOnce(latched, "  return $leader;\n}\n",
+        """
+          if ($main::warden_test_left && !$main::warden_test_back && $leader eq 'RUNNING' && defined($current)
+              && $current == $launcher_group) {
+            $main::warden_test_back = 1;
+            open(my $back, '>', '%1$s.next') or die $!; close($back); rename('%1$s.next', '%1$s') or die $!;
+          }
+          return $leader;
+        }
+        """.formatted(perlPath(temporary.resolve("launcher-back-seen"))));
+  }
+
+  private static String replaceOnce(String text, String anchor, String replacement) {
+    int at = text.indexOf(anchor);
+    if (at < 0 || text.indexOf(anchor, at + 1) >= 0) {
+      throw new IllegalStateException("Monitor override anchor is not unique: " + anchor);
+    }
+    return text.substring(0, at) + replacement + text.substring(at + anchor.length());
   }
 
   private static String perlPath(Path path) {

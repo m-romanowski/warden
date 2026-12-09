@@ -29,6 +29,7 @@ final class LinuxTerminalMain {
         .sandboxRoot(root)
         .workingDirectory(root.toFile())
         .environment("TERM", "xterm")
+        .inheritEnvironment("WARDEN_TEST_LAUNCH_TTY")
         .timeouts(SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofMillis(300)))
         .filesystemRule(FilesystemRule.allow(RulePath.tree(Path.of("/")), "public terminal probe",

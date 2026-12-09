@@ -49,8 +49,8 @@ final class MacOsOwnershipProcessAccess implements MacOsProcessAccess {
   }
 
   @Override
-  public MacOsProcessSnapshot identity(int pid) {
-    return delegate.identity(pid);
+  public MacOsProcessRead read(int pid) {
+    return delegate.read(pid);
   }
 
   @Override

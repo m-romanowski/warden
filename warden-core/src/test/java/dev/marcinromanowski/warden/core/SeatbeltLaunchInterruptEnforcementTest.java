@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
@@ -30,14 +31,20 @@ class SeatbeltLaunchInterruptEnforcementTest {
   private Path scratch;
 
   @ParameterizedTest
-  @ValueSource(strings = {"during-check", "during-monitor-handover", "after-sandbox-exec-start"})
+  @ValueSource(strings = {"during-check", "during-monitor-handover", "between-open-and-ready", "after-sandbox-exec-start",
+      "before-handover"})
   void interruptBeforeTheHandoverRefusesKeepsTheFlagAndLeavesNoSessionNorPayload(String point) throws Exception {
     Path parent = Files.createDirectory(scratch.resolve("launcher"))
         .toRealPath();
     Path work = Files.createDirectory(scratch.resolve("work"))
         .toRealPath();
     AtomicLong started = new AtomicLong(-1);
-    OsSandboxedProcessLauncher launcher = MacOsLaunchers.of(_ -> {}, parent, UnaryOperator.identity(), (command, directory, timeout) -> {
+    Thread launching = Thread.currentThread();
+    OsSandboxedProcessLauncher launcher = MacOsLaunchers.of(line -> {
+      if (point.equals("before-handover") && line.startsWith("sandboxed process started")) {
+        launching.interrupt();
+      }
+    }, parent, UnaryOperator.identity(), (command, directory, timeout) -> {
       if (point.equals("during-check")) {
         Thread.currentThread()
             .interrupt();
@@ -48,7 +55,11 @@ class SeatbeltLaunchInterruptEnforcementTest {
         Thread.currentThread()
             .interrupt();
       }
-      Process process = OsSandboxedProcessLauncher.startProcess(request, command, proxyUrl, directory, enroll);
+      Process process = OsSandboxedProcessLauncher.startProcess(request, command, proxyUrl, directory,
+          point.equals("between-open-and-ready") ? root -> {
+            enroll.accept(root);
+            launching.interrupt();
+          } : enroll);
       started.set(process.pid());
       if (point.equals("after-sandbox-exec-start")) {
         Thread.currentThread()
@@ -57,8 +68,10 @@ class SeatbeltLaunchInterruptEnforcementTest {
       return process;
     }, new MacOsDirectoryAcl());
 
-    Throwable refused = catchThrowable(() -> launcher.launch(SandboxLaunchRequest.command("/bin/sh", "-c", "echo ran > \"$0\"; sleep 30",
+    Throwable refused = catchThrowable(() -> launcher.launch(SandboxLaunchRequest.command("/bin/sh", "-c",
+            "echo ran > \"$0\"; /bin/sleep 30 & echo $! > \"$1.next\" && /bin/mv \"$1.next\" \"$1\"; wait",
             work.resolve("ran")
+                .toString(), work.resolve("child.pid")
                 .toString())
         .sandboxRoot(work)
         .workingDirectory(work.toFile())
@@ -71,7 +84,10 @@ class SeatbeltLaunchInterruptEnforcementTest {
 
     assertThat(refused)
         .isInstanceOf(SandboxLaunchInterruptedException.class)
-        .hasCauseInstanceOf(InterruptedException.class);
+        .hasCauseInstanceOf(InterruptedException.class)
+        .hasMessageEndingWith(mayRun(point)
+            ? "so warden stopped the payload if it had started under its profile and released what the launch built"
+            : "so warden released what the launch built and let no payload go");
     assertThat(kept)
         .isTrue();
     assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
@@ -80,8 +96,24 @@ class SeatbeltLaunchInterruptEnforcementTest {
         .map(ProcessHandle::isAlive)
         .orElse(false))
         .isEqualTo(started.get() < 0);
-    assertThat(point.equals("after-sandbox-exec-start") || !Files.exists(work.resolve("ran")))
+    assertThat(mayRun(point) || !Files.exists(work.resolve("ran")))
         .isTrue();
+    Path child = work.resolve("child.pid");
+    if (Files.exists(child)) {
+      assertThat(ProcessHandle.of(Long.parseLong(Files.readString(child)
+              .strip()))
+          .map(handle -> handle.onExit()
+              .completeOnTimeout(handle, 5, TimeUnit.SECONDS)
+              .join()
+              .isAlive())
+          .orElse(false))
+          .isFalse();
+    }
+  }
+
+  private static boolean mayRun(String point) {
+    return List.of("between-open-and-ready", "after-sandbox-exec-start", "before-handover")
+        .contains(point);
   }
 
   private static List<Path> children(Path directory) throws IOException {

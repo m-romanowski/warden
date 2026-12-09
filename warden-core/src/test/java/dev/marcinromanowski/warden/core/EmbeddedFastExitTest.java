@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.EmbeddedTerminalState;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -126,6 +128,20 @@ class EmbeddedFastExitTest {
   }
 
   @Test
+  void launchWhoseEmbeddedRootEndedBeforeTheReleaseIsRefusedNamingThatEndWhileaLiveRootAndNoTerminalGoOn() {
+    StubProcess process = new StubProcess();
+    var ended = BwrapSandboxedProcessLauncher.endedEmbeddedControl(process);
+    var live = new ManagedEmbeddedTerminal(() -> EmbeddedTerminalState.RUNNING, () -> {}, () -> true);
+
+    assertThatThrownBy(() -> BwrapSandboxedProcessLauncher.refuseAnEmbeddedRootThatEnded(Optional.of(ended), process))
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("the embedded terminal's root, bwrap pid " + process.pid() + ", ended after warden captured its init and"
+            + " before warden let the payload go, so warden let no payload go");
+    BwrapSandboxedProcessLauncher.refuseAnEmbeddedRootThatEnded(Optional.of(live), process);
+    BwrapSandboxedProcessLauncher.refuseAnEmbeddedRootThatEnded(Optional.empty(), process);
+  }
+
+  @Test
   void anUnverifiableLiveBackendIsRefusedAfterTheBoundInsteadOfAdoptingItsPid() {
     StubProcess process = new StubProcess();
     process.waits.clear();
@@ -136,12 +152,12 @@ class EmbeddedFastExitTest {
   }
 
   @Test
-  void interruptionWhileResolvingTheEndedBackendIsRestoredAndReported() {
+  void interruptionWhileResolvingTheEndedBackendRefusesAsAnInterruptedLaunchAndKeepsTheFlag() {
     StubProcess process = new StubProcess();
     process.interruptNext = true;
     try {
       assertThatThrownBy(() -> BwrapSandboxedProcessLauncher.endedEmbeddedControl(process))
-          .isInstanceOf(SandboxEstablishmentException.class)
+          .isInstanceOf(SandboxLaunchInterruptedException.class)
           .hasCauseInstanceOf(InterruptedException.class);
       assertThat(Thread.currentThread()
           .isInterrupted())

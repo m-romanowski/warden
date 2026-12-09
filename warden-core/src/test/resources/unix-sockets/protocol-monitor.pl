@@ -58,6 +58,19 @@ if ($mode =~ /\Aembedded-terminal/) {
   }
   kill('KILL', $child); waitpid($child, 0); syswrite($states, "CLOSED\n"); exit 0;
 }
+if ($mode eq 'notice') {
+  syswrite($states, 'NOTICE ' . unpack('H*', 'fixture monitor notice') . "\n");
+  my $request = <$commands>;
+  die 'probe' unless defined($request) && $request eq "0\n";
+  syswrite($states, "ACK 1\n");
+  $request = <$commands>;
+  kill('KILL', $helper) if $helper;
+  kill('KILL', $child);
+  waitpid($child, 0);
+  die 'close' unless defined($request) && $request eq "CLOSE\n";
+  syswrite($states, "CLOSED\n");
+  exit 0;
+}
 $line = '';
 while ($line !~ /\n\z/) { sysread($commands, my $byte, 1) == 1 or last; $line .= $byte; }
 kill('KILL', $helper) if $helper;

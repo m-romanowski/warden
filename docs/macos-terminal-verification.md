@@ -228,23 +228,15 @@ stderr file in the audit log.
 
 ## Additional prepared offline checks
 
-`PtyNumberReuseEnforcementTest` adds three macOS rows for NONE, INHERIT and EMBEDDED with the
-own-PTY option. A test-created PTY stays open until the payload has executed under the generated
-profile and reached a gate. The harness releases only that PTY, then an unconfined control must
-reacquire the exact same device name and open its slave. It releases the control before allowing
-the payload's allocation. The payload must receive that same name. A different name is a failed
-fixture precondition, never evidence of snapshot behavior. The native probe can retain up to
-sixteen allocations while finding the exact target, so newly freed lower slots do not cause an
-accidental different-name measurement. All retained masters are closed. The allocation count is
-reported. If libc's ptsname fails, the probe also asks its own retained master for the kernel
-name via Darwin TIOCPTYGNAME, keeping the libc errno in the result. This identifies the allocated
-slot rather than counting a metadata refusal as an unknown-name allocation. Failure to reach the
-target is a fixture failure. The current snapshot policy is
-expected to refuse the recycled slave even though it was freshly allocated by the payload.
-Grant/unlock/open results and errno are retained. This holds a known reliability cost, not a
-promise that own-PTY allocation always succeeds. These rows have not run on a kernel.
-
-> `PtyNumberReuseEnforcementTest#reusingAnExcludedNumberRefusesThePayloadsOwnPtyEvenWithTheOption`
+No test holds the reuse of an excluded PTY number, and no test class for it exists in the
+repository. A row would run NONE, INHERIT and EMBEDDED with the own-PTY option: a test-created PTY
+stays open until the payload has executed under the generated profile and reached a gate, the
+harness releases only that PTY, an unconfined control reacquires the exact same device name and
+opens its slave, then releases it before the payload's allocation, and the payload must receive
+that same name, a different name being a failed fixture precondition. With the snapshot policy the
+payload's open of the recycled slave is expected to be refused even though the payload allocated
+it, which is a reliability cost of the option, not a promise that own-PTY allocation succeeds. It
+needs a macOS kernel.
 
 `CharacterDeviceCeilingEnforcementTest` adds eighteen macOS rows. Twelve compare explicit
 ALLOW/ALLOW_EXCEPTION writes to `/dev/zero` in all six mode/option combinations, against the same

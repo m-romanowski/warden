@@ -22,6 +22,7 @@ final class SeatbeltInheritanceProbe {
   private static final Duration END_LIMIT = Duration.ofSeconds(30);
   private static final String WARDENS_PROXY = "http://127\\.0\\.0\\.1:[0-9]+";
   private static final byte[] PROXY = "warden's own proxy".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] SOCKET_DIRECTORY = "warden's own session directory".getBytes(StandardCharsets.US_ASCII);
 
   private SeatbeltInheritanceProbe() {
   }
@@ -45,8 +46,13 @@ final class SeatbeltInheritanceProbe {
         .forEach((name, value) -> expected.put(name, value.getBytes(StandardCharsets.US_ASCII)));
     InheritanceDecoys.macOsProxySet("")
         .forEach((name, value) -> expected.put(name, value.isEmpty() ? PROXY : value.getBytes(StandardCharsets.US_ASCII)));
+    expected.put(SessionSocketDirectory.ENVIRONMENT_NAME, SOCKET_DIRECTORY);
     ObservedPayload observed = launch(root, InheritanceDecoys.callers());
     Map<String, byte[]> got = new TreeMap<>(observed.environment());
+    if (observed.variable(SessionSocketDirectory.ENVIRONMENT_NAME)
+        .matches("/.*/" + LauncherSessionDirectory.NAME + "/ws-[0-9a-z]{13}")) {
+      got.put(SessionSocketDirectory.ENVIRONMENT_NAME, SOCKET_DIRECTORY);
+    }
     for (String name : InheritanceDecoys.PROXY_NAMES) {
       if (observed.variable(name)
           .matches(WARDENS_PROXY)) {

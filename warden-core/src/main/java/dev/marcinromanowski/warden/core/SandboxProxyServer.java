@@ -28,6 +28,7 @@ import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.unixdomain.server.UnixDomainServerConnector;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
+import org.eclipse.jetty.util.thread.ScheduledExecutorScheduler;
 
 final class SandboxProxyServer implements AutoCloseable {
 
@@ -350,7 +351,8 @@ final class SandboxProxyServer implements AutoCloseable {
   static Server newServer(int threads) {
     QueuedThreadPool pool = new QueuedThreadPool(threads);
     pool.setReservedThreads(RESERVED_THREADS);
-    return new Server(pool);
+    pool.setDaemon(true);
+    return new Server(pool, new ScheduledExecutorScheduler("warden-proxy-scheduler", true), null);
   }
 
   static HttpConnectionFactory connectionFactory() {

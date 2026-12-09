@@ -117,6 +117,7 @@ final class LoaderHelpers {
             : strcmp(argv[1], "write") == 0 ? __NR_write
             : strcmp(argv[1], "prlimit64") == 0 ? __NR_prlimit64
             : strcmp(argv[1], "rt_sigaction") == 0 ? __NR_rt_sigaction
+            : strcmp(argv[1], "setpgid") == 0 ? __NR_setpgid
             : strcmp(argv[1], "openat") == 0 ? __NR_openat : __NR_close_range;
         unsigned error = (unsigned) atoi(argv[2]);
         unsigned argument = (unsigned) atoi(argv[3]);

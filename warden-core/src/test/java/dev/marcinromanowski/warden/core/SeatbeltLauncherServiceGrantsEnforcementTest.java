@@ -94,13 +94,11 @@ class SeatbeltLauncherServiceGrantsEnforcementTest {
     LaunchedLookups launched = launchLookups(SeatbeltServiceGrants.DECIDED, scratchParameter.toRealPath(), Optional.empty());
 
     assertThat(launched.profile())
-        .isEqualTo(SeatbeltProfiles.generate(
-            launched.request()
-                .filesystemRules(),
-            launched.proxyPort(),
-            Optional.empty(),
-            SeatbeltServiceGrants.DECIDED
-        ));
+        .startsWith(SeatbeltProfiles.generate(launched.request(), launched.proxyPort(), Optional.empty(), launched.socketDirectory())
+            + "\n");
+    assertThat(sessionOwnerClausesOf(launched))
+        .allMatch(line -> line.contains(launched.socketDirectory()
+            .toString()));
     assertThat(launched.profile()
         .lines()
         .filter(line -> line.contains("(allow signal") || line.contains("mach-") || line.contains("iokit")))
@@ -130,13 +128,8 @@ class SeatbeltLauncherServiceGrantsEnforcementTest {
 
     assertThat(launched.profile())
         .contains("(allow network-bind (local tcp \"localhost:" + port + "\"))")
-        .isEqualTo(SeatbeltProfiles.generate(
-            launched.request()
-                .filesystemRules(),
-            launched.proxyPort(),
-            Optional.of(port),
-            SeatbeltServiceGrants.DECIDED
-        ));
+        .startsWith(SeatbeltProfiles.generate(launched.request(), launched.proxyPort(), Optional.of(port), launched.socketDirectory())
+            + "\n");
   }
 
   @Test
@@ -216,6 +209,15 @@ class SeatbeltLauncherServiceGrantsEnforcementTest {
     }
   }
 
+  private static java.util.List<String> sessionOwnerClausesOf(LaunchedLookups launched) {
+    String generated = SeatbeltProfiles.generate(launched.request(), launched.proxyPort(), Optional.empty(), launched.socketDirectory());
+    return launched.profile()
+        .substring(generated.length())
+        .lines()
+        .filter(line -> !line.isBlank())
+        .toList();
+  }
+
   private static LaunchedLookups launchLookups(
       SeatbeltServiceGrants grants,
       Path workspace,
@@ -247,6 +249,7 @@ class SeatbeltLauncherServiceGrantsEnforcementTest {
 
     assertThat(proxy.find())
         .isTrue();
-    return new LaunchedLookups(request, profile, Integer.parseInt(proxy.group(1)), output);
+    return new LaunchedLookups(request, profile, Integer.parseInt(proxy.group(1)), output, host.socketDirectory()
+        .orElseThrow());
   }
 }

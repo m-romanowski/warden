@@ -42,8 +42,8 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
     String control = "(subpath " + SbplString.literal(directory.resolve(CONTROL_DIRECTORY)
         .toString()) + ")";
     return signature.clauses()
-        + "(deny file-read* file-read-data file-read-metadata file-read-xattr file-write* file-ioctl file-link file-clone "
-        + owner + " " + control + ")\n";
+        + "(deny file-read-xattr file-write* file-ioctl file-link file-clone " + owner + " " + control + ")\n"
+        + "(deny file-read-data (require-all (require-any " + owner + " " + control + ") (require-not (vnode-type DIRECTORY))))\n";
   }
 
   MacOsSessionMetadata withProfile(Path path) {

@@ -68,10 +68,12 @@ final class MacOsSessionStop {
     long nextRetry = clock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(1);
     while (true) {
       requireTime();
-      MacOsProcessSnapshot current = kernel.identity(original.pid());
+      MacOsProcessSnapshot current = kernel.read(original.pid())
+          .observedIdentity();
       if (current == null || current.zombie()) {
         return false;
       }
+      requireOriginalEffectiveUid(current);
       if (!original.sameProcess(current)) {
         mismatches++;
         return false;
@@ -101,6 +103,7 @@ final class MacOsSessionStop {
       disappeared = true;
       return false;
     }
+    requireOriginalEffectiveUid(rechecked.identity());
     if (!original.sameProcess(rechecked.identity())) {
       mismatches++;
       disappeared = true;
@@ -119,6 +122,7 @@ final class MacOsSessionStop {
         .zombie()) {
       return false;
     }
+    requireOriginalEffectiveUid(fresh.identity());
     if (!original.sameProcess(fresh.identity())) {
       mismatches++;
       return false;
@@ -132,6 +136,13 @@ final class MacOsSessionStop {
     retries++;
     sendStop(fresh.identity());
     return true;
+  }
+
+  private void requireOriginalEffectiveUid(MacOsProcessSnapshot seen) {
+    if (seen.pid() == original.pid() && seen.uniqueId() == original.uniqueId() && seen.uid() != original.uid()) {
+      throw new SandboxEstablishmentException("macOS verified session process pid=" + seen.pid() + " uniqueId="
+          + Long.toUnsignedString(seen.uniqueId()) + " changed its effective uid from " + original.uid() + " to " + seen.uid());
+    }
   }
 
   private boolean sendStop(MacOsProcessSnapshot identity) {

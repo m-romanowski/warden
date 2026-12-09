@@ -33,6 +33,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 final class TestProcesses {
 
@@ -93,7 +94,7 @@ final class TestProcesses {
       """;
   private static final Duration EXEC_WAIT = Duration.ofSeconds(10);
   private static final String DEFAULT_SEARCH_PATH = ":/bin:/usr/bin";
-  private static final Executor OUTPUT_READER = reader -> Thread.ofPlatform()
+  static final Executor OUTPUT_READER = reader -> Thread.ofPlatform()
       .daemon()
       .start(reader);
   private static final AtomicLong STARTS = new AtomicLong();
@@ -114,7 +115,7 @@ final class TestProcesses {
     try {
       Files.writeString(input, standardInput);
       Process process = startInOwnProcessGroup(command, new ProcessBuilder(), Optional.of(input.toAbsolutePath()), false);
-      return completed(process, outputOf(process), deadline, command);
+      return completed(process, TestProcessOutput.of(process), deadline, command);
     } finally {
       Files.deleteIfExists(input);
     }
@@ -128,12 +129,12 @@ final class TestProcesses {
 
   static SandboxExecResult completed(Process process, Duration limit, List<String> command) {
     MonotonicDeadline deadline = MonotonicDeadline.after(limit);
-    return completed(process, outputOf(process), deadline, command);
+    return completed(process, TestProcessOutput.of(process), deadline, command);
   }
 
   private static SandboxExecResult completed(
       Process process,
-      CompletableFuture<String> output,
+      TestProcessOutput output,
       MonotonicDeadline deadline,
       List<String> command
   ) {
@@ -141,11 +142,14 @@ final class TestProcesses {
     if (exited) {
       killGroupOf(process);
     }
-    Optional<String> read = exited ? readBy(output, deadline) : Optional.empty();
+    Optional<String> read = exited ? readBy(output.whole(), deadline) : Optional.empty();
     if (read.isEmpty()) {
       killProcessGroup(process);
     }
-    assertThat(read.isPresent() ? Optional.<List<String>>empty() : Optional.of(command))
+    assertThat(read.isPresent() ? Optional.<List<String>>empty()
+        : Optional.of(Stream.concat(command.stream(), Stream.of("printed before its bound: "
+            + output.readSoFar()))
+            .toList()))
         .isEmpty();
     return new SandboxExecResult(process.exitValue(), read.orElseThrow());
   }
@@ -367,10 +371,6 @@ final class TestProcesses {
             .interrupt();
       }
     }
-  }
-
-  static CompletableFuture<String> outputOf(Process process) {
-    return CompletableFuture.supplyAsync(() -> drain(process.getInputStream()), OUTPUT_READER);
   }
 
   private static String drain(InputStream stream) {

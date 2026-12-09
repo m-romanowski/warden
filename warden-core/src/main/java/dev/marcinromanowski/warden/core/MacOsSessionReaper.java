@@ -16,6 +16,7 @@ final class MacOsSessionReaper {
   private int scans;
   private int mismatches;
   private int retries;
+  private MacOsProcessSnapshot retried;
   private boolean interrupted;
 
   MacOsSessionReaper(MacOsProcessAccess kernel, MacOsSessionRoot root, MacOsSessionSignature signature, Duration budget) {
@@ -58,6 +59,7 @@ final class MacOsSessionReaper {
       MacOsSessionObservation observation = membership.observe(pid);
       if (observation.match() == MacOsSessionMatch.RETRY) {
         found = true;
+        retried = observation.identity();
         continue;
       }
       if (!observation.member()) {
@@ -81,7 +83,8 @@ final class MacOsSessionReaper {
 
   private void requireTime() {
     if (clock.getAsLong() >= deadline) {
-      throw new SandboxEstablishmentException("macOS session cleanup did not reach an empty session before its deadline");
+      throw new SandboxEstablishmentException("macOS session cleanup did not reach an empty session before its deadline"
+          + (retried == null ? "" : ", last inconclusive read " + retried));
     }
   }
 }

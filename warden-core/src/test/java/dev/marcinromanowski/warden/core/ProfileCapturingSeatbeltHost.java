@@ -15,9 +15,14 @@ final class ProfileCapturingSeatbeltHost implements SeatbeltLaunchHost {
 
   private final KernelSeatbeltLaunchHost kernel = new KernelSeatbeltLaunchHost();
   private final AtomicReference<String> handed = new AtomicReference<>();
+  private final AtomicReference<Path> directory = new AtomicReference<>();
 
   Optional<String> handedProfile() {
     return Optional.ofNullable(handed.get());
+  }
+
+  Optional<Path> socketDirectory() {
+    return Optional.ofNullable(directory.get());
   }
 
   @Override
@@ -30,6 +35,7 @@ final class ProfileCapturingSeatbeltHost implements SeatbeltLaunchHost {
       LongConsumer enrollRoot) {
     String flag = SeatbeltArgv.flag(wrappedCommand);
     String profile = SeatbeltArgv.profile(wrappedCommand);
+    directory.set(socketDirectory);
     try {
       handed.set(flag.equals("-p") ? profile : Files.readString(Path.of(profile)));
     } catch (IOException unreadable) {

@@ -75,6 +75,8 @@ public interface SandboxedProcess extends AutoCloseable {
    * or processes carrying the session's label were found after it. The sandbox's processes may then still be running.
    * macOS does not throw it. Diagnostics lines produced while a close runs are delivered after its verdict, on a closing
    * thread, which may be another caller's for lines produced on other threads.
+   *
+   * <p>On macOS a close whose stop throws leaves the proxy, its holds and a bind guard running, on threads that never hold the JVM.
    */
   @Override
   void close();

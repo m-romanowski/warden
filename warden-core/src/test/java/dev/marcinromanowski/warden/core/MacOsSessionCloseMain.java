@@ -42,11 +42,12 @@ final class MacOsSessionCloseMain {
           .contains("\"count\":64,\"denied\":64"),
           "Signature marker write results: " + Files.readString(root.resolve("marker-write.json")));
       MacOsOwnershipFixtures.require(Files.readString(root.resolve("control-protection.json"))
-          .contains("\"count\":4,\"denied\":4"),
-          "Payload can access ownership metadata or control endpoints");
+          .contains("\"count\":4,\"denied\":4,\"listed\":1"),
+          "Payload can access ownership metadata or control endpoints, or cannot list their names");
       long floor = MacOsOwnershipFixtures.number(root.resolve("root.json"), "unique_id");
       Path directory = Path.of(Files.readString(root.resolve("session-directory")));
-      final MacOsSessionSignature signature = MacOsOwnershipFixtures.signature(directory);
+      final MacOsSessionSignature signature = MacOsOwnershipFixtures.signature(root.resolve(MacOsOwnershipFixtures.PROFILE),
+          directory);
       var active = new ArrayList<>(MacOsOwnershipFixtures.java(MacOsSessionActiveSweepMain.class));
       active.addAll(java.util.List.of(root.toString(), binary.toString(), Long.toString(rootPid), Long.toString(floor),
           directory.toString()));

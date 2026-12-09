@@ -17,6 +17,7 @@ import org.eclipse.jetty.proxy.ProxyHandler;
 import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.util.Callback;
+import org.eclipse.jetty.util.thread.ScheduledExecutorScheduler;
 
 final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
 
@@ -51,6 +52,7 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
   @Override
   protected void configureHttpClient(HttpClient httpClient) {
     super.configureHttpClient(httpClient);
+    httpClient.setScheduler(new ScheduledExecutorScheduler("warden-proxy-client-scheduler", true));
     httpClient.setSocketAddressResolver(upstreamResolver);
     httpClient.setUserAgentField(null);
     httpClient.setDefaultRequestContentType(null);

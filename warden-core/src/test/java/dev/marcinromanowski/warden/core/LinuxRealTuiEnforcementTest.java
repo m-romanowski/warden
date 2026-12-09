@@ -32,7 +32,7 @@ class LinuxRealTuiEnforcementTest {
   }
 
   @Test
-  void openCodeKeepsReadingAfterTheSuspendKeyInTheOrphanedControlGroup() throws Exception {
+  void openCodeIsNotStoppedAndKeepsTheForegroundAfterTheSuspendKeyInTheOrphanedControlGroup() throws Exception {
     exerciseApplication("opencode", "orphan-control");
   }
 
@@ -84,7 +84,7 @@ class LinuxRealTuiEnforcementTest {
             .contains("\"checks_passed\": true", "raw-screen", "interrupt-input", "resize-output", "exited");
         if (workflow.equals("orphan-control")) {
           assertions.assertThat(report)
-              .contains("orphaned-group-kept-running", "post-ctrl-z-input", "\"continue_source\": null", "\"continue_targets\": []")
+              .contains("orphaned-group-stop-discarded", "\"after_suspend_key\"", "\"continue_source\": null", "\"continue_targets\": []")
               .doesNotContain("\"stage\": \"stopped\"", "\"stage\": \"resumed-input\"");
         } else if (workflow.equals("direct-io")) {
           assertions.assertThat(report)

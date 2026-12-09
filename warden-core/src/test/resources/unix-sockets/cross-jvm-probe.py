@@ -30,6 +30,12 @@ def code(error):
     return errno.errorcode.get(error.errno, str(error.errno))
 
 
+def publish(path, text):
+    pending = path.with_name(path.name + '.next')
+    pending.write_text(text)
+    os.replace(pending, path)
+
+
 def wait(path, limit=60):
     deadline = time.monotonic() + limit
     while not path.exists():
@@ -175,7 +181,7 @@ def victim(root):
     datagram = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     datagram.bind(str(directory / 'd'))
     datagram.setblocking(False)
-    (root / 'signals' / 'victim-directory').write_text(str(directory))
+    publish(root / 'signals' / 'victim-directory', str(directory))
     received = []
 
     def pump():

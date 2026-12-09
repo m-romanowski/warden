@@ -15,8 +15,8 @@ final class StubMacOsLaunchAccess implements MacOsProcessAccess {
   }
 
   @Override
-  public MacOsProcessSnapshot identity(int pid) {
-    return new MacOsProcessSnapshot(pid, 501, 2, pid == 42 ? 200 : 100, 1);
+  public MacOsProcessRead read(int pid) {
+    return MacOsProcessRead.answered(new MacOsProcessSnapshot(pid, 501, 2, pid == 42 ? 200 : 100, 1));
   }
 
   @Override

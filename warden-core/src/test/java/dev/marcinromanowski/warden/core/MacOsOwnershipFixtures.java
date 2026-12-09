@@ -20,6 +20,7 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 final class MacOsOwnershipFixtures {
+  static final String PROFILE = "session-profile.sb";
 
   private MacOsOwnershipFixtures() {}
 
@@ -63,7 +64,10 @@ final class MacOsOwnershipFixtures {
       builder.embeddedTerminal(prepared -> embedded(root, prepared));
     }
     return MacOsLaunchers.of(_ -> {}, MacOsUserTemporaryDirectory.path(), java.util.function.UnaryOperator.identity(),
-        SeatbeltProfileValidator::verify, OsSandboxedProcessLauncher::startProcess, new MacOsDirectoryAcl(),
+        (profile, directory, timeout) -> {
+          keep(profile, root.resolve(PROFILE));
+          SeatbeltProfileValidator.verify(profile, directory, timeout);
+        }, OsSandboxedProcessLauncher::startProcess, new MacOsDirectoryAcl(),
         () -> new MacOsOwnershipProcessAccess(base))
             .launch(builder.build());
   }
@@ -91,17 +95,28 @@ final class MacOsOwnershipFixtures {
     }
   }
 
-  static MacOsSessionSignature signature(Path directory) throws IOException {
-    List<String> lines = Files.readAllLines(directory.resolve(MacOsSessionMetadata.FILE_NAME));
+  static MacOsSessionSignature signature(Path profile, Path directory) throws IOException {
+    Pattern rule = Pattern.compile("(?m)^\\((allow|deny) file-read-data \\(literal \""
+        + Pattern.quote(directory.toString()) + "/(m-[a-f0-9]{32})\"\\)\\)$");
+    var matches = rule.matcher(Files.readString(profile));
     List<Path> paths = new ArrayList<>();
     List<Integer> answers = new ArrayList<>();
-    for (String line : lines.subList(Math.min(4, lines.size()), lines.size())) {
-      String[] fields = line.split(" ", -1);
-      answers.add(Integer.parseInt(fields[0]));
-      paths.add(directory.resolve(fields[1]));
+    while (matches.find()) {
+      paths.add(directory.resolve(matches.group(2)));
+      answers.add(matches.group(1)
+          .equals("allow") ? 0 : 1);
     }
-    require(paths.size() == MacOsSessionSignature.BITS, "Session metadata does not hold 64 ownership bits");
+    require(paths.size() == MacOsSessionSignature.BITS, "Profile does not contain 64 ownership bits");
     return new MacOsSessionSignature(paths, answers);
+  }
+
+  static void keep(SeatbeltCommand profile, Path kept) {
+    try {
+      Files.writeString(kept, profile.flag()
+          .equals(SeatbeltCommand.PROFILE_TEXT) ? profile.profile() : Files.readString(Path.of(profile.profile())));
+    } catch (IOException unwritten) {
+      throw new java.io.UncheckedIOException(unwritten);
+    }
   }
 
   static List<String> java(Class<?> main) {

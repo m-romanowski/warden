@@ -220,15 +220,23 @@ try:
             parent=process_state(state['parent'])
             assert parent is None or parent['session']!=state['session'] or parent['group']==state['group'],(target,state,parent)
         record('orphaned-group',members=members)
-        os.write(master,b'\x1a')
+        start=len(output);os.write(master,b'\x1a')
         settle=time.monotonic()+1
         while time.monotonic()<settle:
             tick()
             assert not any(value['state'] in ('T','t') for value in states().values()),states()
-        assert status is None,('Orphan control exited after Ctrl-Z',status)
-        record('orphaned-group-kept-running',states=states())
-        draft('WARDEN_AFTER_CTRL_Z');os.write(master,b'\x03')
-        record('post-ctrl-z-input',states=states())
+            assert status is None and pid in states(),('Orphan control root ended after Ctrl-Z',status)
+            assert os.tcgetpgrp(master)==foreground,('Orphan group lost the foreground',os.tcgetpgrp(master),foreground)
+        record('orphaned-group-stop-discarded',states=states())
+        report['after_suspend_key']=dict(raw=raw(),left_alternate_screen=b'\x1b[?1049l' in output[start:],
+                                         output_start=start,output_end=len(output))
+        collect()
+        for handle,_ in handles.values():
+            if ended(handle):continue
+            try:signal.pidfd_send_signal(handle,signal.SIGKILL)
+            except ProcessLookupError:pass
+        await_condition(lambda:status is not None,'PTY root exit')
+        assert os.WIFSIGNALED(status) and os.WTERMSIG(status)==signal.SIGKILL,('Orphan control root ended before its kill',status)
     elif workflow!='direct-io':
         assert not any(value['state'] in ('T','t') for value in states().values()),'Already stopped before Ctrl-Z'
         start=len(output);os.write(master,b'\x1a')
@@ -264,16 +272,18 @@ try:
     else:
         draft('WARDEN_AFTER_RESIZE');os.write(master,b'\x03')
         record('after-resize-input',states=states())
-    start=len(output);os.write(master,b'\x04');time.sleep(.1);os.write(master,b'\x04')
-    if workflow=='shell':
-        await_condition(lambda:re.search(rb'(?:\r|\n)WARDEN_APP_EXIT=(\d+)(?:\r|\n)',output[start:]) is not None,
-                        'application exit status')
-        match=re.search(rb'(?:\r|\n)WARDEN_APP_EXIT=(\d+)(?:\r|\n)',output[start:])
-        assert int(match[1])==0,('Application exit',match[1])
-        os.write(master,b'exit\r')
-    await_condition(lambda:status is not None,'PTY root exit')
-    after=modes();assert before==after,('Terminal modes not restored',before,after)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status)==0,('PTY exit status',status)
+    if workflow!='orphan-control':
+        start=len(output);os.write(master,b'\x04');time.sleep(.1);os.write(master,b'\x04')
+        if workflow=='shell':
+            await_condition(lambda:re.search(rb'(?:\r|\n)WARDEN_APP_EXIT=(\d+)(?:\r|\n)',output[start:]) is not None,
+                            'application exit status')
+            match=re.search(rb'(?:\r|\n)WARDEN_APP_EXIT=(\d+)(?:\r|\n)',output[start:])
+            assert int(match[1])==0,('Application exit',match[1])
+            os.write(master,b'exit\r')
+        await_condition(lambda:status is not None,'PTY root exit')
+        after=modes();assert before==after,('Terminal modes not restored',before,after)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status)==0,('PTY exit status',status)
+    else:after=modes()
     await_condition(lambda:not states(),'all retained application processes exit',3)
     record('exited',status=status,after=after)
     report['checks_passed']=True

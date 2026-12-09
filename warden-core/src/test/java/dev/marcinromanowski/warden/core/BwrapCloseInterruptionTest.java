@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -26,8 +25,7 @@ class BwrapCloseInterruptionTest {
         .sessionId()));
     BwrapSessionLock lock = BwrapSessionLock.tryAcquire(root)
         .orElseThrow();
-    List<String> reported = new java.util.ArrayList<>();
-    BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), reported::add, TestHostTools.SUDO);
+    BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), _ -> {}, TestHostTools.SUDO);
     SandboxProxyServer proxy = SessionSocketTestSupport.proxy("linux-close", _ -> {});
     StubProcess payload = new StubProcess();
     payload.alive = false;
@@ -43,9 +41,7 @@ class BwrapCloseInterruptionTest {
           .isInterrupted())
           .isEqualTo(interrupted);
       assertThat(failure)
-          .isNull();
-      assertThat(reported)
-          .anyMatch(line -> line.contains("forbids PrivilegedProcesses starting sudo"));
+          .hasMessageContaining("forbids PrivilegedProcesses starting sudo");
       assertThat(root)
           .exists();
       try (BwrapSessionLock reacquired = BwrapSessionLock.tryAcquire(root)

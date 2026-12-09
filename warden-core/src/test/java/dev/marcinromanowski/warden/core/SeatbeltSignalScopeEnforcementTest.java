@@ -126,7 +126,7 @@ class SeatbeltSignalScopeEnforcementTest {
     }
 
     assertThat(accepted)
-        .containsOnlyKeys("self", "children", "same-sandbox", "others");
+        .containsOnlyKeys("self", "children", "same-sandbox");
     assertThat(accepted.values())
         .allSatisfy(row -> assertThat(row)
             .contains("grandchild-session-leader=1"));
@@ -142,11 +142,6 @@ class SeatbeltSignalScopeEnforcementTest {
         .contains("outside-session=-1 errno=1");
     assertThat(accepted.get("same-sandbox"))
         .contains("own-child=0 errno=0")
-        .contains("own-grandchild-setsid=0 errno=0")
-        .contains("sibling-session=-1 errno=1")
-        .contains("outside-session=-1 errno=1");
-    assertThat(accepted.get("others"))
-        .contains("own-child=-1 errno=1")
         .contains("own-grandchild-setsid=0 errno=0")
         .contains("sibling-session=-1 errno=1")
         .contains("outside-session=-1 errno=1");

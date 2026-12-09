@@ -1,4 +1,12 @@
-import fcntl,http.client,json,os,pathlib,pty,select,shlex,signal,sys,termios,time
+import fcntl,http.client,json,os,pathlib,pty,select,shlex,signal,socket,sys,termios,time
+class UnixSocketConnection(http.client.HTTPConnection):
+    def __init__(self,path):
+        super().__init__('localhost',timeout=1);self.socket_path=path
+    def connect(self):
+        self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.sock.settimeout(1);self.sock.connect(self.socket_path)
+def proxy_connection():
+    if (root/'proxy-socket').exists():return UnixSocketConnection((root/'proxy-socket').read_text())
+    return http.client.HTTPConnection('127.0.0.1',int((root/'proxy-port').read_text()),timeout=1)
 root=pathlib.Path(sys.argv[1]);action=sys.argv[2];role=sys.argv[3];command=sys.argv[4:]
 def publish(name,value):
     target=root/name;pending=root/(name+'.next');pending.write_text(value);pending.replace(target)
@@ -35,7 +43,7 @@ try:
             args=(root/'shell-command').read_bytes().decode().split('\0')
             os.write(master,(shlex.join(args)+'\r').encode());started=True
         if '"event": "READY"' in events and 'CHILD_READY' in events and not sent and (role=='control' or (root/'public-ready').exists()):
-            if role=='embedded' and not (root/'other-heartbeat').exists():continue
+            if role=='embedded' and not ((root/'other-heartbeat').exists() and (root/'identities-retained').exists()):continue
             os.write(master,b'\x1a');sent=True;output.clear()
         if action=='shell' and sent and not requested and b'WARDEN_INNER_PROMPT> ' in output:
             os.write(master,b'fg; warden_status=$?; printf "\\nWARDEN_INNER_DONE=%s\\n" "$warden_status"; read -r warden_finish; exit "$warden_status"\r');requested=True;report['continue_source']='inner shell fg'
@@ -49,7 +57,7 @@ try:
                 assert len(heartbeat_samples)>=3,'JVM did not keep producing heartbeats while stopped'
                 assert (root/'heartbeat').read_text()!=heartbeat,'JVM heartbeat froze'
                 assert (root/'other-heartbeat').read_text()!=other,'Other public session froze'
-                connection=http.client.HTTPConnection('127.0.0.1',int((root/'proxy-port').read_text()),timeout=1)
+                connection=proxy_connection()
                 connection.request('GET','http://warden-control.invalid/health')
                 response=connection.getresponse();response.read();connection.close()
                 assert response.status==403,('Proxy response while stopped',response.status)
@@ -78,7 +86,7 @@ try:
     if action!='close':assert continued and 'RESUMED_KEY' in events,'Payload never consumed the resumed key'
     report['passed']=True
 except BaseException as failure:
-    report['failure']=repr(failure)
+    report['failure']=repr(failure)+' '+str(getattr(failure,'filename','') or '')
     raise
 finally:
     report['events']=(root/'events').read_text() if (root/'events').exists() else ''

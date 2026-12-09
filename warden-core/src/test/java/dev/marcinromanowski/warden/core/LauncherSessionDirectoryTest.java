@@ -20,6 +20,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class LauncherSessionDirectoryTest {
@@ -172,6 +174,7 @@ class LauncherSessionDirectoryTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void parentReplacedBeforeTheCheckLeavesNoProfilePathToRedirectSinceTheProfileTravelsAsText() throws IOException {
     Path root = Files.createDirectory(temporary.resolve("launcher"))
         .toRealPath();

@@ -55,6 +55,9 @@ final class OsSandboxedProcess implements SandboxedProcess {
     this.reservation = proxy.reservation();
     this.process = process;
     this.terminal = process instanceof MacOsSessionProcess session ? session.embeddedTerminalControl() : Optional.empty();
+    if (process instanceof MacOsSessionProcess session) {
+      session.reportNoticesTo(diagnostics);
+    }
     this.proxy = proxy.server();
     this.profilePath = files.profile();
     this.socketDirectory = Preconditions.nonNull(files.socketDirectory(), "socketDirectory");

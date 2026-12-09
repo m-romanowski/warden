@@ -208,7 +208,7 @@ class SessionSocketRearrangementEnforcementTest {
   }
 
   @Test
-  void theNextLaunchReclaimsThePreviousLaunchersDirectoryAndProfileAfterItsDeath() throws Exception {
+  void theNextLaunchReclaimsThePreviousLaunchersDirectoryAfterItsDeathAndFindsNoProfileBesideIt() throws Exception {
     Path root = layout("workspace");
     Process launcherJvm = TestProcesses.start(List.of(
         ProcessHandle.current()
@@ -245,15 +245,13 @@ class SessionSocketRearrangementEnforcementTest {
             .toList();
       }
       assertThat(profiles)
-          .hasSize(1);
+          .isEmpty();
       try (SandboxedProcess next = launcher(root)
           .launch(request(root, List.of("/usr/bin/true")))) {
         assertThat(next.waitFor(TIMEOUT))
             .isTrue();
       }
       assertThat(directory)
-          .doesNotExist();
-      assertThat(profiles.getFirst())
           .doesNotExist();
     } finally {
       launcherJvm.destroyForcibly();

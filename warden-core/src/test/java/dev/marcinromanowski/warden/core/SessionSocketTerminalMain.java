@@ -23,14 +23,17 @@ final class SessionSocketTerminalMain {
             .subList(2, arguments.length);
     String mode = arguments[1];
     boolean embedded = mode.startsWith("embedded-");
+    boolean headless = mode.equals("none") || mode.startsWith("headless");
+    boolean holdsTheSession = mode.startsWith("revoked-");
     var requestBuilder = SandboxLaunchRequest.command(command)
         .allowOwnPtyReadingUsersTerminals(Boolean.getBoolean("warden.test.payloadPty"))
-        .terminalMode(mode.equals("none") || mode.equals("headless") ? TerminalMode.NONE : TerminalMode.INHERIT)
+        .terminalMode(headless ? TerminalMode.NONE : TerminalMode.INHERIT)
         .timeouts(dev.marcinromanowski.warden.api.SandboxTimeouts.defaults()
             .withGracefulShutdown(Duration.ofMillis(200)))
         .sandboxRoot(root)
         .workingDirectory(root.toFile())
         .environment(Map.of("TERM", "xterm"))
+        .inheritEnvironment("WARDEN_TEST_LAUNCH_TTY")
         .environment("WARDEN_TEST_JVM_PID", Long.toString(ProcessHandle.current()
         .pid()))
         .environment("WARDEN_TEST_JVM_PARENT_PID", Long.toString(ProcessHandle.current()
@@ -43,7 +46,7 @@ final class SessionSocketTerminalMain {
       requestBuilder.filesystemRule(FilesystemRule.exception(RulePath.literal(Path.of(command.getLast())),
           "caller terminal exception", AccessKind.READ, AccessKind.WRITE));
     }
-    if (mode.equals("none") || mode.equals("headless")) {
+    if (headless) {
       requestBuilder.logFile(root.resolve("terminal.log")
           .toFile());
     }
@@ -133,6 +136,12 @@ final class SessionSocketTerminalMain {
     }
     try (var process = launcher.launch(request)) {
       writePid(root, "payload.pid", process.pid());
+      if (holdsTheSession) {
+        Files.writeString(root.resolve("session-processes"), ProcessHandle.current()
+            .descendants()
+            .map(handle -> Long.toString(handle.pid()))
+            .collect(java.util.stream.Collectors.joining("\n")));
+      }
       if (mode.endsWith("kernel") || mode.endsWith("anchor-ended") || mode.endsWith("helper-hup")) {
         ProcessHandle payload = ProcessHandle.of(process.pid())
             .orElseThrow();
@@ -160,9 +169,12 @@ final class SessionSocketTerminalMain {
         }
         Files.writeString(root.resolve("helpers"), helpers);
       }
-      long deadline = System.nanoTime() + Duration.ofSeconds(6)
+      long deadline = System.nanoTime() + Duration.ofSeconds(holdsTheSession ? 10 : 6)
           .toNanos();
-      while (process.isAlive() && !Files.exists(root.resolve("close")) && System.nanoTime() < deadline) {
+      while ((process.isAlive() || holdsTheSession) && !Files.exists(root.resolve("close")) && System.nanoTime() < deadline) {
+        if (!process.isAlive()) {
+          Thread.sleep(10);
+        }
         if (Files.exists(root.resolve("exit-jvm"))) {
           System.exit(0);
         }
@@ -181,6 +193,13 @@ final class SessionSocketTerminalMain {
           .orElse(-1) != 0) {
         throw new IllegalStateException("Terminal payload remained stopped or failed");
       }
+    } catch (RuntimeException | Error failure) {
+      Files.writeString(root.resolve("launch-failure"), failure.toString());
+      throw failure;
+    }
+    if (mode.equals("nested-after-exit")) {
+      Files.writeString(root.resolve("read-after-close"), "ready");
+      Files.writeString(root.resolve("jvm-key"), Integer.toString(System.in.read()));
     }
     Files.writeString(root.resolve("closed"), "closed");
     if (embedded) {

@@ -18,24 +18,24 @@ final class SessionSocketEnvironmentMain {
         "PERLIO", ":raw", "PATH", "/tmp:/usr/bin:/bin"));
     String proxy = "http://" + java.net.InetAddress.getLoopbackAddress()
         .getHostAddress() + ":12345";
-    environment.put("HTTP_PROXY", proxy);
-    environment.put("HTTPS_PROXY", proxy);
     var request = SandboxLaunchRequest.command("/opt/homebrew/bin/python3", "-I", "-c", script,
             root.resolve("wrapped.json")
                 .toString())
         .sandboxRoot(root)
         .workingDirectory(root.toFile())
         .environment(environment)
+        .inheritEnvironment("PERL_RAW", "PERL5LIB", "PERL_UNICODE", "PERL_HASH_SEED", "PERL_PERTURB_KEYS", "PERL_BADLANG",
+            "PERL_SIGNALS")
         .logFile(root.resolve("environment.log")
         .toFile())
         .build();
-    Process direct = TestProcesses.start(List.of("/opt/homebrew/bin/python3", "-I", "-c", script,
-        root.resolve("direct.json")
-            .toString()), root, request.environmentVariables());
+    Process direct = TestProcesses.startBuilder(OsSandboxedProcessLauncher.processBuilder(request, List.of(
+        "/opt/homebrew/bin/python3", "-I", "-c", script, root.resolve("direct.json")
+            .toString()), proxy, null));
     if (!direct.waitFor(5, TimeUnit.SECONDS) || direct.exitValue() != 0) {
       throw new IllegalStateException("Direct environment control failed");
     }
-    Process wrapped = OsSandboxedProcessLauncher.startProcess(request, request.command(), "http://127.0.0.1:12345", null, _ -> {});
+    Process wrapped = OsSandboxedProcessLauncher.startProcess(request, request.command(), proxy, null, _ -> {});
     try {
       if (!wrapped.waitFor(5, TimeUnit.SECONDS) || wrapped.exitValue() != 0) {
         throw new IllegalStateException("Wrapped environment control failed");

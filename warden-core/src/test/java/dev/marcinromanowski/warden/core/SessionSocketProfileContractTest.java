@@ -46,7 +46,8 @@ class SessionSocketProfileContractTest {
             (deny file-write-unlink file-clone (require-all (vnode-type DIRECTORY) (literal "/")))
             (deny file-write-create (literal "/"))
             (deny file-write-acl file-write-mode file-write-flags file-write-owner (literal "/"))
-            (deny file-read* file-read-data file-read-metadata file-read-xattr (require-all (subpath "/r") (require-not (subpath "/r/ws-1")) (regex #"^.*/m[^/]*$")))
+            (deny file-read-data file-read-xattr (require-all (subpath "/r") (require-not (subpath "/r/ws-1")) (regex #"^.*/m[^/]*$") \
+            (require-not (vnode-type DIRECTORY))))
             """
         );
   }

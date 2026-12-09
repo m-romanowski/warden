@@ -250,21 +250,11 @@ class SessionSocketIsolationEnforcementTest {
     System.out.println("PROFILE-SWAP swapper=" + swapper + " escaped=" + escaped + "/" + launches + " outcomes="
         + outcomes);
 
-    if (!swapper.equals("unsandboxed")) {
-      assertThat(outcomes)
-          .allSatisfy(outcome -> assertThat(outcome)
-              .contains("OWN BIND OK", "ESCAPE ERR EPERM"));
-    }
-    if (swapper.equals("none") || swapper.endsWith("outside-grant")) {
-      assertThat(escaped)
-          .isZero();
-    } else if (swapper.equals("unsandboxed")) {
-      assertThat(escaped)
-          .isPositive();
-    } else {
-      assertThat(escaped)
-          .isZero();
-    }
+    assertThat(outcomes)
+        .allSatisfy(outcome -> assertThat(outcome)
+            .contains("OWN BIND OK", "ESCAPE ERR EPERM"));
+    assertThat(escaped)
+        .isZero();
   }
 
   @Test

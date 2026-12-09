@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.EmbeddedTerminalState;
@@ -10,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -197,6 +199,25 @@ class MacOsMonitorProtocolTest {
       assertThatThrownBy(process::finish)
           .isInstanceOf(SandboxEstablishmentException.class)
           .hasMessageContaining("fixture monitor refusal");
+    } finally {
+      process.destroyForcibly();
+      process.finish();
+    }
+  }
+
+  @Test
+  void monitorNoticeReachesTheDiagnosticsAndRefusesNeitherTheNextGroupSignalNorTheClose() throws Exception {
+    MacOsSessionProcess process = startFixture("notice");
+    List<String> reported = new CopyOnWriteArrayList<>();
+    try {
+      process.reportNoticesTo(reported::add);
+
+      assertThat(process.signalGroup("-0"))
+          .isTrue();
+      assertThatCode(process::finish)
+          .doesNotThrowAnyException();
+      assertThat(reported)
+          .containsExactly("macOS session monitor: fixture monitor notice");
     } finally {
       process.destroyForcibly();
       process.finish();

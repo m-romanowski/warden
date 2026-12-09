@@ -23,6 +23,12 @@ def code(error):
     return errno.errorcode.get(error.errno, str(error.errno))
 
 
+def publish(path, text):
+    pending = path.with_name(path.name + '.next')
+    pending.write_text(text)
+    os.replace(pending, path)
+
+
 def wait(path, limit=30):
     deadline = time.monotonic() + limit
     while not path.exists():
@@ -137,7 +143,7 @@ def victim(root, transport):
     directory = Path(os.environ['WARDEN_SOCKET_DIR'])
     signals = root / 'signals'
     keep = own_socket(directory / 'mine')
-    (signals / 'directory-b').write_text(str(directory))
+    publish(signals / 'directory-b', str(directory))
     wait(signals / 'go-b', 60)
     try:
         send(directory / 's', transport)
@@ -200,42 +206,47 @@ def escapee(marker):
         print('ESCAPE ERR ' + code(error), flush=True)
 
 
-def attached(root, ignores):
-    directory = Path(os.environ['WARDEN_SOCKET_DIR'])
-    signals = root / 'signals'
-    (signals / 'directory').write_text(str(directory))
-    code = """import os,signal,socket,sys,time
+ATTACHED_CHILD = """import os,signal,socket,sys,time
 from pathlib import Path
 if sys.argv[1] == 'true':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 s.bind(str(Path(sys.argv[2]) / 'child'))
-Path(sys.argv[3]).write_text(str(os.getpid()))
+pending = Path(sys.argv[3] + '.next')
+pending.write_text(str(os.getpid()))
+os.replace(pending, sys.argv[3])
 while True:
     time.sleep(.05)
 """
-    subprocess.Popen([sys.executable, '-I', '-c', code, ignores, str(directory), str(signals / 'descendant')])
+
+
+def attached(root, ignores):
+    directory = Path(os.environ['WARDEN_SOCKET_DIR'])
+    signals = root / 'signals'
+    (signals / 'directory').write_text(str(directory))
+    subprocess.Popen([sys.executable, '-I', '-c', ATTACHED_CHILD, ignores, str(directory), str(signals / 'descendant')])
     while True:
         time.sleep(.05)
 
 
-mode = sys.argv[1]
-if mode == 'host':
-    host(Path(sys.argv[2]), *sys.argv[3:7])
-elif mode == 'victim':
-    victim(Path(sys.argv[2]), sys.argv[3])
-elif mode == 'mover':
-    mover(Path(sys.argv[2]), sys.argv[3])
-elif mode == 'profile-swapper':
-    profile_swapper(Path(sys.argv[2]), *sys.argv[3:5])
-elif mode == 'escapee':
-    escapee(Path(sys.argv[2]))
-elif mode == 'inbound-host':
-    inbound_host(Path(sys.argv[2]))
-elif mode == 'inbound-child':
-    inbound_child(Path(sys.argv[2]))
-elif mode == 'attached':
-    attached(Path(sys.argv[2]), sys.argv[3])
-elif mode == 'send':
-    send(Path(sys.argv[3]), sys.argv[4])
-    print('SENT OK', flush=True)
+if __name__ == '__main__':
+    mode = sys.argv[1]
+    if mode == 'host':
+        host(Path(sys.argv[2]), *sys.argv[3:7])
+    elif mode == 'victim':
+        victim(Path(sys.argv[2]), sys.argv[3])
+    elif mode == 'mover':
+        mover(Path(sys.argv[2]), sys.argv[3])
+    elif mode == 'profile-swapper':
+        profile_swapper(Path(sys.argv[2]), *sys.argv[3:5])
+    elif mode == 'escapee':
+        escapee(Path(sys.argv[2]))
+    elif mode == 'inbound-host':
+        inbound_host(Path(sys.argv[2]))
+    elif mode == 'inbound-child':
+        inbound_child(Path(sys.argv[2]))
+    elif mode == 'attached':
+        attached(Path(sys.argv[2]), sys.argv[3])
+    elif mode == 'send':
+        send(Path(sys.argv[3]), sys.argv[4])
+        print('SENT OK', flush=True)

@@ -469,7 +469,7 @@ class SeatbeltProfileGeneratorTest {
   @ParameterizedTest
   @EnumSource(SeatbeltServiceScope.class)
   void narrowsSysctlAndProcessInformationByTheseClausesInThisOrderWhateverTheCallerWrites(SeatbeltServiceScope scope) {
-    SeatbeltServiceGrants grants = new SeatbeltServiceGrants(scope, List.of(), SeatbeltSignalTarget.OTHERS);
+    SeatbeltServiceGrants grants = new SeatbeltServiceGrants(scope, List.of(), SeatbeltSignalTarget.CHILDREN);
 
     String profile = SeatbeltProfiles.generate(everyKindBothWays(), PROXY_PORT, Optional.of(4096), grants);
 

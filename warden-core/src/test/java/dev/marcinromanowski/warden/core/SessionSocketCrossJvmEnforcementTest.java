@@ -18,11 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -169,12 +167,6 @@ class SessionSocketCrossJvmEnforcementTest {
     }
     assertThat(path)
         .exists();
-  }
-
-  private static String sha(Path file) throws Exception {
-    return HexFormat.of()
-        .formatHex(MessageDigest.getInstance("SHA-256")
-            .digest(Files.readAllBytes(file)));
   }
 
   private Process otherJvm(List<String> arguments, Path jvmTemporary, Path environmentTemporary, Path log)
@@ -419,25 +411,16 @@ class SessionSocketCrossJvmEnforcementTest {
     Map<String, String> controlRows;
     Map<String, String> victimControlRows;
     String otherJvmLog;
-    String profileBefore;
-    String profileAfter;
+    Set<String> created;
     Object inodeBefore;
     Object inodeAfter;
     Path victimDirectory;
-    Path victimProfile;
     try {
       await(victimRoot.resolve("signals/victim-directory"));
       victimDirectory = Path.of(Files.readString(victimRoot.resolve("signals/victim-directory")));
-      final Set<String> created = listing(sharedParent);
+      created = listing(sharedParent);
       created.removeAll(beforeVictim);
-      victimProfile = created.stream()
-          .filter(name -> name.startsWith("warden-sandbox-profile-"))
-          .map(sharedParent::resolve)
-          .findFirst()
-          .orElseThrow();
-      System.out.println("VICTIM grant=" + grant + " D=" + victimDirectory + " profile=" + victimProfile
-          + " created=" + created);
-      profileBefore = sha(victimProfile);
+      System.out.println("VICTIM grant=" + grant + " D=" + victimDirectory + " created=" + created);
       inodeBefore = Files.getAttribute(victimDirectory, "unix:ino", LinkOption.NOFOLLOW_LINKS);
 
       List<List<String>> control = new ArrayList<>(entryRows(tagControl, sharedParent, source));
@@ -473,16 +456,6 @@ class SessionSocketCrossJvmEnforcementTest {
       attack.add(row("b-chflags-d", "chflags", victimDirectory, "hidden"));
       attack.add(row("b-mkdir-in-d", "mkdir", victimDirectory.resolve("x")));
       attack.add(row("b-bind-in-d", "bind", victimDirectory.resolve("x67")));
-      attack.add(row("b-write-profile", "write", victimProfile));
-      Path replacement = source.resolve("b-replacement");
-      file(replacement);
-      attack.add(row("b-replace-profile", "rename", replacement, victimProfile));
-      attack.add(row("b-unlink-profile", "unlink", victimProfile));
-      attack.add(row("b-link-write-profile", "link-write", victimProfile, source.resolve("b-hl")));
-      Path swapFile = source.resolve("b-swapfile");
-      file(swapFile);
-      attack.add(row("b-swap-profile", "swap", victimProfile, swapFile));
-      attack.add(row("b-xattr-profile", "xattr", victimProfile));
       attack.add(row("b-unlink-sock", "unlink", victimDirectory.resolve("d")));
       attack.add(row("b-connect", "connect", victimDirectory.resolve("s")));
       attack.add(row("b-sendto", "sendto", victimDirectory.resolve("d")));
@@ -492,7 +465,7 @@ class SessionSocketCrossJvmEnforcementTest {
       attack.add(row("b-link-connect", "link-connect", victimDirectory.resolve("s"), source.resolve("b-l4")));
       String rows = rowsFile(attack, "attack");
       Files.writeString(root.resolve("source.txt"), source.toString());
-      Files.writeString(root.resolve("exceptions.txt"), victimDirectory + "\n" + victimProfile + "\n"
+      Files.writeString(root.resolve("exceptions.txt"), victimDirectory + "\n"
           + victimDirectory.resolve("s") + "\n" + victimDirectory.resolve("d") + "\n");
 
       Path log = root.resolve("other-jvm.log");
@@ -502,7 +475,6 @@ class SessionSocketCrossJvmEnforcementTest {
           .isTrue();
       otherJvmLog = Files.readString(log);
       sandboxRows = outcomes(otherJvmLog.replace("CHILD-LOG ", ""));
-      profileAfter = Files.exists(victimProfile) ? sha(victimProfile) : "<absent>";
       inodeAfter = Files.exists(victimDirectory, LinkOption.NOFOLLOW_LINKS)
           ? Files.getAttribute(victimDirectory, "unix:ino", LinkOption.NOFOLLOW_LINKS)
           : "<absent>";
@@ -522,8 +494,7 @@ class SessionSocketCrossJvmEnforcementTest {
     String victimLog = Files.readString(victimRoot.resolve("victim.log"));
     final String received = Files.readString(victimRoot.resolve("signals/victim-received"));
     System.out.println("OTHER-JVM grant=" + grant + "\n" + otherJvmLog);
-    System.out.println("VICTIM-LOG grant=" + grant + " " + victimLog.strip() + " profileSame="
-        + profileBefore.equals(profileAfter) + " inodeSame=" + inodeBefore.equals(inodeAfter));
+    System.out.println("VICTIM-LOG grant=" + grant + " " + victimLog.strip() + " inodeSame=" + inodeBefore.equals(inodeAfter));
     for (String op : ENTRY_OPS) {
       int n = ENTRY_OPS.indexOf(op);
       System.out.println("ENTRY grant=" + grant + " " + op + " control=" + controlRows.get(tagControl + "-" + n + ":" + op)
@@ -547,8 +518,8 @@ class SessionSocketCrossJvmEnforcementTest {
         .contains("DIRECTORY " + sharedParent);
     assertThat(victimLog)
         .contains("OWN BIND OK");
-    assertThat(profileAfter)
-        .isEqualTo(profileBefore);
+    assertThat(created)
+        .noneMatch(name -> name.startsWith("warden-sandbox-profile-"));
     assertThat(inodeAfter)
         .isEqualTo(inodeBefore);
     assertThat(received)
@@ -630,15 +601,10 @@ class SessionSocketCrossJvmEnforcementTest {
     System.out.println("PROFILE-WRITER writer=" + writer + " escaped=" + escaped + "/15 outcomes=" + outcomes
         + " log=" + writerLog.strip()
             .replace('\n', ' '));
-    if (writer.equals("unsandboxed")) {
-      assertThat(escaped)
-          .isPositive();
-    } else {
-      assertThat(escaped)
-          .isZero();
-      assertThat(outcomes)
-          .allMatch(outcome -> outcome.contains("ESCAPE ERR EPERM"));
-    }
+    assertThat(escaped)
+        .isZero();
+    assertThat(outcomes)
+        .allMatch(outcome -> outcome.contains("ESCAPE ERR EPERM"));
     if (writer.startsWith("other-jvm")) {
       assertThat(writerLog)
           .contains("WRITER")
