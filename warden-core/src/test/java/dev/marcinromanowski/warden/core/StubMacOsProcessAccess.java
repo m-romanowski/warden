@@ -16,22 +16,23 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   final List<MacOsProcessSnapshot> signalIdentities = new ArrayList<>();
   final Map<Integer, List<MacOsProcessRead>> listedAhead = new LinkedHashMap<>();
   final Map<Integer, Integer> sandboxAnswers = new HashMap<>();
+  final Map<Integer, List<Integer>> prefixesAhead = new HashMap<>();
   int sandboxQueries;
   int signatureQueries;
   int prefix = 64;
-  int ignoredStops;
   int killError;
-  int continueError;
-  boolean replaceOnStop;
-  boolean execOnQuery;
-  boolean execOnStop;
-  boolean failQueryWhenStopped;
-  boolean dropSignatureOnStop;
+  int execAtQuery;
+  int dropSignatureAtQuery;
+  int failAtQuery;
+  int execsBeforeKill;
+  boolean interruptOnKill;
   boolean childAfterKill;
-  boolean interruptOnStop;
-  boolean neverStop;
-  boolean setuidOnStop;
+  boolean outlivesKill;
+  int setuidAtRead;
+  int replacementAtRead;
+  int rootReplacementAtRead;
   boolean currentWithoutSameUserCheck;
+  private int currentReads;
   long now;
 
   @Override
@@ -57,6 +58,19 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     if (current == null) {
       return MacOsProcessRead.gone();
     }
+    currentReads++;
+    if (currentReads == setuidAtRead) {
+      current = new MacOsProcessSnapshot(current.pid(), 0, current.state(), current.uniqueId(), current.version());
+      currentWithoutSameUserCheck = true;
+    }
+    if (currentReads == replacementAtRead) {
+      current = new MacOsProcessSnapshot(current.pid(), current.uid(), 2, current.uniqueId() + 1, current.version() + 1);
+      prefix = 0;
+    }
+    if (currentReads == rootReplacementAtRead) {
+      current = new MacOsProcessSnapshot(current.pid(), 0, 2, current.uniqueId() + 1, current.version() + 1);
+      currentWithoutSameUserCheck = true;
+    }
     return currentWithoutSameUserCheck ? readWithoutSameUserCheck(current) : MacOsProcessRead.answered(current);
   }
 
@@ -74,12 +88,18 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   @Override
   public int matchingPrefix(int pid, MacOsSessionSignature signature) {
     signatureQueries++;
-    if (failQueryWhenStopped && current.stopped()) {
+    if (signatureQueries == failAtQuery) {
       throw new IllegalStateException("inspection refused");
     }
-    if (execOnQuery) {
-      execOnQuery = false;
-      current = new MacOsProcessSnapshot(current.pid(), current.uid(), current.state(), current.uniqueId(), current.version() + 1);
+    if (signatureQueries == execAtQuery) {
+      exec();
+    }
+    if (signatureQueries == dropSignatureAtQuery) {
+      prefix = 0;
+    }
+    List<Integer> answers = prefixesAhead.get(pid);
+    if (answers != null) {
+      return answers.size() > 1 ? answers.removeFirst() : answers.getFirst();
     }
     return prefix;
   }
@@ -88,21 +108,24 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   public int signal(MacOsProcessSnapshot identity, int signal) {
     signals.add(signal);
     signalIdentities.add(identity);
-    if (!identity.sameEpoch(current)) {
+    if (interruptOnKill) {
+      Thread.currentThread()
+          .interrupt();
+    }
+    if (current != null && execsBeforeKill > 0) {
+      execsBeforeKill--;
+      exec();
+    }
+    if (current == null || identity.pid() != current.pid() || identity.version() != current.version()) {
       return 3;
-    }
-    if (signal == 17) {
-      stop();
-      return 0;
-    }
-    if (signal == 19) {
-      state(2);
-      return continueError;
     }
     if (killError != 0) {
       return killError;
     }
-    state(5);
+    if (outlivesKill) {
+      return 0;
+    }
+    current = new MacOsProcessSnapshot(current.pid(), current.uid(), 5, current.uniqueId(), current.version());
     if (childAfterKill) {
       childAfterKill = false;
       current = new MacOsProcessSnapshot(501, 501, 2, 102, 81);
@@ -110,33 +133,7 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     return 0;
   }
 
-  private void stop() {
-    if (interruptOnStop) {
-      Thread.currentThread()
-          .interrupt();
-    }
-    if (ignoredStops-- > 0 || neverStop) {
-      return;
-    }
-    state(4);
-    if (execOnStop) {
-      execOnStop = false;
-      current = new MacOsProcessSnapshot(current.pid(), current.uid(), 4, current.uniqueId(), current.version() + 1);
-    }
-    if (replaceOnStop) {
-      current = new MacOsProcessSnapshot(current.pid(), current.uid(), 2, current.uniqueId() + 1, current.version() + 1);
-      prefix = 0;
-    }
-    if (dropSignatureOnStop) {
-      prefix = 0;
-    }
-    if (setuidOnStop) {
-      current = new MacOsProcessSnapshot(current.pid(), 0, current.state(), current.uniqueId(), current.version());
-      currentWithoutSameUserCheck = true;
-    }
-  }
-
-  private void state(int state) {
-    current = new MacOsProcessSnapshot(current.pid(), current.uid(), state, current.uniqueId(), current.version());
+  private void exec() {
+    current = new MacOsProcessSnapshot(current.pid(), current.uid(), current.state(), current.uniqueId(), current.version() + 1);
   }
 }

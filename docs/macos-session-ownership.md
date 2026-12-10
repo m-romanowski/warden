@@ -53,38 +53,83 @@ The birth filter and independently sampled 64-bit signature replace that predica
 
 ## Termination and recovery
 
-Native cleanup enumerates the processes whose effective UID is the launcher's. It sends STOP using the verified audit token,
-waits for a stopped state under the same unique ID, and rechecks membership and the token epoch.
-A successful STOP return alone is insufficient: an exec/CONT race can leave the process running.
-The implementation retries with a newly inspected epoch of the same kernel process until the
-bounded deadline. It then sends KILL using the acknowledged STOP token. A mismatch or later
-failure sends CONT using that same token. There is no numeric-PID fallback.
+Native cleanup enumerates the processes whose effective UID is the launcher's and sends one signal,
+KILL, to each member it finds. Just before the KILL it reads the member again in full: the same
+effective UID, the same unique ID and all 64 bits. The KILL goes to the audit token of that read,
+which carries the latest pid version, so the kernel refuses it with `ESRCH` if the process exec'd or
+ended after the read. A refused token leaves the member to the next scan. Cleanup ends only when a
+scan finds no member apart from the sighted ones described below and none it could not decide.
+There is no numeric-PID fallback, and cleanup never sends STOP or CONT.
+
+> `MacOsSessionCleanupEnforcementTest#killToaTokenReadBeforeAnExecIsRefusedWithEsrchWhileTheTokenReadAfterItEndsTheProcess`
+
+Cleanup sends no STOP because a stop cannot hold a member that another member continues. Members
+share one profile, and that profile lets them signal each other, which job control and an agent's
+handling of its own children need. A stop needs a stable stopped read before its KILL, so two
+`setsid` members that send each other CONT in a loop keep it from ever being acknowledged. A KILL
+cannot be caught or undone by CONT, and the kernel delivers it to a stopped process too. A member
+stopped from inside the payload, and a member that execs itself in a loop, end the same way.
+
+> `MacOsSessionCleanupEnforcementTest#setsidMembersThatContinueEachOtherInaLoopAreGoneOnceCloseReturns`,
+> `MacOsSessionCleanupEnforcementTest#setsidMemberStoppedFromInsideThePayloadIsGoneOnceCloseReturns`,
+> `MacOsSessionCleanupEnforcementTest#setsidMemberThatExecsItselfInaLoopIsGoneOnceCloseReturns`,
+> `MacOsSessionReaperTest#memberIsReadAgainInFullBeforeItsKillWhichGoesToItsLatestPidVersion`,
+> `MacOsSessionReaperTest#staleTokenAtTheKillLeavesTheMemberToTheNextScanWhichKillsItsLatestPidVersion`
 
 A process can change its credentials between the listing and the identity read. A `ps`, `top` or
 `sudo` the user starts while a session closes is the ordinary case: the process of the user execs a
 setuid program, and the kernel then refuses the full identity read with `EPERM`, because that read
 requires the caller's effective UID. Cleanup then reads the same pid through the calls the kernel
 answers without that check, the short BSD info for the effective UID and state, then the unique
-identifier info for the unique ID and pid version. The unique ID is read last, so a unique ID equal
-to an earlier read shows that the effective UID belongs to that same process and not to one that
-reused the pid.
-- A process now under another effective UID is not a member. The listing selects by effective
-  UID, and a member cannot change its own, because a setuid program does not run under the
-  session profile. Refusing here would fail a close whenever the user happens to run `ps`.
-- A process whose second read reports the launcher's effective UID, such as a setuid program that
-  dropped its privilege between the reads, is scanned again. The cleanup deadline bounds this, and
-  the deadline error names the last process it could not decide and what was read.
-- A verified member that its stop sees under another effective UID with its unique ID refuses the
-  cleanup after CONT to its original token. A member cannot reach another effective UID, so this
-  refuses rather than counting a silent mismatch.
+identifier info for the unique ID and pid version. The two calls share no key, so the pair binds the
+effective UID to one process only where an earlier read of the same pid exists. That is the read of
+a verified member just before its KILL: its original read was a full one, and a unique ID equal to
+the original's, read after the effective UID, means the original held the pid across both calls. The
+code reads in that order, and no row holds it. The first read of a candidate has no earlier read, so
+its effective UID and unique ID may come from two processes that held the pid one after the other.
+- A process whose first read is under another effective UID is not a member. The listing selects by
+  effective UID, and while the launcher does not run as root a member cannot change its own, because
+  a sandboxed process cannot exec a setuid program. A root process under a Seatbelt profile can call
+  `setuid(2)` itself, so this premise does not hold for a payload of a root launcher, and no row covers
+  that case. Refusing here would fail a close whenever the user happens to run `ps`.
+- A process whose first read was taken without the same-user check but reports the launcher's
+  effective UID, such as a setuid program that dropped its privilege between the calls, is scanned
+  again. So is a candidate whose second read in
+  the same observation was taken without the same-user check, or reports another effective UID. The
+  cleanup deadline bounds this. The deadline error names by pid every member the last scan signalled
+  and every member whose token it found stale, then every process it could not decide with what was
+  read, then every sighting.
+- Cleanup records a sighting, and sends no further signal from that scan, for a verified member whose
+  read before its KILL shows another effective UID with the same unique ID, or no longer matches the
+  signature, and for a member whose KILL the kernel refuses with an errno other than `ESRCH`. The
+  scan goes on, so the members listed after it still get their KILL, and the scans after it still
+  find and kill children forked after the first listing. A sighted member does not keep cleanup
+  scanning. Once a scan finds only sighted members, or at the deadline, cleanup refuses once and names
+  every sighting by pid and unique ID, separated by commas. While the launcher does not run as root a
+  member cannot reach another effective UID, so this refuses rather than counting a silent mismatch.
+  The same pid under another effective UID with another unique ID is a process that reused the pid,
+  and it ends as a silent mismatch.
 - Any other failure of either read refuses, as does an `EPERM` for the enrolled root at launch,
-  where the root has not been released to exec.
+  where the root has not been released to exec. A refusal during cleanup carries every sighting
+  recorded before it.
 
+> `MacOsSessionMembershipTest#secondReadTakenWithoutTheSameUserCheckLeavesTheProcessUndecided`,
 > `MacOsSessionReaperTest#listedProcessNowRunningUnderAnotherEffectiveUidIsSkippedAndTheMemberListedAfterItIsStillKilled`,
 > `MacOsSessionReaperTest#processReadWithoutTheSameUserCheckUnderTheLaunchersEffectiveUidIsScannedAgain`,
 > `MacOsSessionReaperTest#processThatKeepsAnsweringOnlyWithoutTheSameUserCheckIsNamedByTheDeadline`,
-> `MacOsSessionReaperTest#stoppedMemberSeenUnderAnotherEffectiveUidRefusesAndGetsItsOriginalTokenContinued`,
+> `MacOsSessionReaperTest#deadlineNamesOnlyTheProcessesItsLastScanCouldNotDecide`,
+> `MacOsSessionReaperTest#memberSeenUnderAnotherEffectiveUidByItsPreKillReadGetsNoSignalAndRefusesOnceTheScanEnds`,
+> `MacOsSessionReaperTest#memberListedAfterOneSeenUnderAnotherEffectiveUidStillGetsItsKillBeforeTheRefusal`,
+> `MacOsSessionReaperTest#memberWhosePidComesBackUnderAnotherEffectiveUidWithAnotherUniqueIdIsaSilentMismatch`,
+> `MacOsSessionReaperTest#sightingsOfDifferentKindsInOneScanAreAllNamedSeparatedByCommas`,
+> `MacOsSessionReaperTest#memberListedAfterOneWhoseSignatureChangedStillGetsItsKillBeforeTheRefusal`,
+> `MacOsSessionReaperTest#scanAfteraSightingStillFindsAndKillsaChildForkedAfterTheFirstListing`,
+> `MacOsSessionReaperTest#inspectionFailureAfteraSightingCarriesTheSightingInItsMessage`,
+> `MacOsSessionReaperTest#deadlineNamesEveryMemberWhoseTokenItsLastScanFoundStale`,
+> `MacOsSessionReaperTest#deadlineNamesaMemberItsLastScanKilledWhileItIsStillListed`,
 > `MacOsSessionCredentialChangeEnforcementTest#launchdIsReadWithoutTheSameUserCheckUnderItsOwnEffectiveUidWhileAnOwnChildIsReadInFull`,
+> `MacOsSessionCredentialChangeEnforcementTest#heldSetuidProgramIsReadWithoutTheSameUserCheckUnderItsOwnEffectiveUidAndIsNoMember`,
+> `MacOsSessionCredentialChangeEnforcementTest#payloadUnderTheSessionProfileIsRefusedTheExecOfaSetuidProgramWhileItsCopyWithoutTheBitRuns`,
 > `MacOsSessionCredentialChangeEnforcementTest#cleanupScanThatListsLaunchdAheadOfTheSessionStillKillsTheSessionRoot`
 
 `destroyForcibly()` attempts this scan after the existing group and retained-handle steps. Close
@@ -94,9 +139,9 @@ seconds, or the configured graceful shutdown interval when longer. Failure prese
 and markers, releases the ownership lock, and reports the error. It does not claim unlimited
 cleanup against sustained process creation.
 
-> `MacOsSessionReaperTest#anUnacknowledgedStopIsRetriedBeforeKill`,
-> `MacOsSessionReaperTest#theReplacementGetsNeitherKillNorTheOriginalContinuation`,
-> `MacOsSessionReaperTest#killRefusalStillAttemptsContinuationAndRetainsBothErrors`
+> `MacOsSessionReaperTest#processThatTookTheMembersPidBeforeThePreKillReadGetsNoSignalAndCountsAsaMismatch`,
+> `MacOsSessionReaperTest#memberWhoseEveryTokenIsStaleEndsAtTheDeadlineAndKeepsAnInterruptThatArrived`,
+> `MacOsSessionReaperTest#killRefusalIsReportedAfterTheOnlySignalSent`
 
 Each session has one owner-only, single-link record `D/m-owner-v1`, held through one locked channel.
 A second same-JVM open is rejected before opening the inode: closing any other descriptor to
@@ -124,6 +169,16 @@ reported diagnostically and retained. Sessions predating this record format are 
 > `MacOsSessionStoreTest#cleanupFailurePreservesTheSignatureAndReleasesTheLeaseForTheNextSweep`,
 > `MacOsSessionStoreTest#thePartiallyRemovedRetiredSessionNeedsNoNativeBackendOrMissingMarkers`,
 > `MacOsSessionStoreTest#thePreviousBootNeverSendsSignalsToReusedProcessIdentities`
+
+The sweep runs before the new session's proxy binds its loopback port. A survivor of an abandoned
+session keeps a profile that lets it connect to its old proxy port, and the proxy asks no secret,
+so a new proxy that got the same port before the sweep would serve that survivor under the new
+session's network rules. A sweep that cannot confirm a session ended reports it on the diagnostics
+line and does not refuse the launch, so such a survivor can still reach a later proxy that is given
+its old port.
+
+> `OsSandboxedProcessLauncherWiringTest#launchReclaimsAnAbandonedSessionBeforeItsProxyBindsItsPort`,
+> `MacOsSessionOwnershipEnforcementTest` (the sweep cases, through `MacOsSessionSweepMain`)
 
 The monitor's FIFOs now live under the protected `D/m-control/`, so their paths are swept with
 the session. Startup before OPEN is bounded by the request's monitor/profile-check timeout,
@@ -155,26 +210,6 @@ inspection took approximately 19.75/335.91 ms. The latter is 689 members within 
 not 1,000 members. Prototype profiles occupied 27,925–28,361 bytes. The integrated public-launch
 rows record their own generated profile sizes.
 
-A separate integrated probe on macOS 26.6.2 (25G83), Temurin 25.0.5, created exactly 350 or
-1,000 live detached members while the observer JVM was stopped. Their root exited before the
-observer resumed, so retained-handle sampling could not supply those descendants. One membership
-pass confirmed every member against all 64 bits before cleanup. An unrelated sandbox created
-after the root was rejected at its first differing bit and survived both cleanup paths.
-
-| Live matching descendants | One membership pass | Public close | Abandoned-session sweep |
-| --- | --- | --- | --- |
-| 350 | 177–188 ms | 377 ms | 385 ms |
-| 1,000 | 489–533 ms | 1,062 ms | 1,062 ms |
-
-The close and sweep columns are separate cohorts, with profile sizes 29,060–29,225 bytes.
-The membership pass precedes each cleanup, so these are not cold-start latency measurements.
-Every cohort was fully reaped, including zombies, with no rescue signals. These are single
-measurements rather than a latency guarantee or a repository benchmark regression.
-
-The STOP primitive passed 500 exec/resume cycles with 60 acknowledged-STOP retries, no identity
-mismatches, no continuation rescues, and no numeric-PID fallback. The initial one-shot attempt
-failed to observe STOP. Its return code was not accepted as proof that a process had stopped.
-
 `MacOsSessionOwnershipEnforcementTest` exercises all terminal modes through close and recovery
 from a separately terminated JVM, with ordinary and repeatedly execing detached leaves. The
 observer JVM is actually stopped while the complete intermediate generation is created and reaped.
@@ -189,7 +224,7 @@ restoration. One hundred immediately exiting roots also pass public launch enrol
 
 `MacOsSessionForeignPolicyEnforcementTest` covers the historical unrelated regex before and after
 root birth, allow-default and deny-D through the integrated launcher. Unit tests exercise boot
-changes, exec epochs, STOP retry, replacement identities, query/KILL/CONT failures, lock ownership,
+changes, exec epochs, stale tokens, replacement identities, query and KILL failures, lock ownership,
 malformed metadata, filesystem-only retry, hard links and symlinks.
 
 > `MacOsSessionOwnershipEnforcementTest#publicCleanupReapsTheRootBeforeFindingTheDetachedLeafWhoseIntermediateGenerationWasMissed`,
@@ -211,3 +246,43 @@ scan as an empty tree and skipping children's TERM handlers.
 > `MacOsPayloadDescendantsTest#terminationWaitsForTheInFlightValidationBeforeTakingItsInitialGraceSnapshot`,
 > `MacOsPayloadDescendantsTest#validatedChildrenArePublishedBeforeTheRemainingScanFinishes`,
 > `SessionSocketProcessTeardownEnforcementTest#everyCapturedDescendantGetsTheGracePeriodToFinishItsSigtermHandler`
+
+## Claims with no test behind them
+
+- **A member that forks and exits faster than one membership check escapes cleanup silently.** One
+  check takes about 0.5 ms. Such a member is gone when the scan reads it, and its child was born
+  after the listing, so the scan finds no member and the close returns while the child runs. KILL
+  does not change this, and neither did the stop. A planned helper that runs inside the session's
+  sandbox closes it, with this cleanup as its backstop. A test would run a `setsid` chain that forks one child and exits at once,
+  stamp each process on one clock, and assert that none was stamped after the close returned.
+- **Cleanup cohort timings.** A separate integrated probe on macOS 26.6.2 (25G83), Temurin 25.0.5,
+  created exactly 350 or 1,000 live detached members while the observer JVM was stopped. Their root
+  exited before the observer resumed, so retained-handle sampling could not supply those
+  descendants. One membership pass confirmed every member against all 64 bits before cleanup. An
+  unrelated sandbox created after the root was rejected at its first differing bit and survived both
+  cleanup paths. The close and sweep columns are separate cohorts, with profile sizes
+  29,060–29,225 bytes. The membership pass precedes each cleanup, so these are not cold-start latency
+  measurements. Every cohort was fully reaped, including zombies. These are single measurements taken
+  before cleanup became KILL-only, not a latency guarantee.
+
+  | Live matching descendants | One membership pass | Public close | Abandoned-session sweep |
+  | --- | --- | --- | --- |
+  | 350 | 177–188 ms | 377 ms | 385 ms |
+  | 1,000 | 489–533 ms | 1,062 ms | 1,062 ms |
+- **The measurement that dropped the stop.** macOS 26.6.2 in Tart with warden's profile shape, 5
+  runs per row. Against two `setsid` members that send each other CONT in a loop, a stop-then-kill
+  cleanup retried STOP about 500 times, threw at its 3 s deadline and left both members alive in 5 of
+  5 runs. A KILL by verified token ended both in 5 of 5, within 1 to 10 ms. On an idle member and on
+  one that execs in a loop both algorithms ended every member in 5 of 5. Against a fork bomb at the
+  uid's process limit, KILL ended it in 4 of 5 and reached its deadline in the fifth, and the stop
+  ended it in 3 of 5 and threw in one. In a separate measurement with an allow-default profile, a
+  STOP from outside the sandbox held 200 of 200 times without a CONT loop and 0 of 200 against a CONT
+  loop in the payload's own sandbox.
+- **Timing, idle members and fork bombs under the KILL-only cleanup.** The three
+  `MacOsSessionCleanupEnforcementTest` member rows hold only that the pair, the stopped member and the exec-loop member are gone 500 ms after `close()` returns,
+  and that the cleanup line counts at least one KILL per member. The pair row also holds that the
+  profile lets members continue each other. The exec-loop row does not hold that an exec landed
+  between a listing and its KILL, since in the measured runs the first KILL ended the member before
+  the next listing. That path is held by `killToaTokenReadBeforeAnExecIsRefusedWithEsrchWhileTheTokenReadAfterItEndsTheProcess`
+  and the `MacOsSessionReaperTest` stale-token row. No row holds a timing, an idle member or a fork
+  bomb.

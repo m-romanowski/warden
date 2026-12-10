@@ -199,10 +199,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     Process process = null;
     SandboxedProcess sandboxedProcess = null;
     try {
-      LaunchInterrupts.refuseIfInterrupted("before warden started the session's proxy");
-      proxy = startProxy(request);
-      reservation.trueUp(proxy.heldAddresses());
-      LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
+      LaunchInterrupts.refuseIfInterrupted("before warden made the session's directory");
       socketDirectory = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.create(services.sessionRoot()
               .orElse(temporary), services.directoryAcl(),
           parent -> MacOsSessionStore.sweep(parent, services.directoryAcl(), services.kernelFactory(), request.timeouts()
@@ -213,6 +210,9 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
               .gracefulShutdown(), diagnostics));
       socketDirectory.own(owner);
       LaunchInterrupts.refuseIfInterrupted("while warden made the session's directory");
+      proxy = startProxy(request);
+      reservation.trueUp(proxy.heldAddresses());
+      LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
       String profile = services.profileTransform()
           .apply(profile(request, proxy.port(), ownFiles, socketDirectory.path())) + "\n" + owner.clauses();
       SeatbeltCommand seatbelt = SeatbeltCommand.byText(checked.sandboxExec(), profile);

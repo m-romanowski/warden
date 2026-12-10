@@ -45,7 +45,12 @@ try:
         time.sleep(.01)
     failure=(root/'launch-failure').read_text() if (root/'launch-failure').exists() else ''
     assert not any(living.values()),(living,failure)
-    if ignores_hangup:assert (root/'closed').exists() and not failure,failure
+    if ignores_hangup:
+        assert (root/'closed').exists() and not failure,failure
+        notices=[line for line in ((root/'diagnostics').read_text() if (root/'diagnostics').exists() else '').splitlines()
+                 if line.startswith('macOS session monitor: ')]
+        assert any(line.startswith('macOS session monitor: Terminal hung up ')
+                   and line.endswith(', before the launcher closed the session, so the session ended') for line in notices),notices
     if mode=='no-shell':
         after=termios.tcgetattr(master);original[3]&=~termios.PENDIN;after[3]&=~termios.PENDIN
         assert original==after,(original,after)

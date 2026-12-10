@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -53,9 +54,10 @@ final class MacOsSessionCloseMain {
           directory.toString()));
       var result = TestProcesses.run(active);
       MacOsOwnershipFixtures.require(result.exitCode() == 0, "Active sweep failed: " + result.output());
-      Files.writeString(root.resolve("pause-request"), Long.toString(ProcessHandle.current()
+      MacOsOwnershipFixtures.publish(root.resolve("pause-request"), Long.toString(ProcessHandle.current()
           .pid()));
-      MacOsOwnershipFixtures.await(() -> Files.exists(root.resolve("leaf.json")), "No detached leaf");
+      MacOsOwnershipFixtures.await(() -> Files.exists(root.resolve("leaf.json")),
+          () -> "No detached leaf, the payload last wrote: " + lastStep(root));
       int leaf = Math.toIntExact(MacOsOwnershipFixtures.number(root.resolve("leaf.json"), "pid"));
       leafIdentity = kernel.identity(leaf);
       MacOsOwnershipFixtures.require(leafIdentity != null
@@ -92,7 +94,7 @@ final class MacOsSessionCloseMain {
             Integer.toString(leaf), Long.toString(leafIdentity.uniqueId())) + "\n");
         report.put("ready_for_launcher_death", true);
         MacOsOwnershipFixtures.report(root.resolve("result.json"), report);
-        Files.writeString(root.resolve("kill-request"), Long.toString(ProcessHandle.current()
+        MacOsOwnershipFixtures.publish(root.resolve("kill-request"), Long.toString(ProcessHandle.current()
             .pid()));
         Thread.sleep(15_000);
         throw new IllegalStateException("Driver did not terminate its own JVM");
@@ -120,6 +122,16 @@ final class MacOsSessionCloseMain {
       }
       Files.writeString(root.resolve("finish-leaf"), "done");
       Files.writeString(root.resolve("closed"), "done");
+    }
+  }
+
+  private static String lastStep(Path root) {
+    Path steps = root.resolve("payload-steps");
+    try {
+      List<String> lines = Files.exists(steps) ? Files.readAllLines(steps) : List.of();
+      return lines.isEmpty() ? "nothing" : lines.getLast();
+    } catch (java.io.IOException failure) {
+      return "an unreadable record, " + failure;
     }
   }
 

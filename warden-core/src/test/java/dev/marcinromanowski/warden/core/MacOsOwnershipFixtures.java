@@ -11,12 +11,15 @@ import dev.marcinromanowski.warden.api.TerminalMode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 final class MacOsOwnershipFixtures {
@@ -31,12 +34,18 @@ final class MacOsOwnershipFixtures {
   }
 
   static void await(BooleanSupplier condition, String message) throws InterruptedException {
+    await(condition, () -> message);
+  }
+
+  static void await(BooleanSupplier condition, Supplier<String> message) throws InterruptedException {
     long deadline = System.nanoTime() + Duration.ofSeconds(5)
         .toNanos();
     while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
       Thread.sleep(2);
     }
-    require(condition.getAsBoolean(), message);
+    if (!condition.getAsBoolean()) {
+      throw new IllegalStateException(message.get());
+    }
   }
 
   static long number(Path file, String key) throws IOException {
@@ -47,6 +56,10 @@ final class MacOsOwnershipFixtures {
   }
 
   static SandboxedProcess launch(Path base, Path root, Path binary, String mode, String role) {
+    return launch(base, root, binary, mode, role, _ -> {});
+  }
+
+  static SandboxedProcess launch(Path base, Path root, Path binary, String mode, String role, Consumer<String> diagnostics) {
     var command = role.equals("root") ? List.of(binary.toString(), role, root.toString()) : List.of(binary.toString(), role);
     var builder = SandboxLaunchRequest.command(command)
         .sandboxRoot(root)
@@ -63,7 +76,7 @@ final class MacOsOwnershipFixtures {
     if (mode.equals("EMBEDDED")) {
       builder.embeddedTerminal(prepared -> embedded(root, prepared));
     }
-    return MacOsLaunchers.of(_ -> {}, MacOsUserTemporaryDirectory.path(), java.util.function.UnaryOperator.identity(),
+    return MacOsLaunchers.of(diagnostics, MacOsUserTemporaryDirectory.path(), java.util.function.UnaryOperator.identity(),
         (profile, directory, timeout) -> {
           keep(profile, root.resolve(PROFILE));
           SeatbeltProfileValidator.verify(profile, directory, timeout);
@@ -129,7 +142,13 @@ final class MacOsOwnershipFixtures {
     StringJoiner json = new StringJoiner(",", "{", "}\n");
     values.forEach((key, value) -> json.add(quote(key) + ":" + (value instanceof Number || value instanceof Boolean
         ? value : quote(value.toString()))));
-    Files.writeString(file, json.toString());
+    publish(file, json.toString());
+  }
+
+  static void publish(Path file, String content) throws IOException {
+    Path pending = file.resolveSibling(file.getFileName() + ".next");
+    Files.writeString(pending, content);
+    Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
   }
 
   private static String quote(String value) {

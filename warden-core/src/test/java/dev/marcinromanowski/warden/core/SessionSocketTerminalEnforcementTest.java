@@ -279,8 +279,6 @@ class SessionSocketTerminalEnforcementTest {
   @RepeatedTest(10)
   void foregroundCanReturnBeforeTheResumerObservesTheShell() throws Exception {
     exerciseInheritedTerminal("resumer-late");
-    assertThat(temporary.resolve("fg-foreground-observed"))
-        .exists();
     assertThat(Files.readString(temporary.resolve("resumer-owner")))
         .isIn("launcher", "payload");
   }
@@ -455,15 +453,22 @@ class SessionSocketTerminalEnforcementTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"revoked-ended", "revoked-suspended"})
+  @ValueSource(strings = {"revoked-ended", "revoked-suspended", "revoked-running"})
   void terminalRevokedBeforeTheCloseEndsTheSessionAsaHangupWithaNoticeAndaCloseThatReturns(String mode) throws Exception {
     Path probe = copy("terminal-probe.py");
     Path harness = copy("terminal-revocation.py");
-    SandboxExecResult result = TestProcesses.run(List.of("/opt/homebrew/bin/python3", "-I", harness.toString(),
+    List<String> payload = switch (mode) {
+      case "revoked-ended" -> List.of("/opt/homebrew/bin/python3", "-I", probe.toString(), temporary.toString(), "background");
+      case "revoked-suspended" -> List.of("/opt/homebrew/bin/python3", "-I", probe.toString(), temporary.toString(), "suspend");
+      default -> List.of("/bin/sh", "-c", "printf %s \"$WARDEN_SOCKET_DIR\" > \"$0/session-directory\"; exec /bin/sleep 30",
+          temporary.toString());
+    };
+    List<String> command = new ArrayList<>(List.of("/opt/homebrew/bin/python3", "-I", harness.toString(),
         temporary.toString(), mode, Path.of(System.getProperty("java.home"), "bin", "java")
             .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-        SessionSocketTerminalMain.class.getName(), temporary.toString(), mode, "/opt/homebrew/bin/python3", "-I",
-        probe.toString(), temporary.toString(), mode.equals("revoked-ended") ? "background" : "suspend"));
+        SessionSocketTerminalMain.class.getName(), temporary.toString(), mode));
+    command.addAll(payload);
+    SandboxExecResult result = TestProcesses.run(command);
     System.out.println(result.output());
 
     assertThat(result.output())
@@ -749,21 +754,22 @@ class SessionSocketTerminalEnforcementTest {
       monitor = new String(source.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
     }
     if (mode.equals("resumer-late")) {
-      String foreground = perlPath(temporary.resolve("fg-foreground-observed"));
+      String paused = perlPath(temporary.resolve("paused"));
       String proof = perlPath(temporary.resolve("resumer-owner"));
       String gate =
           """
                   my $gate_deadline = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) + 2;
-                  until (-e '%s') {
+                  my $owner_before_poll;
+                  until (-e '%s' && (($owner_before_poll = (POSIX::tcgetpgrp(fileno($tty)) // -1)) == $launcher_group
+                      || $owner_before_poll == $group)) {
                     die 'Foreground test gate timed out' if Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) >= $gate_deadline;
                     select(undef, undef, undef, .001);
                   }
-                  my $owner_before_poll = POSIX::tcgetpgrp(fileno($tty));
                   open(my $proof, '>', '%s') or die $!;
                   print $proof $owner_before_poll == $launcher_group ? 'launcher'
                     : $owner_before_poll == $group ? 'payload' : "other $owner_before_poll"; close($proof);
                   my $kind = 'N';
-          """.formatted(foreground, proof);
+          """.formatted(paused, proof);
       monitor = monitor.replace("        my $kind = 'N';", gate);
     } else if (List.of("kill", "unshelled-kill", "shell-first-kill", "external-bg-job", "external-bg-read", "shell-steer",
         "external-stop-fg", "leaderless")

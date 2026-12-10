@@ -7,111 +7,225 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class MacOsSessionReaperTest {
+  private static final MacOsProcessSnapshot MEMBER = new MacOsProcessSnapshot(600, 501, 2, 150, 90);
+
   @Test
-  void theStoppedIdentityGetsItsFullSignatureRecheckedThenTheSameTokenKillsIt() {
+  void memberIsReadAgainInFullBeforeItsKillWhichGoesToItsLatestPidVersion() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.execAtQuery = 2;
 
     MacOsSessionReapResult result = reaper(kernel)
         .run();
 
     assertThat(kernel.signals)
-        .containsExactly(17, 9);
-    assertThat(kernel.signalIdentities.getFirst().sameEpoch(kernel.signalIdentities.getLast()))
-        .isTrue();
-    assertThat(result)
-        .isEqualTo(new MacOsSessionReapResult(2, 1, 0, 0));
-  }
-
-  @Test
-  void anUnacknowledgedStopIsRetriedBeforeKill() {
-    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.ignoredStops = 1;
-
-    MacOsSessionReapResult result = reaper(kernel)
-        .run();
-
-    assertThat(kernel.signals)
-        .containsExactly(17, 17, 9);
-    assertThat(result.stopRetries())
-        .isEqualTo(1);
-  }
-
-  @Test
-  void anExecEpochThatChangesDuringStopRequiresAnotherAcknowledgedStop() {
-    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.execOnStop = true;
-
-    reaper(kernel)
-        .run();
-
-    assertThat(kernel.signals)
-        .containsExactly(17, 17, 9);
-    assertThat(kernel.signalIdentities.get(1).sameEpoch(kernel.signalIdentities.get(2)))
-        .isTrue();
-    assertThat(kernel.signalIdentities.getFirst().version())
-        .isNotEqualTo(kernel.signalIdentities.getLast()
-            .version());
-  }
-
-  @Test
-  void theReplacementGetsNeitherKillNorTheOriginalContinuation() {
-    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    MacOsProcessSnapshot original = kernel.current;
-    kernel.replaceOnStop = true;
-
-    MacOsSessionReapResult result = reaper(kernel)
-        .run();
-
-    assertThat(kernel.signals)
-        .containsExactly(17, 19);
+        .containsExactly(9);
     assertThat(kernel.signalIdentities)
-        .allMatch(original::sameEpoch);
-    assertThat(result.mismatches())
-        .isEqualTo(1);
-    assertThat(result.killed())
-        .isZero();
+        .containsExactly(new MacOsProcessSnapshot(500, 501, 2, 101, 81));
+    assertThat(kernel.signatureQueries)
+        .isEqualTo(2);
+    assertThat(List.of(result.scans(), result.killed(), result.mismatches()))
+        .containsExactly(2, 1, 0);
   }
 
   @Test
-  void anInspectionFailureResumesItsOriginalTokenBeforeReportingTheFailure() {
+  void staleTokenAtTheKillLeavesTheMemberToTheNextScanWhichKillsItsLatestPidVersion() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.failQueryWhenStopped = true;
+    kernel.execsBeforeKill = 1;
+
+    MacOsSessionReapResult result = reaper(kernel)
+        .run();
+
+    assertThat(kernel.signals)
+        .containsExactly(9, 9);
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::version)
+        .containsExactly(80, 81);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+    assertThat(List.of(result.scans(), result.killed(), result.mismatches()))
+        .containsExactly(3, 1, 0);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {3, 4})
+  void memberSeenUnderAnotherEffectiveUidByItsPreKillReadGetsNoSignalAndRefusesOnceTheScanEnds(int read) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.setuidAtRead = read;
+
+    assertThatThrownBy(() -> reaper(kernel).run())
+        .hasMessage("macOS verified session process pid=500 uniqueId=101 changed its effective uid from 501 to 0");
+    assertThat(kernel.signals)
+        .isEmpty();
+    assertThat(kernel.current)
+        .isEqualTo(new MacOsProcessSnapshot(500, 0, 2, 101, 80));
+  }
+
+  @Test
+  void memberListedAfterOneSeenUnderAnotherEffectiveUidStillGetsItsKillBeforeTheRefusal() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.listedAhead.put(600, memberThatChangesItsEffectiveUid());
+
+    assertThatThrownBy(() -> reaper(kernel).run())
+        .hasMessage("macOS verified session process pid=600 uniqueId=150 changed its effective uid from 501 to 0");
+    assertThat(kernel.signals)
+        .containsExactly(9);
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::pid)
+        .containsExactly(500);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+  }
+
+  @Test
+  void processThatTookTheMembersPidBeforeThePreKillReadGetsNoSignalAndCountsAsaMismatch() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.replacementAtRead = 3;
+
+    MacOsSessionReapResult result = reaper(kernel)
+        .run();
+
+    assertThat(kernel.signals)
+        .isEmpty();
+    assertThat(List.of(result.scans(), result.killed(), result.mismatches()))
+        .containsExactly(2, 0, 1);
+  }
+
+  @Test
+  void memberWhosePidComesBackUnderAnotherEffectiveUidWithAnotherUniqueIdIsaSilentMismatch() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.rootReplacementAtRead = 3;
+
+    MacOsSessionReapResult result = reaper(kernel)
+        .run();
+
+    assertThat(List.of(result.scans(), result.killed(), result.mismatches()))
+        .containsExactly(2, 0, 1);
+    assertThat(kernel.signals)
+        .isEmpty();
+    assertThat(kernel.current)
+        .isEqualTo(new MacOsProcessSnapshot(500, 0, 2, 102, 81));
+  }
+
+  @Test
+  void inspectionFailureAtThePreKillReadIsReportedWithNoSignalSent() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.failAtQuery = 2;
 
     assertThatThrownBy(() -> reaper(kernel).run())
         .hasMessage("inspection refused");
     assertThat(kernel.signals)
-        .containsExactly(17, 19);
-    assertThat(kernel.current.stopped())
-        .isFalse();
+        .isEmpty();
   }
 
   @Test
-  void theChangedSignatureKeepsTheSessionForRecoveryAndContinuesItsOriginalToken() {
+  void signatureThatChangedUnderTheSameProcessBeforeItsKillKeepsTheSessionForRecovery() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.dropSignatureOnStop = true;
+    kernel.dropSignatureAtQuery = 2;
 
     assertThatThrownBy(() -> reaper(kernel).run())
-        .hasMessageContaining("signature changed");
+        .hasMessage("macOS verified session process pid=500 uniqueId=101 changed its signature under a verified process identity");
     assertThat(kernel.signals)
-        .containsExactly(17, 19);
+        .isEmpty();
   }
 
   @Test
-  void killRefusalStillAttemptsContinuationAndRetainsBothErrors() {
+  void killRefusalIsReportedAfterTheOnlySignalSent() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
     kernel.killError = 1;
-    kernel.continueError = 1;
 
     assertThatThrownBy(() -> reaper(kernel).run())
-        .hasMessageContaining("KILL refused errno=1")
+        .hasMessage("macOS verified session process pid=500 uniqueId=101 refused its KILL with errno=1")
         .satisfies(failure -> assertThat(failure.getSuppressed())
-            .singleElement()
-            .satisfies(suppressed -> assertThat(suppressed)
-                .hasMessageContaining("CONT refused errno=1")));
+            .isEmpty());
     assertThat(kernel.signals)
-        .containsExactly(17, 9, 19);
+        .containsExactly(9);
+  }
+
+  @Test
+  void sightingsOfDifferentKindsInOneScanAreAllNamedSeparatedByCommas() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.listedAhead.put(600, memberThatChangesItsEffectiveUid());
+    kernel.killError = 1;
+
+    assertThatThrownBy(() -> reaper(kernel).run())
+        .hasMessage("macOS verified session process pid=600 uniqueId=150 changed its effective uid from 501 to 0, "
+            + "pid=500 uniqueId=101 refused its KILL with errno=1");
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::pid)
+        .containsExactly(500);
+  }
+
+  @Test
+  void memberListedAfterOneWhoseSignatureChangedStillGetsItsKillBeforeTheRefusal() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.listedAhead.put(600, new ArrayList<>(List.of(MacOsProcessRead.answered(MEMBER))));
+    kernel.prefixesAhead.put(600, new ArrayList<>(List.of(64, 0)));
+
+    assertThatThrownBy(() -> reaper(kernel).run())
+        .hasMessage("macOS verified session process pid=600 uniqueId=150 changed its signature under a verified process "
+            + "identity");
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::pid)
+        .containsExactly(500);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+  }
+
+  @Test
+  void scanAfteraSightingStillFindsAndKillsaChildForkedAfterTheFirstListing() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.listedAhead.put(600, memberThatChangesItsEffectiveUid());
+    kernel.childAfterKill = true;
+
+    assertThatThrownBy(() -> reaper(kernel).run())
+        .hasMessage("macOS verified session process pid=600 uniqueId=150 changed its effective uid from 501 to 0");
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::pid)
+        .containsExactly(500, 501);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+  }
+
+  @Test
+  void inspectionFailureAfteraSightingCarriesTheSightingInItsMessage() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.listedAhead.put(600, memberThatChangesItsEffectiveUid());
+    kernel.failAtQuery = 2;
+
+    assertThatThrownBy(() -> reaper(kernel).run())
+        .hasMessage("inspection refused, after macOS verified session process pid=600 uniqueId=150 changed its effective "
+            + "uid from 501 to 0")
+        .hasCauseInstanceOf(IllegalStateException.class);
+    assertThat(kernel.signals)
+        .isEmpty();
+  }
+
+  @Test
+  void deadlineNamesEveryMemberWhoseTokenItsLastScanFoundStale() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.execsBeforeKill = Integer.MAX_VALUE;
+    kernel.listedAhead.put(600, new ArrayList<>(List.of(MacOsProcessRead.answered(MEMBER))));
+
+    assertThatThrownBy(() -> deadlined(kernel).run())
+        .hasMessage("macOS session cleanup did not reach an empty session before its deadline, its last scan found a "
+            + "stale token for [pid=600, pid=500]");
+  }
+
+  @Test
+  void deadlineNamesaMemberItsLastScanKilledWhileItIsStillListed() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.outlivesKill = true;
+
+    assertThatThrownBy(() -> deadlined(kernel).run())
+        .hasMessage("macOS session cleanup did not reach an empty session before its deadline, its last scan signalled "
+            + "[pid=500]");
+    assertThat(kernel.signals)
+        .hasSizeGreaterThan(1)
+        .containsOnly(9);
   }
 
   @Test
@@ -122,24 +236,23 @@ class MacOsSessionReaperTest {
     assertThat(reaper(kernel).run().killed())
         .isEqualTo(2);
     assertThat(kernel.signals)
-        .containsExactly(17, 9, 17, 9);
+        .containsExactly(9, 9);
   }
 
   @Test
-  void timeoutRestoresAnArrivingInterruptEvenWhenContinuationRefuses() {
+  void memberWhoseEveryTokenIsStaleEndsAtTheDeadlineAndKeepsAnInterruptThatArrived() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.neverStop = true;
-    kernel.interruptOnStop = true;
-    kernel.continueError = 1;
+    kernel.execsBeforeKill = Integer.MAX_VALUE;
+    kernel.interruptOnKill = true;
     try {
-      assertThatThrownBy(() -> new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
-          MacOsSessionMembershipTest.SIGNATURE, Duration.ofMillis(12), () -> kernel.now)
-              .run())
-          .hasMessageContaining("deadline");
+      assertThatThrownBy(() -> deadlined(kernel).run())
+          .hasMessage("macOS session cleanup did not reach an empty session before its deadline, its last scan found a "
+              + "stale token for [pid=500]");
       assertThat(Thread.currentThread().isInterrupted())
           .isTrue();
-      assertThat(kernel.signals.getLast())
-          .isEqualTo(19);
+      assertThat(kernel.signals)
+          .hasSizeGreaterThan(1)
+          .containsOnly(9);
     } finally {
       Thread.interrupted();
     }
@@ -155,7 +268,7 @@ class MacOsSessionReaperTest {
         .run();
 
     assertThat(kernel.signals)
-        .containsExactly(17, 9);
+        .containsExactly(9);
     assertThat(kernel.signalIdentities)
         .extracting(MacOsProcessSnapshot::pid)
         .containsOnly(500);
@@ -175,8 +288,8 @@ class MacOsSessionReaperTest {
     MacOsSessionReapResult result = reaper(kernel)
         .run();
 
-    assertThat(result)
-        .isEqualTo(new MacOsSessionReapResult(2, 0, 0, 0));
+    assertThat(List.of(result.scans(), result.killed(), result.mismatches()))
+        .containsExactly(2, 0, 0);
     assertThat(kernel.sandboxQueries)
         .isEqualTo(1);
     assertThat(kernel.signals)
@@ -190,9 +303,7 @@ class MacOsSessionReaperTest {
     kernel.listedAhead.put(602, new ArrayList<>(List.of(
         StubMacOsProcessAccess.readWithoutSameUserCheck(new MacOsProcessSnapshot(602, 501, 2, 152, 93)))));
 
-    assertThatThrownBy(() -> new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
-        MacOsSessionMembershipTest.SIGNATURE, Duration.ofMillis(12), () -> kernel.now)
-            .run())
+    assertThatThrownBy(() -> deadlined(kernel).run())
         .hasMessageContaining("did not reach an empty session before its deadline")
         .hasMessageContaining("pid=602, uid=501");
     assertThat(kernel.signals)
@@ -200,17 +311,32 @@ class MacOsSessionReaperTest {
   }
 
   @Test
-  void stoppedMemberSeenUnderAnotherEffectiveUidRefusesAndGetsItsOriginalTokenContinued() {
+  void deadlineNamesOnlyTheProcessesItsLastScanCouldNotDecide() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    final MacOsProcessSnapshot original = kernel.current;
-    kernel.setuidOnStop = true;
+    kernel.current = null;
+    kernel.listedAhead.put(603, new ArrayList<>(List.of(
+        StubMacOsProcessAccess.readWithoutSameUserCheck(new MacOsProcessSnapshot(603, 501, 2, 153, 94)),
+        MacOsProcessRead.gone())));
+    kernel.listedAhead.put(602, new ArrayList<>(List.of(
+        StubMacOsProcessAccess.readWithoutSameUserCheck(new MacOsProcessSnapshot(602, 501, 2, 152, 93)))));
+    kernel.listedAhead.put(604, new ArrayList<>(List.of(
+        StubMacOsProcessAccess.readWithoutSameUserCheck(new MacOsProcessSnapshot(604, 501, 2, 154, 95)))));
 
-    assertThatThrownBy(() -> reaper(kernel).run())
-        .hasMessage("macOS verified session process pid=500 uniqueId=101 changed its effective uid from 501 to 0");
-    assertThat(kernel.signals)
-        .containsExactly(17, 19);
-    assertThat(kernel.signalIdentities)
-        .allMatch(original::sameEpoch);
+    assertThatThrownBy(() -> deadlined(kernel).run())
+        .hasMessageContaining("did not reach an empty session before its deadline, its last scan could not decide [")
+        .hasMessageContaining("pid=602, uid=501")
+        .hasMessageContaining("pid=604, uid=501")
+        .hasMessageNotContaining("pid=603");
+  }
+
+  private static List<MacOsProcessRead> memberThatChangesItsEffectiveUid() {
+    return new ArrayList<>(List.of(MacOsProcessRead.answered(MEMBER), MacOsProcessRead.answered(MEMBER),
+        StubMacOsProcessAccess.readWithoutSameUserCheck(new MacOsProcessSnapshot(600, 0, 2, 150, 90))));
+  }
+
+  private static MacOsSessionReaper deadlined(StubMacOsProcessAccess kernel) {
+    return new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT, MacOsSessionMembershipTest.SIGNATURE,
+        Duration.ofMillis(12), () -> kernel.now);
   }
 
   private static MacOsSessionReaper reaper(StubMacOsProcessAccess kernel) {

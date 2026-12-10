@@ -166,12 +166,6 @@ try:
             else:
                 (root/'fg-issued').touch();os.write(master,f'stty -g > {paused}; fg\r'.encode())
             resume_sent=True
-        if mode=='suspend' and resume_sent and (root/'paused').exists() and not (root/'fg-foreground-observed').exists():
-            jvm=int((root/'jvm.pid').read_text())
-            try:launcher_group=os.getpgid(jvm)
-            except ProcessLookupError:launcher_group=None
-            if launcher_group is not None and os.tcgetpgrp(master)==launcher_group:
-                (root/'fg-foreground-observed').touch()
         if mode=='bg-suspend' and bg_at is not None and time.monotonic()-bg_at>.3:
             state=subprocess.check_output(['/bin/ps','-o','stat=','-p',(root/'payload.pid').read_text()],text=True).strip()
             assert 'T' in state,state

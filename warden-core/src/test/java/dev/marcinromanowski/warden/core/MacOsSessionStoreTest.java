@@ -96,7 +96,7 @@ class MacOsSessionStoreTest {
     sweep(kernel, diagnostics);
 
     assertThat(kernel.signals)
-        .containsExactly(17, 9);
+        .containsExactly(9);
     assertThat(directory)
         .doesNotExist();
     assertThat(diagnostics)
@@ -114,7 +114,7 @@ class MacOsSessionStoreTest {
     sweep(kernel, diagnostics);
 
     assertThat(kernel.signals)
-        .containsExactly(17, 9, 19);
+        .containsExactly(9);
     assertThat(directory.resolve(MacOsSessionMetadata.FILE_NAME))
         .exists();
     try (var acquired = MacOsSessionLease.acquire(directory)

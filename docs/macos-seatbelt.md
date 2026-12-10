@@ -1252,11 +1252,14 @@ JVM exit or SIGTERM completes. SIGKILL cannot run that hook.
 
 A hangup of the user's terminal reaches the monitor through its sentinel, which stays in the
 launcher's group, the group the shell sends SIGHUP to. The monitor then kills the payload's group,
-reaps the root and reports CLOSED, as it does for the launcher's CLOSE. A launcher that ignores or
-handles SIGHUP outlives the hangup, and its close then succeeds and stops the proxy. Before, that
-ending reported no CLOSED, so the close threw for the missing acknowledgement and kept the proxy
-under the rule for a throwing stop. The JVM then lived on the proxy's threads after its main thread
-returned, in 5 of 5 runs of a launch behind `trap "" HUP`.
+reaps the root and reports CLOSED, as it does for the launcher's CLOSE. For INHERIT it first sends a
+notice, which the launcher's diagnostics consumer receives as a line starting with
+`macOS session monitor: Terminal hung up`, naming the payload's state as a revocation's notice does.
+A hangup is the usual way the terminal goes away, as when its window is closed. A launcher that
+ignores or handles SIGHUP outlives the hangup, and its close then succeeds and stops the proxy.
+Before, that ending reported no CLOSED, so the close threw for the missing acknowledgement and kept
+the proxy under the rule for a throwing stop. The JVM then lived on the proxy's threads after its
+main thread returned, in 5 of 5 runs of a launch behind `trap "" HUP`.
 
 > `SessionSocketTerminalEnforcementTest#terminalRevocationAndShellExitReleaseThePublicLaunch` (`hangup-ignored`)
 
@@ -1267,24 +1270,32 @@ therefore reads the terminal's foreground only for INHERIT. There a failed read,
 the loop until the launcher's CLOSE, ends the session the way a hangup does: the monitor kills the
 payload's group, reaps the root and reports CLOSED, so the close returns. It first sends a notice,
 which the launcher's diagnostics consumer receives as a line starting with
-`macOS session monitor: Terminal revoked`, naming when the monitor saw it: after the payload ended,
-while the payload was stopped and handed to the shell, or while the payload ran. Before, every such
-read refused, and the close threw "Terminal revoked before the launcher closed the session". That
-refusal protected nothing, since its end ran the same cleanup as the hangup's. It also reached
-launchers that had done nothing wrong: a payload that ended with status 0, a launcher stopped, sent
-to the background with `bg` and its shell then exited, refused in 5 of 5 runs, as did ^Z during the
-payload, `bg` and the shell's exit. In both the launcher's JVM was still alive 3 s after the close,
-on the proxy kept for the throwing stop. A hangup the monitor handles first still ends the session
-without that notice.
+`macOS session monitor: Terminal revoked`, naming when the monitor saw it: "after the payload
+ended", "while the payload was stopped and handed to the shell", "while the payload was stopped"
+for a stop outside a pass-through (SIGTTIN after a background start, a refused pass-through or an
+external stop), or "while the payload ran". Before, every such read refused, and the close threw
+"Terminal revoked before the launcher closed the session". That refusal protected nothing, since
+its end ran the same cleanup as the hangup's. It also reached launchers that had done nothing
+wrong: a payload that ended with status 0, a launcher stopped, sent to the background with `bg` and
+its shell then exited, refused in 5 of 5 runs, as did ^Z during the payload, `bg` and the shell's
+exit. In both the launcher's JVM was still alive 3 s after the close, on the proxy kept for the
+throwing stop. A hangup the monitor handles first ends the session the same way, with the hangup's
+notice, and a session sends at most one of the two notices. One window stays: a revocation that
+lands between a successful read of the foreground and the monitor's next `terminal()` or mode read
+takes the error path, with the same cleanup and CLOSED, and `close()` throws. When the window falls
+in the restore after the payload ended, the exit status the monitor had not yet reported is lost
+too.
 
 > `SessionSocketTerminalEnforcementTest#terminalRevokedBeforeTheCloseEndsTheSessionAsaHangupWithaNoticeAndaCloseThatReturns`
-> (`revoked-ended`, `revoked-suspended`)
+> (`revoked-ended`, `revoked-suspended`, `revoked-running`)
 
-The loop of an EMBEDDED monitor
-ends only when its parent is no longer the root, on a hangup or on the launcher's CLOSE. Before
-this, an ended EMBEDDED launch could answer the caller's next step with "Terminal revoked during
-stop pass-through", the INHERIT refusal's earlier wording, or leave it to its 10 s bound, in about one of
-ten runs of the terminal class
+The loop of an EMBEDDED monitor ends when its parent is no longer the root, on a hangup, on the
+launcher's CLOSE, at the end of its control input, or on any error. Each runs the same cleanup. The
+first three then report CLOSED. An error reports ERROR before the cleanup and then tries CLOSED. At
+the end of the control input no launcher is left to read one. An EMBEDDED monitor sends no hangup
+notice. Before this, an ended EMBEDDED launch could answer the caller's next step with "Terminal
+revoked during stop pass-through", the INHERIT refusal's earlier wording, or leave it to its 10 s
+bound, in about one of ten runs of the terminal class
 (`SessionSocketTerminalEnforcementTest#payloadPtyCreationRequiresThePublicOptInAndNeverEnablesInputInjection`,
 `SessionSocketTerminalEnforcementTest#anotherSessionsTerminalHasTheMeasuredAccessBeforeAndAfterLaunch`). The end races
 the reparenting, so no row stages it deterministically.

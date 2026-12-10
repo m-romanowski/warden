@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
@@ -163,6 +164,35 @@ class OsSandboxedProcessLauncherWiringTest {
         .build()))
         .isInstanceOf(dev.marcinromanowski.warden.api.SandboxEstablishmentException.class)
         .hasMessageContaining(replacement.equals("mode") ? "mode 0700" : "real directory");
+  }
+
+  @Test
+  void launchReclaimsAnAbandonedSessionBeforeItsProxyBindsItsPort() throws Exception {
+    Path parent = Files.createDirectory(temporary.resolve("launcher"))
+        .toRealPath();
+    SessionSocketDirectory abandoned = LauncherSessionDirectory.create(parent, new StubDirectoryAcl());
+    MacOsSessionOwner owner = MacOsSessionOwner.create(abandoned.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
+        Duration.ofSeconds(1), _ -> {});
+    owner.enroll(42);
+    owner.release();
+    List<String> diagnostics = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = MacOsLaunchers.of(diagnostics::add, parent, UnaryOperator.identity(),
+        (_, _, _) -> {}, (_, _, _, _, enroll) -> {
+          enroll.accept(42);
+          return new StubProcess();
+        }, new StubDirectoryAcl(), StubMacOsLaunchAccess::new);
+
+    try (SandboxedProcess process = launcher.launch(request()
+        .build())) {
+      assertThat(diagnostics)
+          .filteredOn(line -> line.startsWith("Reclaimed abandoned macOS session ") || line.startsWith("proxy started "))
+          .extracting(line -> line.substring(0, line.indexOf(' ')))
+          .containsExactly("Reclaimed", "proxy");
+      assertThat(abandoned.path())
+          .doesNotExist();
+      assertThat(process.isAlive())
+          .isTrue();
+    }
   }
 
   @Test

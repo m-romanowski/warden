@@ -2,7 +2,10 @@ package dev.marcinromanowski.warden.core;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 final class MacOsSessionSweepMain {
 
@@ -26,7 +29,15 @@ final class MacOsSessionSweepMain {
     }
     MacOsOwnershipFixtures.require(before.uniqueId() == Long.parseLong(state.get(2)), "Sweep leaf identity changed");
     Path secondRoot = Files.createDirectory(root.resolve("recovery-session"));
-    try (var second = MacOsOwnershipFixtures.launch(root, secondRoot, root.resolve("payload"), "NONE", "hold")) {
+    List<Boolean> leafGoneAtProxyStart = new CopyOnWriteArrayList<>();
+    Consumer<String> diagnostics = line -> {
+      if (line.startsWith("proxy started ")) {
+        leafGoneAtProxyStart.add(MacOsSessionCloseMain.gone(kernel, before));
+      }
+    };
+    try (var second = MacOsOwnershipFixtures.launch(root, secondRoot, root.resolve("payload"), "NONE", "hold", diagnostics)) {
+      MacOsOwnershipFixtures.require(leafGoneAtProxyStart.equals(List.of(true)),
+          "Recovery session's proxy started while the abandoned leaf was alive: " + leafGoneAtProxyStart);
       MacOsOwnershipFixtures.await(() -> MacOsSessionCloseMain.gone(kernel, before), "Automatic sweep left the leaf alive");
       MacOsOwnershipFixtures.require(!Files.exists(directory), "Automatic sweep retained resources");
       MacOsOwnershipFixtures.require(second.isAlive(), "Recovery session did not start");
@@ -36,7 +47,8 @@ final class MacOsSessionSweepMain {
     Files.writeString(root.resolve("closed"), "done");
     MacOsOwnershipFixtures.report(root.resolve("sweep-result.json"), Map.of("sweep_observer_pid", ProcessHandle.current()
         .pid(),
-        "stage3_passed", true, "automatic_public_launch_sweep", true, "leaf_unique_id", before.uniqueId()));
+        "stage3_passed", true, "automatic_public_launch_sweep", true, "leaf_unique_id", before.uniqueId(),
+        "leaf_gone_before_proxy", true));
   }
 
 }

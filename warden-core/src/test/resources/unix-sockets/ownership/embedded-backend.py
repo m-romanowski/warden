@@ -9,7 +9,7 @@ if not observer:
  end=time.monotonic()+15
  while not (root/'closed').exists() and time.monotonic()<end:time.sleep(.005)
  after=termios.tcgetattr(master);before[3]&=~termios.PENDIN;after[3]&=~termios.PENDIN
- (root/'embedded-modes.json').write_text(json.dumps(dict(before=before,after=after,restored=before==after),default=lambda x:x.hex()))
+ modes=root/'embedded-modes.json.next';modes.write_text(json.dumps(dict(before=before,after=after,restored=before==after),default=lambda x:x.hex()));modes.replace(root/'embedded-modes.json')
  os.close(master);os._exit(0)
 status=None;output=bytearray();deadline=time.monotonic()+12
 try:

@@ -113,7 +113,7 @@ final class MacOsSessionOwner {
           .run();
       metadata.verifyMarkers();
       diagnostics.accept("macOS session cleanup scans=" + result.scans() + " killed=" + result.killed()
-          + " identity-mismatches=" + result.mismatches() + " stop-retries=" + result.stopRetries());
+          + " identity-mismatches=" + result.mismatches());
     } catch (IOException failure) {
       throw new UncheckedIOException("Cannot verify macOS session signature files", failure);
     }

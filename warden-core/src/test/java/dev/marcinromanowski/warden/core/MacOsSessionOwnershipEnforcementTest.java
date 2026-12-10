@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -68,10 +69,10 @@ class MacOsSessionOwnershipEnforcementTest {
       }
       System.out.println("Ownership cleanup artifacts " + root + "\n" + Files.readString(log));
       for (String name : List.of("result.json", "marker-write.json", "control-protection.json", "ancestry-before-cleanup.json",
-          "driver-output", "sweep-output", "sweep-result.json", "payload.log",
-          "embedded-backend.log", "embedded-modes.json")) {
+          "driver-output", "sweep-output", "sweep-result.json", "payload.log", "payload-steps",
+          "embedded-backend.log", "embedded-output", "embedded-modes.json")) {
         if (Files.exists(root.resolve(name))) {
-          System.out.println(name + "\n" + Files.readString(root.resolve(name)));
+          System.out.println(name + "\n" + new String(Files.readAllBytes(root.resolve(name)), StandardCharsets.UTF_8));
         }
       }
     }

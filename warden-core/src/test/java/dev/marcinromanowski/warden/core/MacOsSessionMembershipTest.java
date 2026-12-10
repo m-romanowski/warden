@@ -3,6 +3,8 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -46,7 +48,7 @@ class MacOsSessionMembershipTest {
   @Test
   void execKeepsTheKernelProcessAndUsesItsLatestSignalEpoch() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.execOnQuery = true;
+    kernel.execAtQuery = 1;
 
     MacOsSessionObservation result = new MacOsSessionMembership(kernel, ROOT, SIGNATURE)
         .observe(500);
@@ -68,6 +70,19 @@ class MacOsSessionMembershipTest {
         .isZero();
     assertThat(kernel.signatureQueries)
         .isZero();
+  }
+
+  @Test
+  void secondReadTakenWithoutTheSameUserCheckLeavesTheProcessUndecided() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    MacOsProcessSnapshot member = kernel.current;
+    kernel.listedAhead.put(member.pid(), new ArrayList<>(List.of(MacOsProcessRead.answered(member),
+        StubMacOsProcessAccess.readWithoutSameUserCheck(member))));
+
+    assertThat(new MacOsSessionMembership(kernel, ROOT, SIGNATURE).observe(member.pid()).match())
+        .isEqualTo(MacOsSessionMatch.RETRY);
+    assertThat(kernel.signatureQueries)
+        .isEqualTo(1);
   }
 
   @Test

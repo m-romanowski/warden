@@ -22,6 +22,10 @@ static void report(const char *root,const char *role){
  struct identity info={0};int count=proc_pidinfo(getpid(),18,0,&info,sizeof(info));
  fprintf(out,"{\"pid\":%d,\"parent\":%d,\"sid\":%d,\"group\":%d,\"uid\":%d,\"unique_id\":%llu,\"idversion\":%d,\"identity_bytes\":%d,\"stdio\":[%s,%s,%s]}\n",getpid(),getppid(),getsid(0),getpgrp(),getuid(),(unsigned long long)info.unique.id,info.unique.version,count,isatty(0)?"true":"false",isatty(1)?"true":"false",isatty(2)?"true":"false");if(fclose(out)||rename(pending,path))_exit(22);
 }
+static void step(const char *root,const char *text){
+ char path[2048],line[256];snprintf(path,sizeof(path),"%s/payload-steps",root);int length=snprintf(line,sizeof(line),"%d %s\n",getpid(),text);
+ int fd=open(path,O_WRONLY|O_APPEND|O_CREAT,0600);if(fd<0)_exit(23);if(write(fd,line,length)!=length)_exit(24);close(fd);
+}
 static void leaf_live(const char *root,const char *program,time_t until,unsigned counter){
  char finish[2048],beat[2048],pending[2048],repeat[2048];
  snprintf(finish,sizeof(finish),"%s/finish-leaf",root);snprintf(beat,sizeof(beat),"%s/leaf-heartbeat",root);
@@ -56,16 +60,20 @@ int main(int argc,char **argv){
  if(mkfifo(channel,0600)<0&&errno==EPERM)protected_count++;else unlink(channel);
  char control_result[2048];snprintf(control_result,sizeof(control_result),"%s/control-protection.json",root);
  FILE *control_out=fopen(control_result,"w");if(!control_out)return 49;fprintf(control_out,"{\"count\":4,\"denied\":%d,\"listed\":%d}\n",protected_count,listed);fclose(control_out);
- char gate[2048];snprintf(gate,sizeof(gate),"%s/start-fork",root);report(root,"root");
+ char gate[2048];snprintf(gate,sizeof(gate),"%s/start-fork",root);report(root,"root");step(root,"root reported");
  if(isatty(0)){struct termios modes;if(tcgetattr(0,&modes))return 41;modes.c_lflag&=~ECHO;if(tcsetattr(0,TCSANOW,&modes))return 42;}
- time_t until=time(NULL)+25;while(access(gate,F_OK)&&time(NULL)<until)usleep(5000);if(access(gate,F_OK))return 3;
- int released[2];if(pipe(released))return 4;pid_t middle=fork();if(middle<0)return 5;
- if(!middle){close(released[1]);report(root,"middle");pid_t leaf=fork();if(leaf<0)_exit(6);if(leaf)_exit(0);
-  if(setsid()<0)_exit(7);char value;if(read(released[0],&value,1)!=1||value!='G')_exit(8);close(released[0]);report(root,"leaf");
+ time_t until=time(NULL)+25;while(access(gate,F_OK)&&time(NULL)<until)usleep(5000);if(access(gate,F_OK)){step(root,"root found no start-fork");return 3;}
+ step(root,"root saw start-fork");
+ int released[2],detached[2];if(pipe(released)||pipe(detached))return 4;pid_t middle=fork();if(middle<0)return 5;
+ if(!middle){close(released[1]);close(detached[0]);report(root,"middle");pid_t leaf=fork();if(leaf<0)_exit(6);if(leaf){step(root,"middle forked the leaf");_exit(0);}
+  if(setsid()<0)_exit(7);step(root,"leaf detached");if(write(detached[1],"D",1)!=1)_exit(12);close(detached[1]);
+  char value;if(read(released[0],&value,1)!=1||value!='G')_exit(8);close(released[0]);report(root,"leaf");step(root,"leaf reported");
   leaf_live(root,argv[0],time(NULL)+30,0);
 
  }
- close(released[0]);int status=0;if(waitpid(middle,&status,0)!=middle||status!=0)return 9;
+ close(released[0]);close(detached[1]);int status=0;if(waitpid(middle,&status,0)!=middle||status!=0)return 9;
  char ended[2048];snprintf(ended,sizeof(ended),"%s/middle-reaped",root);FILE *out=fopen(ended,"w");if(!out)return 10;fprintf(out,"%d",middle);fclose(out);
- if(write(released[1],"G",1)!=1)return 11;close(released[1]);return 0;
+ step(root,"root reaped the middle");
+ char value;if(read(detached[0],&value,1)!=1||value!='D'){step(root,"root saw the leaf end before it detached");return 13;}close(detached[0]);
+ if(write(released[1],"G",1)!=1)return 11;close(released[1]);step(root,"root released the leaf");return 0;
 }

@@ -141,6 +141,16 @@ final class SessionSocketTerminalMain {
             .descendants()
             .map(handle -> Long.toString(handle.pid()))
             .collect(java.util.stream.Collectors.joining("\n")));
+        var monitor = ProcessHandle.of(process.pid())
+            .flatMap(ProcessHandle::parent)
+            .filter(parent -> parent.parent()
+                .map(ProcessHandle::pid)
+                .orElse(-1L) == ProcessHandle.current()
+                .pid());
+        if (monitor.isPresent()) {
+          writePid(root, "monitor.pid", monitor.get()
+              .pid());
+        }
       }
       if (mode.endsWith("kernel") || mode.endsWith("anchor-ended") || mode.endsWith("helper-hup")) {
         ProcessHandle payload = ProcessHandle.of(process.pid())

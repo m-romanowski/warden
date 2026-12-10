@@ -347,11 +347,16 @@ sub restore_terminal {
     }
   $terminal_released = 1;
 }
+my $terminal_noticed = 0;
+sub terminal_end_state {
+  return $ended ? 'after the payload ended' : $passed ? 'while the payload was stopped and handed to the shell'
+    : $stopped ? 'while the payload was stopped' : 'while the payload ran';
+}
 sub revoked {
   my ($reason) = @_;
-  my $state = $ended ? 'after the payload ended' : $passed ? 'while the payload was stopped and handed to the shell'
-    : 'while the payload ran';
-  notice_line("Terminal revoked $state, before the launcher closed the session, so the session ended as on a hangup: $reason");
+  notice_line('Terminal revoked ' . terminal_end_state()
+    . ", before the launcher closed the session, so the session ended as on a hangup: $reason");
+  $terminal_noticed = 1;
   $hangup = 1;
 }
 sub cleanup {
@@ -579,6 +584,9 @@ if (length($exec_error)) {
       if ($@) { error_line($@); }
       else { send_line('ACK ' . $result); }
     }
+  }
+  if ($hangup && !$terminal_noticed && $terminal_mode eq 'INHERIT') {
+    notice_line('Terminal hung up ' . terminal_end_state() . ', before the launcher closed the session, so the session ended');
   }
   cleanup();
   send_line('CLOSED') if $hangup;

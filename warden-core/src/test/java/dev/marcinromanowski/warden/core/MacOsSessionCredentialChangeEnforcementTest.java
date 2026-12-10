@@ -3,11 +3,16 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -21,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 @EnabledOnOs(OS.MAC)
 class MacOsSessionCredentialChangeEnforcementTest {
   private static final int LAUNCHD = LaunchdListedFirst.LAUNCHD;
+  private static final int SET_USER_ID = 04000;
 
   @TempDir
   private Path temporary;
@@ -108,8 +114,92 @@ class MacOsSessionCredentialChangeEnforcementTest {
     }
   }
 
+  @Test
+  void heldSetuidProgramIsReadWithoutTheSameUserCheckUnderItsOwnEffectiveUidAndIsNoMember() throws Exception {
+    int launcherPid = Math.toIntExact(ProcessHandle.current()
+        .pid());
+    int launcherUid = effectiveUid(launcherPid);
+    assertThat(launcherUid)
+        .isNotZero();
+    MacOsNativeProcessAccess kernel = (MacOsNativeProcessAccess) MacOsNativeProcessAccess.open();
+    MacOsProcessSnapshot launcher = kernel.identity(launcherPid);
+    Process top = TestProcesses.start(List.of("/usr/bin/top", "-l", "0", "-s", "5"));
+    try {
+      int pid = Math.toIntExact(top.pid());
+      assertThat(List.of(effectiveUid(pid), userId("ruid=", pid)))
+          .containsExactly(0, launcherUid);
+
+      MacOsProcessRead read = kernel.read(pid);
+      MacOsSessionObservation observation = new MacOsSessionMembership(kernel,
+          new MacOsSessionRoot(launcher.pid(), launcher.uid(), launcher.uniqueId(), kernel.bootSession()),
+          MacOsSessionMembershipTest.SIGNATURE)
+          .observe(pid);
+
+      assertThat(read.sameUserRefused())
+          .isTrue();
+      assertThat(read.identity()
+          .uid())
+          .isZero();
+      assertThat(observation.match())
+          .isEqualTo(MacOsSessionMatch.NONE);
+    } finally {
+      top.destroyForcibly();
+      top.waitFor();
+    }
+  }
+
+  @Test
+  void payloadUnderTheSessionProfileIsRefusedTheExecOfaSetuidProgramWhileItsCopyWithoutTheBitRuns() throws Exception {
+    Path root = temporary.toRealPath();
+    Path setuid = Path.of("/bin/ps");
+    Path copy = Files.copy(setuid, root.resolve("ps-copy"));
+    Files.setPosixFilePermissions(copy, PosixFilePermissions.fromString("rwxr-xr-x"));
+    assertThat(List.of((Integer) Files.getAttribute(setuid, "unix:uid"), (Integer) Files.getAttribute(setuid, "unix:mode") & SET_USER_ID,
+        (Integer) Files.getAttribute(copy, "unix:mode") & SET_USER_ID))
+        .containsExactly(0, SET_USER_ID, 0);
+    String script =
+        """
+        /bin/ps -o uid= -p $$ > "$R/setuid" 2>&1; echo "status=$?" >> "$R/setuid"
+        "$R/ps-copy" -o uid= -p $$ > "$R/copy" 2>&1; echo "status=$?" >> "$R/copy"
+        """;
+
+    try (SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.macOs())
+        .launch(SandboxLaunchRequest.command("/bin/sh", "-c", script)
+            .sandboxRoot(root)
+            .workingDirectory(root.toFile())
+            .logFile(root.resolve("payload.log")
+                .toFile())
+            .environment("R", root.toString())
+            .filesystemRule(FilesystemRule.allow(RulePath.tree(root), "the root", AccessKind.READ, AccessKind.WRITE,
+                AccessKind.EXECUTE))
+            .filesystemRule(FilesystemRule.allow(RulePath.literal(root), "the root itself", AccessKind.READ))
+            .build())) {
+      assertThat(process.waitFor(Duration.ofSeconds(60)))
+          .isTrue();
+    }
+
+    String launcherUid = Integer.toString(effectiveUid(Math.toIntExact(ProcessHandle.current()
+        .pid())));
+    assertThat(recorded(root.resolve("copy")))
+        .containsExactly(launcherUid, "status=0");
+    assertThat(recorded(root.resolve("setuid")))
+        .endsWith("status=126")
+        .doesNotContain("0", launcherUid);
+  }
+
+  private static List<String> recorded(Path file) throws IOException {
+    return Files.readAllLines(file)
+        .stream()
+        .map(String::strip)
+        .toList();
+  }
+
   private static int effectiveUid(int pid) throws IOException {
-    return Integer.parseInt(TestProcesses.run(List.of("/bin/ps", "-o", "uid=", "-p", Integer.toString(pid)))
+    return userId("uid=", pid);
+  }
+
+  private static int userId(String keyword, int pid) throws IOException {
+    return Integer.parseInt(TestProcesses.run(List.of("/bin/ps", "-o", keyword, "-p", Integer.toString(pid)))
         .output()
         .strip());
   }

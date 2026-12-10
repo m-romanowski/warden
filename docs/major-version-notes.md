@@ -87,6 +87,23 @@ This changes the previous no-automatic-sweep behavior and reserves `m-owner-v1`,
 random `m-<32 hex>` ownership entries in the socket directory. See
 [the ownership contract, probability bound and measured ABI](macos-session-ownership.md).
 
+That cleanup sends each member only KILL, to the token of a fresh read, and never STOP or CONT.
+Pre-release builds of this major stopped each member first. Their refusals "macOS session stop of
+pid=N was not acknowledged before its cleanup deadline", "macOS session signature changed under the
+stopped process identity" and "before stop acknowledgement", and the STOP, CONT and KILL variants of
+"macOS verified process ... refused errno=N", are gone. The pid that the stop refusal named is now
+named by the deadline refusal, "macOS session cleanup did not reach an empty session before its
+deadline", which lists by pid every member its last scan signalled ("signalled [pid=N]") or found
+with a stale token ("found a stale token for [pid=N]"), then the processes it could not decide.
+A member seen under another effective uid, a member whose signature changed under a verified
+process identity and a member whose KILL the kernel refused no longer end the scan at once. Each is
+a sighting: the scan finishes, later scans still kill the other members, and once only sighted
+members are left the refusal starts with "macOS verified session process " and names every sighting
+by pid and unique ID, separated by commas, as "changed its effective uid from A to B", "changed its
+signature under a verified process identity" or "refused its KILL with errno=N". The deadline
+refusal and any inspection refusal during cleanup carry the sightings recorded before them. The
+cleanup diagnostics line no longer carries `stop-retries=`.
+
 On macOS a session monitor that refuses a stop pass-through on its own, such as a resumer fork that
 gets `EAGAIN` at the process limit, reports the reason as a diagnostics line starting with
 `macOS session monitor:`. `close()` reports only the outcome of the close, so it no longer throws
@@ -95,14 +112,21 @@ acknowledgement, still throws.
 
 On macOS a session monitor that ends on a hangup of the user's terminal now acknowledges its
 cleanup. A launcher that ignores or handles SIGHUP therefore closes such a session without an
-exception, and its proxy stops.
+exception, and its proxy stops. For INHERIT the monitor first reports the hangup as a diagnostics
+line starting with `macOS session monitor: Terminal hung up`. A hangup is the usual way the
+terminal goes away, as when its window is closed.
 
 On macOS an INHERIT session whose terminal is revoked before the launcher closes it ends the way a
 hangup does, and `close()` returns. The monitor reports the revocation as a diagnostics line starting
-with `macOS session monitor: Terminal revoked`, which names when it saw it. Pre-release builds of
-this major refused instead, with "Terminal revoked during stop pass-through" and later "Terminal
-revoked before the launcher closed the session", and `close()` threw it. That refusal is gone, and a
-caller that matched it on the close's exception reads the diagnostics line instead.
+with `macOS session monitor: Terminal revoked`. Both lines name the payload's state when the monitor
+saw the end: after it ended, while it was stopped and handed to the shell, while it was stopped
+outside a pass-through, or while it ran. A session reports at most one of the two. Pre-release
+builds of this major refused instead, with "Terminal revoked during stop pass-through" and later
+"Terminal revoked before the launcher closed the session", and `close()` threw it. That refusal is
+gone, and a caller that matched it on the close's exception reads the diagnostics line instead. One
+window remains: a revocation that lands between the monitor's successful read of the terminal and
+its next `terminal()` or mode read takes the error path, with the same cleanup and CLOSED, and
+`close()` throws. If the payload had just ended there, its exit status is lost as well.
 
 The sandbox proxy's threads, Jetty's pool and its two schedulers, are now daemon threads. A launch
 that is never closed therefore no longer keeps the consumer's JVM alive: once its main thread

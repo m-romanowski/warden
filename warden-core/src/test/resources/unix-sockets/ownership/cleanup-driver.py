@@ -8,6 +8,9 @@ lib=ctypes.CDLL('/usr/lib/libproc.dylib');lib.proc_pidinfo.argtypes=[ctypes.c_in
 def state(target):
  data=ctypes.create_string_buffer(136);n=lib.proc_pidinfo(target,3,0,data,136)
  return int.from_bytes(data.raw[4:8],sys.byteorder) if n==136 else None
+def last_step():
+ steps=(root/'payload-steps').read_text().splitlines() if (root/'payload-steps').exists() else []
+ return steps[-1] if steps else 'nothing'
 status=None;paused=False;released=False;killed=False;output=bytearray();until=time.monotonic()+75
 try:
  while time.monotonic()<until:
@@ -32,7 +35,7 @@ try:
    os.kill(pid,signal.SIGKILL);killed=True
   waited,code=os.waitpid(pid,os.WNOHANG)
   if waited:status=code;break
- assert status is not None,'Observer JVM timed out'
+ assert status is not None,f'Observer JVM timed out with paused={paused} released={released}, the payload last wrote: {last_step()}'
  (root/'driver-output').write_bytes(output)
  result=json.loads((root/'result.json').read_text());print(json.dumps(dict(pid=pid,status=status,paused=paused,released=released,result=result)),flush=True)
  if operation=='close':
