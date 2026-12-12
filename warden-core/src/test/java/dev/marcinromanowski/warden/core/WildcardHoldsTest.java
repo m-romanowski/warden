@@ -21,6 +21,7 @@ class WildcardHoldsTest {
 
   private static final InetAddress IPV6_WILDCARD = InetAddress.ofLiteral("::");
   private static final InetAddress IPV4_WILDCARD = InetAddress.ofLiteral("0.0.0.0");
+  private static final InetAddress OTHER_LOOPBACK = InetAddress.ofLiteral("127.0.0.2");
   private static final long IDLE_TIMEOUT_MILLIS = 1234L;
 
   @Test
@@ -29,7 +30,7 @@ class WildcardHoldsTest {
 
     WildcardHolds holds = holds(binding);
 
-    try (HeldWildcard held = holds.hold(IPV6_WILDCARD, 4321)) {
+    try (HeldAddress held = holds.hold(IPV6_WILDCARD, 4321)) {
       assertThat(held.address())
           .isEqualTo(IPV6_WILDCARD);
     }
@@ -44,7 +45,7 @@ class WildcardHoldsTest {
 
     WildcardHolds holds = holds(binding);
 
-    try (HeldWildcard held = holds.hold(IPV4_WILDCARD, 4321)) {
+    try (HeldAddress held = holds.hold(IPV4_WILDCARD, 4321)) {
       assertThat(held.address())
           .isEqualTo(IPV4_WILDCARD);
     }
@@ -92,10 +93,10 @@ class WildcardHoldsTest {
   }
 
   @Test
-  void closesaHeldWildcardOnceWhenItIsClosedTwice() throws IOException {
+  void closesaHeldAddressOnceWhenItIsClosedTwice() throws IOException {
     RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.asSet();
     WildcardHolds holds = holds(binding);
-    HeldWildcard held = holds.hold(IPV4_WILDCARD, 4321);
+    HeldAddress held = holds.hold(IPV4_WILDCARD, 4321);
 
     held.close();
     held.close();
@@ -156,6 +157,56 @@ class WildcardHoldsTest {
     assertThat(WildcardHolds.forThisPlatform()
         .addresses())
         .containsExactly(IPV6_WILDCARD, IPV4_WILDCARD);
+  }
+
+  @Test
+  @EnabledOnOs(OS.MAC)
+  void holdsEveryAddressAndaCopyOfTheListenerOnMacOs() {
+    WildcardHolds holds = WildcardHolds.forThisPlatform();
+
+    assertThat(holds.holdsEveryAddress())
+        .isTrue();
+    assertThat(holds.count())
+        .isEqualTo(3);
+  }
+
+  @Test
+  void setsBothReuseOptionsOffReadingEachBackBeforeItBindsaSpecificAddress() throws IOException {
+    RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.asSet();
+    WildcardHolds holds = holds(binding);
+
+    try (HeldAddress held = holds.holdAddress(OTHER_LOOPBACK, 4321)) {
+      assertThat(held.address())
+          .isEqualTo(OTHER_LOOPBACK);
+    }
+    assertThat(binding.calls())
+        .containsExactly("open inet", "set 7 SO_REUSEADDR off", "read 7 SO_REUSEADDR", "set 7 SO_REUSEPORT off",
+            "read 7 SO_REUSEPORT", "bind 7 127.0.0.2 4321", "close 7");
+  }
+
+  @Test
+  void throwsaBindFailureAndClosesTheSocketWhenaSpecificAddressIsTaken() {
+    RecordingHoldSocketBinding binding = new RecordingHoldSocketBinding(Map.of(), 7, -48, 0);
+    WildcardHolds holds = holds(binding);
+
+    assertThatThrownBy(() -> holds.holdAddress(OTHER_LOOPBACK, 4321))
+        .isInstanceOf(BindException.class)
+        .hasMessage("Cannot hold port 4321 on 127.0.0.2, errno 48");
+    assertThat(binding.calls())
+        .endsWith("close 7");
+  }
+
+  @Test
+  void refusesToReadaHeldAddressAfterItIsClosed() throws IOException {
+    RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.asSet();
+    WildcardHolds holds = holds(binding);
+    HeldAddress held = holds.holdAddress(OTHER_LOOPBACK, 4321);
+
+    held.close();
+
+    assertThatThrownBy(() -> held.read(HoldSocketOption.SO_REUSEADDR))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("the proxy's hold on 127.0.0.2 is closed");
   }
 
   @Test

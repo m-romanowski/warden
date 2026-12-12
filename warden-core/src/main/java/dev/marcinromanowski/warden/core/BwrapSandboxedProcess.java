@@ -1,16 +1,22 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.EmbeddedTerminalControl;
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndScanKind;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,9 +45,14 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   private SandboxEndScanOutcome scanOutcome = SandboxEndScanOutcome.notRun();
   private boolean scanAfterConfirm;
   private boolean carriersLeft;
-  private final Object closing = new Object();
+  private final Object stopping = new Object();
   private final SignalGate signals = new SignalGate();
   private final ReleaseOnce release = new ReleaseOnce();
+  private final Set<Thread> closing = ConcurrentHashMap.newKeySet();
+  private final Map<Thread, Optional<Throwable>> delivering = new ConcurrentHashMap<>();
+  private final Map<SandboxResource, Throwable> unsurfaced = new EnumMap<>(SandboxResource.class);
+  private boolean released;
+  private boolean proxyFailing;
   private final BeyondTheInit round;
   private final Runnable forcedKill;
 
@@ -161,15 +172,34 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void close() {
+    Thread closer = Thread.currentThread();
+    if (closing.contains(closer)) {
+      throw new IllegalStateException("warden cannot close sandboxed process pid=" + process.pid() + " from inside its own"
+          + " close on " + closer.getName());
+    }
+    Optional<Throwable> remembered = delivering.get(closer);
+    if (remembered != null) {
+      remembered.ifPresent(LaunchCleanup::throwIfPresent);
+      return;
+    }
     CloseDiagnostics diagnostics = session.diagnostics();
     diagnostics.enter();
     Throwable own;
+    closing.add(closer);
     try {
       own = verdict(diagnostics);
     } catch (RuntimeException | Error unexpected) {
       own = unexpected;
+    } finally {
+      closing.remove(closer);
     }
-    List<CollectedFailure> collected = diagnostics.leaveAndDeliver();
+    List<CollectedFailure> collected;
+    delivering.put(closer, Optional.ofNullable(own));
+    try {
+      collected = diagnostics.leaveAndDeliver();
+    } finally {
+      delivering.remove(closer);
+    }
     throwAfterTheDelivery(own, collected, diagnostics);
   }
 
@@ -184,41 +214,90 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
     Throwable roundFailure = claimed == null ? null : claimed.failure();
     KillAnswer kill = end.killInit();
     boolean confirmedBefore = end.awaitEnd(process);
+    Throwable stopped = stopFailure;
+    return release.runInTurn(() -> verdictInTurn(diagnostics, stopped, roundFailure, kill, confirmedBefore));
+  }
+
+  private Throwable verdictInTurn(CloseDiagnostics diagnostics, Throwable stopFailure, Throwable roundFailure, KillAnswer kill,
+      boolean confirmedBefore) {
     boolean[] scannedAfterTheConfirmation = {false};
-    Throwable releaseFailure = null;
-    try {
-      release.run(() -> LaunchCleanup.runEach(
-          () -> controlPlaneRelay.ifPresent(ControlPlaneRelay::close),
-          proxy::close,
-          () -> session.close(outcome -> record(outcome, confirmedBefore, scannedAfterTheConfirmation)),
-          reservation::close
-      ));
-    } catch (RuntimeException | Error failure) {
-      releaseFailure = failure;
+    List<TaggedStep> steps = stepsOfThisTurn(confirmedBefore, scannedAfterTheConfirmation);
+    Map<SandboxResource, Throwable> failures = LaunchCleanup.runEachTagged(steps);
+    boolean proxyRan = steps.stream()
+        .anyMatch(step -> step.resource() == SandboxResource.PROXY);
+    if (proxyRan) {
+      proxyFailing = failures.containsKey(SandboxResource.PROXY);
     }
+    if (proxyRan && !proxyFailing) {
+      unsurfaced.remove(SandboxResource.PROXY);
+    }
+    failures.forEach((resource, failure) -> unsurfaced.merge(resource, failure, LaunchCleanup::carried));
+    Throwable[] releaseFailures = failures.values()
+        .toArray(Throwable[]::new);
     boolean confirmed = end.initGone() && !process.isAlive();
     if (confirmed) {
       scanAgainAfterTheConfirmation(scannedAfterTheConfirmation[0], diagnostics);
     }
     SandboxEndUnconfirmedException unconfirmed = unconfirmed(confirmed);
-    Error error = firstError(roundFailure, stopFailure, releaseFailure);
+    Error error = firstError(roundFailure, stopFailure, firstError(releaseFailures));
     if (unconfirmed != null) {
-      return carrying(unconfirmed, kill, error, roundFailure, stopFailure, releaseFailure);
+      Throwable[] carried = new Throwable[releaseFailures.length + 2];
+      carried[0] = roundFailure;
+      carried[1] = stopFailure;
+      System.arraycopy(releaseFailures, 0, carried, 2, releaseFailures.length);
+      return carrying(unconfirmed, kill, error, carried);
     }
     end.close(PidfdCloseReason.CONFIRMED);
     if (roundFailure != null && !(roundFailure instanceof Error) && roundExceptionsReported.compareAndSet(false, true)) {
       diagnostics.attended("the TERM round of sandboxed process pid=" + process.pid() + " failed, and its end was confirmed: "
           + roundFailure);
     }
-    if (error == null) {
-      return LaunchCleanup.carried(stopFailure, releaseFailure);
+    if (stopFailure != null && !(stopFailure instanceof Error)) {
+      diagnostics.attended("the stop of sandboxed process pid=" + process.pid() + " failed, and its end was confirmed: "
+          + stopFailure);
     }
-    for (Throwable failure : new Throwable[] {stopFailure, releaseFailure}) {
-      if (failure != null && failure != error) {
-        LaunchCleanup.suppressOnto(error, failure);
-      }
+    SandboxCleanupIncompleteException incomplete = surfaced(error);
+    if (error == null) {
+      return incomplete;
+    }
+    if (stopFailure instanceof Error && stopFailure != error) {
+      LaunchCleanup.suppressOnto(error, stopFailure);
+    }
+    if (incomplete != null) {
+      LaunchCleanup.suppressOnto(error, incomplete);
     }
     return error;
+  }
+
+  private List<TaggedStep> stepsOfThisTurn(boolean confirmedBefore, boolean[] scannedAfterTheConfirmation) {
+    if (!released) {
+      released = true;
+      return firstRelease(() -> controlPlaneRelay.ifPresent(ControlPlaneRelay::close), proxy::close,
+          () -> session.close(outcome -> record(outcome, confirmedBefore, scannedAfterTheConfirmation)), reservation::close);
+    }
+    return proxyFailing ? List.of(new TaggedStep(SandboxResource.PROXY, proxy::close)) : List.of();
+  }
+
+  static List<TaggedStep> firstRelease(Runnable relay, Runnable proxy, Runnable sessionFiles, Runnable reservation) {
+    return List.of(
+        new TaggedStep(SandboxResource.CONTROL_PLANE, relay),
+        new TaggedStep(SandboxResource.PROXY, proxy),
+        new TaggedStep(SandboxResource.SESSION_FILES, sessionFiles),
+        new TaggedStep(SandboxResource.RESERVATION, reservation)
+    );
+  }
+
+  private SandboxCleanupIncompleteException surfaced(Error thrown) {
+    if (unsurfaced.isEmpty()) {
+      return null;
+    }
+    SandboxCleanupIncompleteException incomplete = new SandboxCleanupIncompleteException(sessionId(), unsurfaced.keySet());
+    unsurfaced.values()
+        .stream()
+        .filter(failure -> failure != thrown)
+        .forEach(failure -> LaunchCleanup.suppressOnto(incomplete, failure));
+    unsurfaced.clear();
+    return incomplete;
   }
 
   private Throwable carrying(SandboxEndUnconfirmedException unconfirmed, KillAnswer kill, Error error, Throwable... failures) {
@@ -317,7 +396,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   }
 
   private void stopTheRound(CloseDiagnostics diagnostics) {
-    synchronized (closing) {
+    synchronized (stopping) {
       boolean begins = stopTheRequestAndClaimTheRound();
       stopThroughTheRound(termRound.get(), begins);
     }

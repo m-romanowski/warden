@@ -7,8 +7,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * The outcome of the scan for processes carrying a Linux session's label, as {@link SandboxEndUnconfirmedException}
- * reports it: the kind, the pids found carrying it, and the reason the scan gave.
+ * The outcome of the scan for a session's processes, as {@link SandboxEndUnconfirmedException} reports it: the kind,
+ * the pids found, and the reason the scan gave. On Linux the scan looks for processes carrying the session's label, on
+ * macOS for the session's members.
  */
 public final class SandboxEndScanOutcome implements Serializable {
 
@@ -32,17 +33,17 @@ public final class SandboxEndScanOutcome implements Serializable {
     return new SandboxEndScanOutcome(SandboxEndScanKind.NOT_RUN, List.of(), "");
   }
 
-  /** No process carried the session's label. */
+  /** The scan found no process of the session. */
   public static SandboxEndScanOutcome empty() {
     return new SandboxEndScanOutcome(SandboxEndScanKind.EMPTY, List.of(), "");
   }
 
-  /** The given pids carried the session's label, as the reason says. */
+  /** The scan found the given pids of the session, as the reason says. */
   public static SandboxEndScanOutcome carrying(List<Long> pids, String reason) {
     return new SandboxEndScanOutcome(SandboxEndScanKind.CARRYING, List.copyOf(pids), reason);
   }
 
-  /** The scan could not read {@code /proc}, as the reason says. */
+  /** The scan could not read the process table, {@code /proc} on Linux, as the reason says. */
   public static SandboxEndScanOutcome unreadable(String reason) {
     return new SandboxEndScanOutcome(SandboxEndScanKind.UNREADABLE, List.of(), reason);
   }
@@ -52,7 +53,7 @@ public final class SandboxEndScanOutcome implements Serializable {
     return kind;
   }
 
-  /** The pids found carrying the session's label, empty unless the kind is {@link SandboxEndScanKind#CARRYING}. */
+  /** The pids the scan found, empty unless the kind is {@link SandboxEndScanKind#CARRYING}. */
   public List<Long> pids() {
     return Arrays.stream(pids)
         .boxed()

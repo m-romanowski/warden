@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -54,6 +55,32 @@ final class RecordingHoldSocketBinding implements HoldSocketBinding {
   public synchronized int bindWildcard(int descriptor, boolean ipv6, int port) {
     calls.add("bind " + descriptor + " " + (ipv6 ? "inet6" : "inet") + " " + port);
     return binds.getAndIncrement() < failedBinds ? -48 : bindResult;
+  }
+
+  @Override
+  public synchronized int bindAddress(int descriptor, InetAddress address, int port) {
+    calls.add("bind " + descriptor + " " + address.getHostAddress() + " " + port);
+    return binds.getAndIncrement() < failedBinds ? -48 : bindResult;
+  }
+
+  @Override
+  public int duplicate(int descriptor) {
+    throw new UnsupportedOperationException("this binding copies no descriptor");
+  }
+
+  @Override
+  public int fileType(int descriptor) {
+    throw new UnsupportedOperationException("this binding reads no descriptor");
+  }
+
+  @Override
+  public DescriptorListing listDescriptors(long pid, int capacity) {
+    throw new UnsupportedOperationException("this binding lists no descriptor");
+  }
+
+  @Override
+  public SocketAnswer socketOf(long pid, int descriptor) {
+    throw new UnsupportedOperationException("this binding reads no socket");
   }
 
   @Override

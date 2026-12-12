@@ -1,13 +1,16 @@
 package dev.marcinromanowski.warden.api;
 
-/** What a scan for processes carrying a Linux session's label found. */
+/**
+ * What a scan for a session's processes found: on Linux the processes carrying the session's label, on macOS the
+ * session's members.
+ */
 public enum SandboxEndScanKind {
   /** No scan ran. */
   NOT_RUN,
-  /** No process carried the session's label. */
+  /** The scan found no process of the session. */
   EMPTY,
-  /** Processes carried the session's label. */
+  /** The scan found processes of the session. */
   CARRYING,
-  /** The scan could not read {@code /proc}. */
+  /** The scan could not read the process table, {@code /proc} on Linux. */
   UNREADABLE
 }

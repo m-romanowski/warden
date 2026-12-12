@@ -56,7 +56,7 @@ class SandboxedProcessLauncherSeamTest {
         .logFile(new File(tempDirParameter.toFile(), "launch.log"))
         .build();
 
-    try (SandboxProxyServer proxy = launcher.startProxy(request)) {
+    try (SandboxProxyServer proxy = launcher.startProxy(request, _ -> {})) {
       try (Socket overIpv6 = new Socket(ipv6Loopback, proxy.port())) {
         assertThat(overIpv6.isConnected())
             .isTrue();

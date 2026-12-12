@@ -193,6 +193,12 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     ProxyReservation reservation = proxySettings.ledger()
         .reserve(limits.proxyConnections(), limits.proxyThreads(), ProxyFixedShare.MAC_OS,
         heldAddresses);
+    SessionSinkRouter router = SessionSinkRouter.over(diagnostics);
+    return router.inPlace(() -> launchInSession(request, checked, temporary, ownFiles, reservation, router));
+  }
+
+  private SandboxedProcess launchInSession(SandboxLaunchRequest request, CheckedMacOsHostTools checked, Path temporary,
+      SeatbeltFilePlace ownFiles, ProxyReservation reservation, SessionSinkRouter router) {
     SandboxProxyServer proxy = null;
     SessionSocketDirectory socketDirectory = null;
     Path profilePath = null;
@@ -206,11 +212,10 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
               .gracefulShutdown(), diagnostics)));
       SessionSocketDirectory created = socketDirectory;
       MacOsSessionOwner owner = LaunchInterrupts.setAside(() -> MacOsSessionOwner.create(created.path(), services.directoryAcl(),
-          services.kernelFactory(), request.timeouts()
-              .gracefulShutdown(), diagnostics));
+          services.kernelFactory(), request.timeouts(), router));
       socketDirectory.own(owner);
       LaunchInterrupts.refuseIfInterrupted("while warden made the session's directory");
-      proxy = startProxy(request);
+      proxy = startProxy(request, router);
       reservation.trueUp(proxy.heldAddresses());
       LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
       String profile = services.profileTransform()
@@ -236,7 +241,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
           new ReservedProxy(proxy, reservation),
           new SeatbeltSessionFiles(profilePath, Optional.of(socketDirectory)),
           request.controlPlaneHint(),
-          diagnostics,
+          router,
           request.timeouts(),
           () -> host.portListeners(request.timeouts(), checked.netstat())
       );
@@ -303,14 +308,14 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return bytes + 2L * POINTER_BYTES;
   }
 
-  SandboxProxyServer startProxy(SandboxLaunchRequest request) {
+  SandboxProxyServer startProxy(SandboxLaunchRequest request, Consumer<String> sessionSink) {
     return SandboxProxyServer.startOnLoopback(
         proxySettings.loopback(),
         request.networkRules(),
         request.networkAskHandler(),
         request.sandboxRoot()
             .toString(),
-        diagnostics,
+        sessionSink,
         SandboxProxyServer.assembly(request.limits(), proxySettings.offLoopback(), proxySettings.wildcards(),
             proxySettings.macOsUpstreamResolver())
     );

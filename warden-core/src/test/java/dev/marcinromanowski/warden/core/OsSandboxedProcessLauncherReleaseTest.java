@@ -116,6 +116,96 @@ class OsSandboxedProcessLauncherReleaseTest {
         .isEqualTo(profilesBefore);
   }
 
+  @Test
+  void launchWhoseConsumerRefusesTheProxyStartedLineIsRefusedBeforeThePayloadStartsAndStopsTheProxy(@TempDir Path scratchParameter)
+      throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    List<Integer> ports = new ArrayList<>();
+    AtomicInteger starts = new AtomicInteger();
+    IllegalStateException startedFailure = new IllegalStateException("the consumer refused the proxy's start");
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
+      if (message.startsWith("proxy started port=")) {
+        ports.add(Integer.parseInt(message.substring("proxy started port=".length())
+            .split(" ")[0]));
+        throw startedFailure;
+      }
+    }, new StubSeatbeltLaunchHost(() -> {
+      starts.incrementAndGet();
+      return new ForcedStubProcess(Optional.empty());
+    }));
+
+    Throwable thrown = catchThrowable(() -> launcher.launch(request(scratch)));
+
+    assertThat(thrown)
+        .isSameAs(startedFailure);
+    assertThat(starts)
+        .hasValue(0);
+    assertThat(ports)
+        .singleElement()
+        .satisfies(port -> assertThat(listening(port))
+            .isFalse());
+  }
+
+  @Test
+  void failedLaunchCarriesTheConsumersFailuresOnTheProxyStopAndTheSessionCleanupAsSuppressed(@TempDir Path scratchParameter)
+      throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    IllegalStateException guardFailure = new IllegalStateException("the bind guard could not be set up");
+    List<Throwable> refused = new CopyOnWriteArrayList<>();
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(scratch)
+        .logFile(scratch.resolve("launch.log")
+            .toFile())
+        .controlPlaneHint(URI.create("http://127.0.0.1:4555"))
+        .build();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
+      if (message.startsWith("proxy stopped") || message.startsWith("macOS session cleanup")) {
+        IllegalStateException failure = new IllegalStateException("the consumer refused " + message);
+        refused.add(failure);
+        throw failure;
+      }
+    }, new StubSeatbeltLaunchHost(() -> new MacOsSessionProcess(new StubProcess(), signal -> false),
+        timeouts -> {
+          throw guardFailure;
+        }));
+
+    Throwable thrown = catchThrowable(() -> launcher.launch(request));
+
+    assertThat(refused)
+        .extracting(Throwable::getMessage)
+        .anySatisfy(message -> assertThat(message)
+            .startsWith("the consumer refused proxy stopped port="))
+        .anySatisfy(message -> assertThat(message)
+            .startsWith("the consumer refused macOS session cleanup scans="));
+    assertThat(thrown)
+        .isSameAs(guardFailure);
+    assertThat(thrown.getSuppressed())
+        .containsAll(refused);
+  }
+
+  @Test
+  void forcedDestroyThrowsTheConsumersFailureOnTheSessionCleanupLine(@TempDir Path scratchParameter) throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    IllegalStateException cleanupFailure = new IllegalStateException("the consumer refused the session cleanup");
+    AtomicInteger refusals = new AtomicInteger(1);
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
+      if (message.startsWith("macOS session cleanup scans=") && refusals.getAndDecrement() > 0) {
+        throw cleanupFailure;
+      }
+    }, new StubSeatbeltLaunchHost(() -> new MacOsSessionProcess(new StubProcess(), signal -> false)));
+    SandboxedProcess launched = launcher.launch(request(scratch));
+
+    Throwable thrown;
+    try {
+      thrown = catchThrowable(launched::destroyForcibly);
+    } finally {
+      launched.close();
+    }
+
+    assertThat(thrown)
+        .isSameAs(cleanupFailure);
+  }
+
   static Stream<Arguments> profileWriteFailures() {
     return Stream.of(
         Arguments.of("an I/O failure", new IOException("no space left on the device")),

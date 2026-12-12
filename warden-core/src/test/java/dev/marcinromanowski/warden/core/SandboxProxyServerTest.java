@@ -3861,7 +3861,7 @@ class SandboxProxyServerTest {
     assertThat(answer)
         .isEqualTo("HTTP/1.1 403 Forbidden");
     assertThat(held)
-        .isEqualTo(loopbacks.size() - 1 + elsewhere.size() + HeldWildcards.ON_THIS_PLATFORM);
+        .isEqualTo(loopbacks.size() - 1 + elsewhere.size() + HeldBesideTheAddresses.ON_THIS_PLATFORM);
   }
 
   private static List<InetAddress> addressesOfUpInterfaces(boolean loopback) throws SocketException {

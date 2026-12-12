@@ -3,6 +3,8 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,7 +43,12 @@ class BwrapCloseInterruptionTest {
           .isInterrupted())
           .isEqualTo(interrupted);
       assertThat(failure)
-          .hasMessageContaining("forbids PrivilegedProcesses starting sudo");
+          .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+              .containsExactly(SandboxResource.SESSION_FILES));
+      assertThat(failure.getSuppressed())
+          .singleElement()
+          .satisfies(unload -> assertThat(unload)
+              .hasMessageContaining("forbids PrivilegedProcesses starting sudo"));
       assertThat(root)
           .exists();
       try (BwrapSessionLock reacquired = BwrapSessionLock.tryAcquire(root)

@@ -85,8 +85,8 @@ class MacOsSessionOwnershipEnforcementTest {
         "-cp", System.getProperty("java.class.path"), MacOsOwnershipNoNativeAccessMain.class.getName(), temporary.toString());
     var result = TestProcesses.run(command);
 
-    assertThat(result.exitCode())
-        .isZero();
+    assertThat("exit " + result.exitCode() + "\n" + result.output())
+        .startsWith("exit 0\n");
     assertThat(result.output())
         .contains("NATIVE_ACCESS_REFUSED_BEFORE_EXEC")
         .doesNotContain("WARNING: A restricted method");

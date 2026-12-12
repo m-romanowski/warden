@@ -89,6 +89,22 @@ class ProxyPortHoldTest {
           connected.add(local.toString());
         }
       }
+      int port = hold.listening()
+          .getFirst()
+          .getLocalPort();
+      for (HeldAddress address : hold.heldAddresses()) {
+        InetSocketAddress local = new InetSocketAddress(address.address(), port);
+        held.add(address.address());
+        if (address.read(HoldSocketOption.SO_REUSEADDR) != 0 || address.read(HoldSocketOption.SO_REUSEPORT) != 0) {
+          reusable.add(local.toString());
+        }
+        if (bindsReusing(local)) {
+          boundAgain.add(local.toString());
+        }
+        if (connects(local.getAddress(), port)) {
+          connected.add(local.toString());
+        }
+      }
       hold.listening()
           .forEach(ServerConnector::close);
     }
@@ -187,6 +203,30 @@ class ProxyPortHoldTest {
         .isEmpty();
     assertThat(stillHeld)
         .isEmpty();
+  }
+
+  @Test
+  @EnabledOnOs(OS.MAC)
+  void keepsTheListenersPortAfterJettyClosesItUntilTheHoldCloses() {
+    InetAddress primary = InetAddress.ofLiteral("127.0.0.1");
+    boolean takenWhileHeld;
+    int port;
+    try (ProxyPortHold held = ProxyPortHold.open(new Server(), primary, SandboxProxyServer.connectionFactory(), IDLE_TIMEOUT_MILLIS)) {
+      port = held.listening()
+          .getFirst()
+          .getLocalPort();
+      held.listening()
+          .forEach(ServerConnector::close);
+
+      assertThat(held.listenerCopy())
+          .hasSize(1);
+      takenWhileHeld = !binds(primary, port, true);
+    }
+
+    assertThat(takenWhileHeld)
+        .isTrue();
+    assertThat(binds(primary, port, true))
+        .isTrue();
   }
 
   @Test

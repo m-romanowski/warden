@@ -8,6 +8,7 @@ import java.io.File;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -161,7 +162,9 @@ class SandboxTimeoutsTest {
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardStillListeningWait),
         Arguments.of("bindGuardCloseWait",
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardCloseWait),
-        Arguments.of("macOsProfileCheck", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withMacOsProfileCheck)
+        Arguments.of("macOsProfileCheck", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withMacOsProfileCheck),
+        Arguments.of("controlPlanePortWait",
+            (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withControlPlanePortWait)
     );
   }
 
@@ -325,7 +328,8 @@ class SandboxTimeoutsTest {
         timeouts.bindGuardCloseWait(),
         timeouts.payloadStart(),
         timeouts.setupCeiling(),
-        timeouts.macOsProfileCheck()
+        timeouts.macOsProfileCheck(),
+        timeouts.controlPlanePortWait()
     );
   }
 
@@ -426,4 +430,43 @@ class SandboxTimeoutsTest {
         .hasMessageContaining("macOsProfileCheck");
   }
 
+  @Test
+  void controlPlanePortWaitIsUnsetByDefaultAndTheCallersSettingOnceSet() {
+    assertThat(SandboxTimeouts.defaults()
+        .controlPlanePortWait())
+        .isEmpty();
+    assertThat(SandboxTimeouts.defaults()
+        .withControlPlanePortWait(Duration.ofSeconds(90))
+        .controlPlanePortWait())
+        .contains(Duration.ofSeconds(90));
+  }
+
+  @Test
+  void controlPlanePortWaitAtTheMaximumIsTaken() {
+    assertThat(SandboxTimeouts.defaults()
+        .withControlPlanePortWait(SandboxTimeouts.MAXIMUM)
+        .controlPlanePortWait())
+        .contains(SandboxTimeouts.MAXIMUM);
+  }
+
+  @Test
+  void controlPlanePortWaitRefusesAnAbsentOptional() {
+    assertThatThrownBy(() -> new SandboxTimeouts(
+        SandboxTimeouts.DEFAULT_PRIVILEGED_COMMAND,
+        SandboxTimeouts.DEFAULT_PRIVILEGED_OUTPUT_DRAIN,
+        SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN,
+        SandboxTimeouts.DEFAULT_CONTROL_PLANE_RELAY_DRAIN,
+        SandboxTimeouts.DEFAULT_BIND_GUARD_POLL_INTERVAL,
+        SandboxTimeouts.DEFAULT_BIND_GUARD_QUERY_TIMEOUT,
+        SandboxTimeouts.DEFAULT_BIND_GUARD_BLIND_LIMIT,
+        SandboxTimeouts.DEFAULT_BIND_GUARD_LAST_USER_WAIT,
+        SandboxTimeouts.DEFAULT_BIND_GUARD_STILL_LISTENING_WAIT,
+        Optional.empty(),
+        SandboxTimeouts.DEFAULT_PAYLOAD_START,
+        SandboxTimeouts.DEFAULT_SETUP_CEILING,
+        SandboxTimeouts.DEFAULT_MAC_OS_PROFILE_CHECK,
+        null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("controlPlanePortWait must not be null");
+  }
 }

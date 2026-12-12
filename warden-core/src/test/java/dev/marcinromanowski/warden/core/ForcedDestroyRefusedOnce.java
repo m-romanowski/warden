@@ -7,19 +7,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class ForcedDestroyRefusedOnce extends Process {
 
   private final Process process;
-  private final RuntimeException refusal;
+  private final Runnable firstForcedDestroy;
   private final AtomicBoolean refused = new AtomicBoolean();
 
   ForcedDestroyRefusedOnce(Process process, RuntimeException refusal) {
+    this(process, () -> {
+      throw refusal;
+    });
+  }
+
+  ForcedDestroyRefusedOnce(Process process, Runnable firstForcedDestroy) {
     this.process = process;
-    this.refusal = refusal;
+    this.firstForcedDestroy = firstForcedDestroy;
   }
 
   @Override
   public Process destroyForcibly() {
     process.destroyForcibly();
     if (refused.compareAndSet(false, true)) {
-      throw refusal;
+      firstForcedDestroy.run();
     }
     return this;
   }

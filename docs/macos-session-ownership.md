@@ -11,7 +11,17 @@ platform is macOS 26.6.2 (25G83), arm64, uid 501 in Tart, with an ordinary unsan
 and no added entitlements. These measurements do not establish a public ABI guarantee for
 other macOS releases. The enclosing JVM must be outside Seatbelt and must have native access.
 
-> `MacOsSessionOwnershipEnforcementTest#missingNativeAccessRefusesBeforePayloadExecAndReleasesTheSession`
+The uid read, the ownership observer and the proxy's wildcard holds each check that warden-core has
+native access before they link anything. The uid read comes first, when the launch verifies the
+sessions parent P (`warden-sessions` in the user's temporary directory). In the JDK's default mode
+the first restricted call of a module without the flag prints a warning and grants that module
+native access, so a check made after it would pass and the launch would go on to run the payload.
+Checked first, the launch refuses before the sweep, before its own session directory D and before
+the proxy, and prints no warning. P itself may be left, empty. The same refusal holds under
+`--illegal-native-access=allow` without the flag.
+
+> `MacOsSessionOwnershipEnforcementTest#missingNativeAccessRefusesBeforePayloadExecAndReleasesTheSession`,
+> `LauncherSessionDirectoryTest#theSessionDirectoryRefusesWithoutNativeAccessBeforeItsFirstRestrictedCall`
 
 ## Membership
 

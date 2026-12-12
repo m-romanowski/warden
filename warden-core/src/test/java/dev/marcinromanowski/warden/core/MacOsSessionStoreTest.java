@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -265,7 +266,8 @@ class MacOsSessionStoreTest {
 
   private static MacOsSessionOwner owner(SessionSocketDirectory directory) {
     return MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
-        Duration.ofSeconds(1), _ -> {});
+        SandboxTimeouts.defaults()
+            .withGracefulShutdown(Duration.ofSeconds(1)), _ -> {});
   }
 
   private void sweep(StubMacOsProcessAccess kernel, List<String> diagnostics) {

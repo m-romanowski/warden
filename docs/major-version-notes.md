@@ -134,3 +134,25 @@ returns and no thread of its own holds it, the JVM ends, and the session ends as
 consumer that relied on an open launch to keep the JVM running keeps a thread of its own or waits on
 the process before it returns. On macOS what a close that throws keeps, the proxy and its holds and
 the budget reservation, likewise lasts while the JVM lives and no longer holds it.
+
+`SandboxTimeouts` has a fourteenth component, `SandboxTimeouts.controlPlanePortWait`, empty by default. Callers
+constructing the record directly must supply it. `SandboxTimeouts.withControlPlanePortWait` sets it. No launch reads
+it at this version, on either platform.
+
+The API adds four types. `SandboxCleanupIncompleteException` names, as a set of `SandboxResource`, what a close whose
+end is confirmed could not release, and only a Linux close throws it at this version. `SandboxControlPlanePortHeldException`
+and `SandboxShuttingDownException` extend `SandboxEstablishmentException`, and no launch throws either at this version.
+`SandboxEndUnconfirmedReason` adds `MEMBERS_NOT_ENDED` and `MEMBERS_UNDECIDED`, which no close reports at this version,
+so an exhaustive switch over it no longer compiles. `SandboxEndUnconfirmedException` is still thrown by a Linux close
+only. Its message names the "session root pid" where it named the "pid-namespace init", and ends with the pids left,
+at most sixteen of them. Its new `pids()` returns every one. Its serialized form changed, so a stream written by an
+earlier version is refused when it is read. A macOS close throws neither exception, and a macOS close whose stop throws
+still leaves the proxy, its holds and a bind guard running.
+
+On Linux a close whose end is confirmed and whose release left a resource behind now throws
+`SandboxCleanupIncompleteException`, naming the resources, in place of the raw release failure, which it carries as
+suppressed. A close whose end is not confirmed remembers the resources and the first confirmed close names them, once.
+A later close retries only the proxy, and only while its stop fails. A stop of the payload that threw an exception
+and whose end was confirmed is now a diagnostics line, not a throw. A close called from inside the same close, on the
+same thread, throws `IllegalStateException`. A close called from the delivery of that close's diagnostics repeats its
+verdict.

@@ -1,5 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
+import java.util.function.Supplier;
+
 final class ReleaseOnce {
 
   private Thread releasing;
@@ -19,10 +21,27 @@ final class ReleaseOnce {
     }
   }
 
-  private synchronized boolean claim() {
-    if (releasing == Thread.currentThread()) {
-      return false;
+  <T> T runInTurn(Supplier<T> release) {
+    awaitTurn();
+    try {
+      return release.get();
+    } finally {
+      synchronized (this) {
+        releasing = null;
+        notifyAll();
+      }
     }
+  }
+
+  private synchronized void awaitTurn() {
+    if (releasing == Thread.currentThread()) {
+      throw new IllegalStateException("a release ran again inside itself on " + Thread.currentThread());
+    }
+    awaitNoOtherRelease();
+    releasing = Thread.currentThread();
+  }
+
+  private void awaitNoOtherRelease() {
     boolean interrupted = false;
     while (releasing != null) {
       try {
@@ -35,6 +54,13 @@ final class ReleaseOnce {
       Thread.currentThread()
           .interrupt();
     }
+  }
+
+  private synchronized boolean claim() {
+    if (releasing == Thread.currentThread()) {
+      return false;
+    }
+    awaitNoOtherRelease();
     if (released) {
       return false;
     }

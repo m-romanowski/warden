@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -47,6 +48,8 @@ final class SandboxProxyServer implements AutoCloseable {
   private final AddressRuleResolver lookups;
   private final SessionBudget budget;
   private final List<AutoCloseable> closedAfter = new CopyOnWriteArrayList<>();
+  private final AtomicBoolean stopReported = new AtomicBoolean();
+  private volatile boolean stopped;
 
   private SandboxProxyServer(
       Server server,
@@ -388,23 +391,36 @@ final class SandboxProxyServer implements AutoCloseable {
 
   @Override
   public void close() {
-    boolean[] stopped = {false};
+    LaunchCleanup.runEach(
+        this::stopServing,
+        this::closeHolds,
+        this::reportTheStop
+    );
+  }
+
+  private void reportTheStop() {
+    if (stopped && stopReported.compareAndSet(false, true)) {
+      diagnostics.accept(DiagnosticsTarget.unseenEscaped("proxy stopped " + listener.name()));
+    }
+  }
+
+  void stopServing() {
     LaunchCleanup.runEach(
         decisions::close,
         lookups::close,
         () -> {
           stopServer(server);
-          stopped[0] = true;
+          stopped = true;
         },
         budget::flush,
-        lines::endEveryUnsettled,
-        () -> {
-          if (stopped[0]) {
-            closedAfter.forEach(SandboxProxyServer::closeHeld);
-          }
-        },
-        () -> diagnostics.accept(DiagnosticsTarget.unseenEscaped("proxy stopped " + listener.name()))
+        lines::endEveryUnsettled
     );
+  }
+
+  void closeHolds() {
+    if (stopped) {
+      closedAfter.forEach(SandboxProxyServer::closeHeld);
+    }
   }
 
   private static void closeHeld(AutoCloseable resource) {
@@ -448,11 +464,15 @@ final class SandboxProxyServer implements AutoCloseable {
     LaunchCleanup.runEach(() -> stopListening(server), () -> stopWithinItsBound(server));
   }
 
-  private static void stopWithinItsBound(Server server) {
+  static Duration stopBound(Server server) {
     long jettyStopTimeout = Math.max(server.getStopTimeout(), server.getThreadPool() instanceof QueuedThreadPool pool
         ? pool.getStopTimeout() : 0);
-    Duration bound = Duration.ofMillis(jettyStopTimeout)
+    return Duration.ofMillis(jettyStopTimeout)
         .plus(STOP_MARGIN);
+  }
+
+  private static void stopWithinItsBound(Server server) {
+    Duration bound = stopBound(server);
     AtomicReference<Throwable> failure = new AtomicReference<>();
     Thread stopping = Thread.ofPlatform()
         .daemon()

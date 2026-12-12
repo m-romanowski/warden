@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -30,7 +31,8 @@ final class MacOsSessionOwner {
   }
 
   static MacOsSessionOwner create(Path directory, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory,
-      Duration budget, Consumer<String> diagnostics) {
+      SandboxTimeouts timeouts, Consumer<String> diagnostics) {
+    MacOsSessionBounds bounds = MacOsSessionBounds.of(timeouts);
     MacOsSessionLease held = null;
     try {
       Path control = Files.createDirectory(directory.resolve(MacOsSessionMetadata.CONTROL_DIRECTORY),
@@ -40,13 +42,13 @@ final class MacOsSessionOwner {
       MacOsSessionFile.create(directory.resolve(MacOsSessionMetadata.FILE_NAME));
       held = MacOsSessionLease.acquire(directory)
           .orElseThrow(() -> new IOException("New session ownership lock is busy"));
-      MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, acl);
+      MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, acl, bounds);
       MacOsSessionLease locked = held;
       LaunchInterrupts.apartFromInterrupts(() -> {
         metadata.write(locked);
         return null;
       });
-      return new MacOsSessionOwner(metadata, held, kernelFactory, budget, diagnostics);
+      return new MacOsSessionOwner(metadata, held, kernelFactory, bounds.reap(), diagnostics);
     } catch (IOException failure) {
       releaseFailedCreation(held, failure);
       throw new SandboxEstablishmentException("Cannot establish macOS session ownership", failure);
@@ -74,6 +76,20 @@ final class MacOsSessionOwner {
   synchronized void profileWritten(Path profile) {
     metadata = metadata.withProfile(profile);
     persist();
+  }
+
+  synchronized void withPorts(MacOsSessionPorts ports) {
+    metadata = metadata.withPorts(ports);
+    persist();
+  }
+
+  synchronized void withKeeper(MacOsKeeperRecord keeper) {
+    metadata = metadata.withKeeper(keeper);
+    persist();
+  }
+
+  synchronized MacOsSessionMetadata metadata() {
+    return metadata;
   }
 
   synchronized void enroll(long pid) {

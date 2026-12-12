@@ -1,10 +1,10 @@
 package dev.marcinromanowski.warden.core;
 
-final class HeldWildcards {
+final class HeldBesideTheAddresses {
 
   static final int ON_THIS_PLATFORM = CurrentPlatform.current()
-      .startsWith("darwin") ? 2 : 0;
+      .startsWith("darwin") ? 3 : 0;
 
-  private HeldWildcards() {
+  private HeldBesideTheAddresses() {
   }
 }

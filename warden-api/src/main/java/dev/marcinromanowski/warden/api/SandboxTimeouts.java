@@ -46,6 +46,10 @@ import java.util.Optional;
  *     for any length loses no launch to that time, and a refusal comes later instead
  * @param macOsProfileCheck on macOS, how long the profile check may take to apply the profile before the payload
  *     launches
+ * @param controlPlanePortWait on macOS, the caller's setting for how long a launch with a control-plane hint waits for
+ *     an earlier session that held the hinted port to end and give it up, before it refuses with
+ *     {@link SandboxControlPlanePortHeldException}. Empty means derived from the other timeouts, at least 60 s. The wait
+ *     only ever refuses a launch, so no value lets a launch share the port with a session that still holds it
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
@@ -60,7 +64,8 @@ public record SandboxTimeouts(
     Optional<Duration> bindGuardCloseWait,
     Duration payloadStart,
     Duration setupCeiling,
-    Duration macOsProfileCheck
+    Duration macOsProfileCheck,
+    Optional<Duration> controlPlanePortWait
 ) {
 
   /**
@@ -125,6 +130,8 @@ public record SandboxTimeouts(
     payloadStart = within(payloadStart, "payloadStart", MINIMUM_PAYLOAD_START, MAXIMUM_PAYLOAD_START);
     setupCeiling = within(setupCeiling, "setupCeiling", payloadStart, MAXIMUM_SETUP_CEILING);
     macOsProfileCheck = positive(macOsProfileCheck, "macOsProfileCheck");
+    controlPlanePortWait = Preconditions.nonNull(controlPlanePortWait, "controlPlanePortWait")
+        .map(wait -> positive(wait, "controlPlanePortWait"));
   }
 
   /**
@@ -155,7 +162,8 @@ public record SandboxTimeouts(
         Optional.empty(),
         DEFAULT_PAYLOAD_START,
         DEFAULT_SETUP_CEILING,
-        DEFAULT_MAC_OS_PROFILE_CHECK
+        DEFAULT_MAC_OS_PROFILE_CHECK,
+        Optional.empty()
     );
   }
 
@@ -174,7 +182,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -193,7 +202,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -212,7 +222,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -231,7 +242,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -250,7 +262,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -269,7 +282,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -288,7 +302,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -307,7 +322,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -326,7 +342,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -345,7 +362,8 @@ public record SandboxTimeouts(
         Optional.of(Preconditions.nonNull(timeout, "bindGuardCloseWait")),
         payloadStart,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -364,7 +382,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         timeout,
         setupCeiling,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -383,7 +402,8 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         timeout,
-        macOsProfileCheck
+        macOsProfileCheck,
+        controlPlanePortWait
     );
   }
 
@@ -402,7 +422,28 @@ public record SandboxTimeouts(
         bindGuardCloseWait,
         payloadStart,
         setupCeiling,
-        timeout
+        timeout,
+        controlPlanePortWait
+    );
+  }
+
+  /** Returns a copy with the control-plane port wait set by the caller. */
+  public SandboxTimeouts withControlPlanePortWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        Optional.of(Preconditions.nonNull(timeout, "controlPlanePortWait"))
     );
   }
 

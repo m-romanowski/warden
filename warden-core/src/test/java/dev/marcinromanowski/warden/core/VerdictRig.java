@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import org.eclipse.jetty.server.Server;
 
 final class VerdictRig {
 
@@ -29,6 +30,7 @@ final class VerdictRig {
   private Duration graceful = Duration.ofMillis(100);
   private boolean relay;
   private CloseDiagnosticsSeams seams = CloseDiagnosticsSeams.SYSTEM;
+  private Supplier<Server> server = SandboxProxyServer::newServer;
 
   VerdictRig(Path sessions, List<String> delivered, List<String> pidfdEvents, List<Runnable> afterTheRow,
       AtomicReference<CloseDiagnostics> buffer) {
@@ -85,6 +87,11 @@ final class VerdictRig {
     return this;
   }
 
+  VerdictRig server(Supplier<Server> given) {
+    server = given;
+    return this;
+  }
+
   VerdictRig relay(boolean given) {
     relay = given;
     return this;
@@ -117,7 +124,7 @@ final class VerdictRig {
     buffer.set(diagnostics);
     BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, timeouts, unload, scan, diagnostics));
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
-        "test", diagnostics);
+        "test", diagnostics, new SandboxSocketAddressResolver(), server.get());
     Optional<ControlPlaneRelay> relayed = relay ? Optional.of(ControlPlaneRelay.start(sessions.resolve(root.getFileName()
         .toString()
         .substring(0, 8) + ".sock"), diagnostics, Duration.ofMillis(100))) : Optional.empty();

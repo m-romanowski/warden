@@ -1,10 +1,12 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndScanKind;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import java.lang.invoke.MethodHandles;
 import java.lang.ref.Cleaner;
 import java.util.List;
@@ -40,7 +42,8 @@ final class LinuxSessionEnds implements InitPidfds {
         SessionProcesses.class, ScanPause.class, CapturedStat.class, InitCandidate.class, GatedInitPidfd.class, BoundInitRead.class,
         TrampolineExit.class, ExitWait.class, ExitWaitOutcome.class, InterruptRecord.class, BwrapSandboxedProcess.class,
         UnboundedWait.class, SignalGate.class, ReleaseOnce.class, GracefulRequestThread.class, BeyondTheInit.class,
-        PrivilegedOutcomeUnknownException.class)) {
+        PrivilegedOutcomeUnknownException.class, SandboxCleanupIncompleteException.class, SandboxResource.class,
+        TaggedStep.class)) {
       try {
         lookup.ensureInitialized(errorPath);
       } catch (IllegalAccessException unreachable) {

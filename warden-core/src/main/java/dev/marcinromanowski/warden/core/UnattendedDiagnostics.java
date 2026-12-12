@@ -21,6 +21,11 @@ final class UnattendedDiagnostics implements Consumer<String> {
     } catch (Throwable failure) {
       Thread thread = Thread.currentThread();
       try {
+        if (DiagnosticsThread.onHelperThread()) {
+          DiagnosticsThread.ofThisLoader()
+              .fail(failure);
+          return;
+        }
         thread.getUncaughtExceptionHandler()
             .uncaughtException(thread, failure);
       } catch (Throwable _) {

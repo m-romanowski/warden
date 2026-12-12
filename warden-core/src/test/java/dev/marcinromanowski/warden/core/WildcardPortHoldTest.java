@@ -35,32 +35,41 @@ class WildcardPortHoldTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"127.0.0.1", "::1"})
-  void holdsBothWildcardsBoundWithoutListeningBesideItsListenerAndEveryOtherHold(String primary) throws IOException {
+  void holdsBothWildcardsBoundWithoutListeningBesideItsListenerItsCopyAndEveryOtherHold(String primary) throws IOException {
     List<String> sockets;
     List<String> options = new ArrayList<>();
     int held;
+    int copies;
     try (ProxyPortHold hold = ProxyPortHold.open(SandboxProxyServer.newServer(), InetAddress.ofLiteral(primary),
         SandboxProxyServer.connectionFactory(), IDLE_TIMEOUT_MILLIS)) {
       int port = hold.listening()
           .getFirst()
           .getLocalPort();
       sockets = OwnTcpSockets.at(port);
-      for (HeldWildcard wildcard : hold.heldWildcards()) {
+      for (HeldAddress wildcard : hold.heldWildcards()) {
         options.add(wildcard.address()
             .getHostAddress() + " " + optionsOf(wildcard));
       }
       held = hold.held();
+      copies = hold.listenerCopy()
+          .size();
       hold.listening()
           .forEach(ServerConnector::close);
     }
     System.out.println("WILDCARD-HOLD primary=" + primary + " held=" + held + " sockets=" + sockets + " options=" + options);
 
+    assertThat(copies)
+        .isEqualTo(1);
     assertThat(sockets)
         .filteredOn(socket -> socket.endsWith(" LISTEN"))
-        .hasSize(1);
+        .hasSize(2)
+        .containsOnly(sockets.stream()
+            .filter(socket -> socket.endsWith(" LISTEN"))
+            .findFirst()
+            .orElseThrow());
     assertThat(sockets)
         .filteredOn(socket -> socket.endsWith(" CLOSED"))
-        .hasSize(held);
+        .hasSize(held - copies);
     assertThat(sockets)
         .filteredOn(socket -> socket.contains(" *:"))
         .containsExactlyInAnyOrder("IPv6 *:" + portOf(sockets) + " CLOSED", "IPv4 *:" + portOf(sockets) + " CLOSED");
@@ -209,7 +218,7 @@ class WildcardPortHoldTest {
     return pendingPort;
   }
 
-  private static String optionsOf(HeldWildcard wildcard) {
+  private static String optionsOf(HeldAddress wildcard) {
     StringBuilder options = new StringBuilder();
     for (HoldSocketOption option : HoldSocketOption.values()) {
       if (option == HoldSocketOption.IPV6_V6ONLY && !(wildcard.address() instanceof Inet6Address)) {

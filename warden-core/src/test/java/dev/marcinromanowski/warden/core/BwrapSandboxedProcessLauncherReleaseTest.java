@@ -6,11 +6,13 @@ import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.io.IOException;
@@ -488,7 +490,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void closeDuringRunningReleaseWaitsForItsEndAndThrowsNothingOfItWhileTheCloseThatRanItThrowsItsFailure(
+  void closeDuringRunningReleaseWaitsForItsEndAndThrowsNothingOfItWhileTheCloseThatRanItNamesItsFailure(
       @TempDir Path scratch
   ) throws Exception {
     IllegalStateException unloadFailure = new IllegalStateException("unload failed");
@@ -515,7 +517,11 @@ class BwrapSandboxedProcessLauncherReleaseTest {
     assertThat(secondReturnedDuringTheRelease)
         .isFalse();
     assertThat(byTheFirst.get())
-        .isSameAs(unloadFailure);
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+            .containsExactly(SandboxResource.SESSION_FILES));
+    assertThat(byTheFirst.get()
+        .getSuppressed())
+        .containsExactly(unloadFailure);
     assertThat(byTheSecond.get())
         .isNull();
   }
@@ -1351,10 +1357,12 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void releaseWhoseProcessDestroyFailsStillStopsTheRelayAndProxyAndClosesTheSession(@TempDir Path scratch) throws IOException {
+  void releaseWhoseProcessDestroyFailsReportsItAndStillStopsTheRelayAndProxyAndClosesTheSession(@TempDir Path scratch)
+      throws IOException {
     AtomicInteger unloads = new AtomicInteger();
     List<Path> proxyPorts = new ArrayList<>();
     List<Integer> relayPorts = new ArrayList<>();
+    List<String> stopLines = new CopyOnWriteArrayList<>();
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
     IllegalStateException destroyFailure = new IllegalStateException("destroy refused");
 
@@ -1362,14 +1370,22 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         () -> new ForcedStubProcess(Optional.of(destroyFailure), true)), message -> {
           recordSocket(message, proxyPorts);
           recordPort(message, "control-plane relay started port=", relayPorts);
+          if (message.startsWith("the stop of sandboxed process")) {
+            stopLines.add(message);
+          }
           if (message.startsWith("sandboxed process started")) {
             throw startedFailure;
           }
         });
 
     assertThat(thrown)
-        .isSameAs(startedFailure)
-        .hasSuppressedException(destroyFailure);
+        .isSameAs(startedFailure);
+    assertThat(thrown.getSuppressed())
+        .isEmpty();
+    assertThat(stopLines)
+        .singleElement()
+        .satisfies(line -> assertThat(line)
+            .endsWith("failed, and its end was confirmed: " + destroyFailure));
     assertThat(proxyPorts)
         .singleElement()
         .satisfies(socket -> assertThat(accepts(socket))

@@ -172,7 +172,8 @@ class OsSandboxedProcessLauncherWiringTest {
         .toRealPath();
     SessionSocketDirectory abandoned = LauncherSessionDirectory.create(parent, new StubDirectoryAcl());
     MacOsSessionOwner owner = MacOsSessionOwner.create(abandoned.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
-        Duration.ofSeconds(1), _ -> {});
+        SandboxTimeouts.defaults()
+            .withGracefulShutdown(Duration.ofSeconds(1)), _ -> {});
     owner.enroll(42);
     owner.release();
     List<String> diagnostics = new CopyOnWriteArrayList<>();

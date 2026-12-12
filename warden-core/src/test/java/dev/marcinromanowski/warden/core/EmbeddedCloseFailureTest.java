@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -21,8 +22,9 @@ class EmbeddedCloseFailureTest {
     Path root = Files.createDirectory(temporary.resolve("session-root"));
     BwrapSessionLock lock = BwrapSessionLock.tryAcquire(root)
         .orElseThrow();
+    List<String> delivered = new CopyOnWriteArrayList<>();
     final BwrapSession session = new BwrapSession(root, lock, SandboxTimeouts.defaults(), BwrapSessions.REMOVED,
-        _ -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(_ -> {}));
+        _ -> SandboxEndScanOutcome.empty(), CloseDiagnostics.over(delivered::add));
     List<String> diagnostics = new ArrayList<>();
     final SandboxProxyServer proxy = SessionSocketTestSupport.proxy("embedded-close", diagnostics::add);
     StubProcess payload = new StubProcess();
@@ -39,7 +41,9 @@ class EmbeddedCloseFailureTest {
           .contains(terminal);
       Throwable failure = catchThrowable(process::close);
       assertThat(failure)
-          .isSameAs(primary);
+          .isNull();
+      assertThat(delivered)
+          .contains("the stop of sandboxed process pid=" + payload.pid() + " failed, and its end was confirmed: " + primary);
       assertThat(payload.forced)
           .isEqualTo(1);
       assertThat(diagnostics)

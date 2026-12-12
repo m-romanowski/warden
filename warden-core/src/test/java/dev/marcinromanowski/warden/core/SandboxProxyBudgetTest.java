@@ -54,7 +54,7 @@ class SandboxProxyBudgetTest {
   private static final ProxyFixedShare LAUNCHED = CurrentPlatform.current()
       .startsWith("linux") ? ProxyFixedShare.LINUX : ProxyFixedShare.MAC_OS;
   private static final int HELD_AT_LAUNCH = LAUNCHED == ProxyFixedShare.MAC_OS ? loopbackAddressesButThePrimary()
-      + HeldWildcards.ON_THIS_PLATFORM : 0;
+      + HeldBesideTheAddresses.ON_THIS_PLATFORM : 0;
   private static final long DEFAULT_NEED = ProxyBudgetLedger.descriptorsFor(SandboxLimits.DEFAULT_PROXY_CONNECTIONS, LAUNCHED,
       HELD_AT_LAUNCH);
   private static final long THREADS_NEEDED = ProxyBudgetLedger.threadsFor(SandboxLimits.DEFAULT_PROXY_THREADS, LAUNCHED);

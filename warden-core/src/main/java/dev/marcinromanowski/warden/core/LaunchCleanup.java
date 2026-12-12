@@ -1,10 +1,13 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.SandboxResource;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -30,6 +33,22 @@ final class LaunchCleanup {
     }
     restoreInterrupt(interrupted);
     throwIfPresent(first);
+  }
+
+  static Map<SandboxResource, Throwable> runEachTagged(List<TaggedStep> steps) {
+    Map<SandboxResource, Throwable> failures = new EnumMap<>(SandboxResource.class);
+    boolean interrupted = Thread.interrupted();
+    for (TaggedStep tagged : steps) {
+      try {
+        tagged.step()
+            .run();
+      } catch (Throwable stepFailure) {
+        failures.merge(tagged.resource(), stepFailure, LaunchCleanup::carried);
+      }
+      interrupted |= Thread.interrupted();
+    }
+    restoreInterrupt(interrupted);
+    return failures;
   }
 
   static void releaseOnto(Throwable launchFailure, Runnable... steps) {

@@ -80,7 +80,7 @@ class HeldAddressConnectOutcomeTest {
     System.out.println("HELD-CONNECT primary " + primaryOutcome + " closed port " + closedOutcome + " held " + heldAddresses);
 
     assertThat(heldAddresses)
-        .isEqualTo(held.size() + HeldWildcards.ON_THIS_PLATFORM);
+        .isEqualTo(held.size() + HeldBesideTheAddresses.ON_THIS_PLATFORM);
     assertThat(primaryOutcome)
         .startsWith("connected");
     assertThat(closedOutcome)

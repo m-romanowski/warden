@@ -3,10 +3,12 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndScanKind;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.nio.file.Files;
@@ -172,7 +174,7 @@ class BwrapSandboxedProcessVerdictTest {
   }
 
   @Test
-  void scanThatThrowsIsThrownByItsCloseAndAnyConcurrentCloseReadsItUnreadableAndReturns() throws Exception {
+  void scanThatThrowsSurfacesTheSessionFilesOnItsCloseAndAnyConcurrentCloseReadsItUnreadableAndReturns() throws Exception {
     IllegalStateException failure = new IllegalStateException("the scan failed");
     CountDownLatch scanning = new CountDownLatch(1);
     BwrapSandboxedProcess process = rig()
@@ -191,10 +193,14 @@ class BwrapSandboxedProcessVerdictTest {
     Throwable second = catchThrowable(process::close);
     releasing.join();
 
-    assertThat(first.get())
-        .isSameAs(failure);
     assertThat(second)
         .isNull();
+    assertThat(first.get())
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+            .containsExactly(SandboxResource.SESSION_FILES));
+    assertThat(first.get()
+        .getSuppressed())
+        .containsExactly(failure);
   }
 
   @Test
@@ -230,7 +236,7 @@ class BwrapSandboxedProcessVerdictTest {
   }
 
   @Test
-  void confirmedEndWhoseUnloadFailsThrowsThatFailureAndNoUnconfirmedEnd() {
+  void confirmedEndWhoseUnloadFailsThrowsTheSessionFilesCarryingThatFailureAndNoUnconfirmedEnd() {
     IllegalStateException unloadFailure = new IllegalStateException("the unload failed");
     BwrapSandboxedProcess process = rig()
         .unload(() -> {
@@ -241,7 +247,10 @@ class BwrapSandboxedProcessVerdictTest {
     Throwable thrown = catchThrowable(process::close);
 
     assertThat(thrown)
-        .isSameAs(unloadFailure);
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+            .containsExactly(SandboxResource.SESSION_FILES));
+    assertThat(thrown.getSuppressed())
+        .containsExactly(unloadFailure);
   }
 
   @Test
@@ -413,7 +422,7 @@ class BwrapSandboxedProcessVerdictTest {
   }
 
   @Test
-  void consumerThatClosesFromTheStopLineGetsItsOwnVerdictAndTheOuterCloseThrowsItsOwn() {
+  void consumerThatClosesFromTheStopLineGetsTheVerdictTheOuterCloseThrows() {
     AtomicReference<Throwable> inner = new AtomicReference<>();
     AtomicReference<BwrapSandboxedProcess> self = new AtomicReference<>();
     BwrapSandboxedProcess process = rig()
@@ -435,10 +444,7 @@ class BwrapSandboxedProcessVerdictTest {
             unconfirmed -> assertThat(unconfirmed.reason())
                 .isEqualTo(SandboxEndUnconfirmedReason.INIT_NOT_ENDED));
     assertThat(outer)
-        .isInstanceOf(SandboxEndUnconfirmedException.class)
-        .isNotSameAs(inner.get());
-    assertThat(outer.getSuppressed())
-        .contains(inner.get());
+        .isSameAs(inner.get());
   }
 
   @Test
@@ -621,7 +627,7 @@ class BwrapSandboxedProcessVerdictTest {
   }
 
   @Test
-  void wardenErrorWithStopFailureOnConfirmedEndCarriesItAndNothingCarriesTheErrorBack() {
+  void wardenErrorWithStopFailureOnConfirmedEndCarriesTheSessionFilesAndReportsTheStopFailure() {
     OutOfMemoryError error = new OutOfMemoryError("the unload failed");
     IllegalStateException stopFailure = new IllegalStateException("the forced destroy failed");
     BwrapSandboxedProcess process = rig()
@@ -636,9 +642,17 @@ class BwrapSandboxedProcessVerdictTest {
     assertThat(thrown)
         .isSameAs(error);
     assertThat(thrown.getSuppressed())
-        .containsExactly(stopFailure);
+        .singleElement()
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> {
+          assertThat(incomplete.resources())
+              .containsExactly(SandboxResource.SESSION_FILES);
+          assertThat(incomplete.getSuppressed())
+              .isEmpty();
+        });
     assertThat(stopFailure.getSuppressed())
         .isEmpty();
+    assertThat(delivered)
+        .contains("the stop of sandboxed process pid=0 failed, and its end was confirmed: " + stopFailure);
   }
 
   @Test

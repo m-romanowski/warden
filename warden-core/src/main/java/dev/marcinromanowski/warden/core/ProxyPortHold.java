@@ -30,12 +30,16 @@ final class ProxyPortHold implements AutoCloseable {
 
   private final List<ServerConnector> listening;
   private final List<SocketChannel> bound;
-  private final List<HeldWildcard> wildcards;
+  private final List<HeldAddress> addresses;
+  private final List<HeldAddress> wildcards;
+  private final List<HeldDescriptor> listenerCopy;
 
-  private ProxyPortHold(List<ServerConnector> listening, List<SocketChannel> bound, List<HeldWildcard> wildcards) {
+  private ProxyPortHold(List<ServerConnector> listening, ProxyPortHolds holds) {
     this.listening = List.copyOf(listening);
-    this.bound = List.copyOf(bound);
-    this.wildcards = List.copyOf(wildcards);
+    this.bound = List.copyOf(holds.bound);
+    this.addresses = List.copyOf(holds.addresses);
+    this.wildcards = List.copyOf(holds.wildcards);
+    this.listenerCopy = List.copyOf(holds.listenerCopy);
   }
 
   static ProxyPortHold open(Server server, InetAddress primary, HttpConnectionFactory factory, long idleTimeoutMillis) {
@@ -79,33 +83,38 @@ final class ProxyPortHold implements AutoCloseable {
     targets.wildcards()
         .link();
     String lastTaken = "";
+    WildcardHolds through = targets.wildcards();
     for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
-      List<SocketChannel> bound = new ArrayList<>();
-      List<HeldWildcard> wildcards = new ArrayList<>();
+      ProxyPortHolds holds = new ProxyPortHolds();
       ServerConnector listening = listeningOn(server, primary, portForAttempt.applyAsInt(attempt), factory, idleTimeoutMillis);
       int port = listening.getLocalPort();
       InetAddress trying = primary;
       try {
         for (InetAddress other : targets.otherLoopback()) {
           trying = other;
-          bound.add(heldWithoutListening(other, port));
+          if (through.holdsEveryAddress()) {
+            holds.addresses.add(through.holdAddress(other, port));
+          } else {
+            holds.bound.add(heldWithoutListening(other, port));
+          }
         }
         for (InetAddress other : targets.offLoopback()) {
           trying = other;
-          boundWithoutListening(other, port, bound);
+          heldOffLoopback(through, other, port, holds);
         }
-        for (InetAddress wildcard : targets.wildcards()
-            .addresses()) {
+        for (InetAddress wildcard : through.addresses()) {
           trying = wildcard;
-          wildcards.add(targets.wildcards()
-              .hold(wildcard, port));
+          holds.wildcards.add(through.hold(wildcard, port));
         }
-        return new ProxyPortHold(List.of(listening), bound, wildcards);
+        if (through.holdsEveryAddress()) {
+          holds.listenerCopy.add(through.copyOfListener(primary, port));
+        }
+        return new ProxyPortHold(List.of(listening), holds);
       } catch (IOException taken) {
         lastTaken = trying.getHostAddress();
-        releaseAll(listening, bound, wildcards);
+        releaseAll(listening, holds);
       } catch (RuntimeException refused) {
-        releaseAll(listening, bound, wildcards);
+        releaseAll(listening, holds);
         throw refused;
       }
     }
@@ -136,21 +145,31 @@ final class ProxyPortHold implements AutoCloseable {
   }
 
   int held() {
-    return bound.size() + wildcards.size();
+    return bound.size() + addresses.size() + wildcards.size() + listenerCopy.size();
   }
 
   List<SocketChannel> heldChannels() {
     return bound;
   }
 
-  List<HeldWildcard> heldWildcards() {
+  List<HeldAddress> heldAddresses() {
+    return addresses;
+  }
+
+  List<HeldDescriptor> listenerCopy() {
+    return listenerCopy;
+  }
+
+  List<HeldAddress> heldWildcards() {
     return wildcards;
   }
 
   @Override
   public void close() {
     closeAll(bound);
+    closeAll(addresses);
     closeAll(wildcards);
+    closeAll(listenerCopy);
   }
 
   static List<InetAddress> addresses(boolean loopback) {
@@ -200,9 +219,13 @@ final class ProxyPortHold implements AutoCloseable {
     }
   }
 
-  private static void boundWithoutListening(InetAddress address, int port, List<SocketChannel> bound) throws IOException {
+  private static void heldOffLoopback(WildcardHolds through, InetAddress address, int port, ProxyPortHolds holds) throws IOException {
     try {
-      bound.add(heldWithoutListening(address, port));
+      if (through.holdsEveryAddress()) {
+        holds.addresses.add(through.holdAddress(address, port));
+      } else {
+        holds.bound.add(heldWithoutListening(address, port));
+      }
     } catch (IOException taken) {
       if (bindsAtAll(address)) {
         throw taken;
@@ -238,10 +261,12 @@ final class ProxyPortHold implements AutoCloseable {
     return connector;
   }
 
-  private static void releaseAll(ServerConnector listening, List<SocketChannel> bound, List<HeldWildcard> wildcards) {
+  private static void releaseAll(ServerConnector listening, ProxyPortHolds holds) {
+    closeAll(holds.listenerCopy);
     listening.close();
-    closeAll(bound);
-    closeAll(wildcards);
+    closeAll(holds.bound);
+    closeAll(holds.addresses);
+    closeAll(holds.wildcards);
   }
 
   private static void closeAll(List<? extends Closeable> held) {

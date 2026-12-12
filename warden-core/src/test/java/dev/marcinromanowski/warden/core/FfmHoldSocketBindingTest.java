@@ -20,6 +20,7 @@ class FfmHoldSocketBindingTest {
 
   private static final FfmHoldSocketBinding BINDING = FfmHoldSocketBinding.link();
   private static final int ADDRESS_IN_USE = -48;
+  private static final int NOT_OPEN = 1 << 20;
 
   @ParameterizedTest
   @CsvSource({"true, IPV6_V6ONLY, 1", "true, SO_REUSEADDR, 4", "true, SO_REUSEPORT, 512", "false, SO_REUSEADDR, 4",
@@ -94,6 +95,85 @@ class FfmHoldSocketBindingTest {
 
       assertThat(bound)
           .isEqualTo(ADDRESS_IN_USE);
+    }
+  }
+
+  @Test
+  void opensEverySocketCloseOnExec() {
+    int descriptor = BINDING.open(false);
+    try {
+      assertThat(descriptor)
+          .isNotNegative();
+      assertThat(BINDING.closeOnExec(descriptor))
+          .isTrue();
+    } finally {
+      BINDING.close(descriptor);
+    }
+  }
+
+  @Test
+  void bindsaSpecificAddressSoaListenerCannotTakeItsPort() throws IOException {
+    InetAddress loopback = InetAddress.ofLiteral("127.0.0.1");
+    int descriptor = BINDING.open(false);
+    try {
+      int bound = BINDING.bindAddress(descriptor, loopback, 0);
+
+      assertThat(bound)
+          .isZero();
+    } finally {
+      BINDING.close(descriptor);
+    }
+  }
+
+  @Test
+  void copiesThisJvmsOwnListenerAsaSocketNamingTheSameKernelSocket() throws IOException {
+    InetAddress loopback = InetAddress.ofLiteral("127.0.0.1");
+    try (ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.INET)) {
+      listener.bind(new InetSocketAddress(loopback, 0));
+      InetSocketAddress bound = (InetSocketAddress) listener.getLocalAddress();
+      int port = bound.getPort();
+
+      try (HeldDescriptor copy = ListenerDiscovery.copyOf(BINDING, ProcessHandle.current()
+          .pid(), loopback, port)) {
+        assertThat(BINDING.fileType(copy.descriptor()))
+            .isEqualTo(ListenerDiscovery.SOCKET_FILE);
+        assertThat(BINDING.closeOnExec(copy.descriptor()))
+            .isTrue();
+      }
+    }
+  }
+
+  @Test
+  void namesTheErrnoOfaDescriptorThisJvmDoesNotHold() {
+    SocketAnswer answer = BINDING.socketOf(ProcessHandle.current()
+        .pid(), NOT_OPEN);
+
+    assertThat(answer.errno())
+        .isEqualTo(ListenerDiscovery.EBADF);
+  }
+
+  @Test
+  void readsTheLocalPortAndListeningStateOfThisJvmsListener() throws IOException {
+    InetAddress loopback = InetAddress.ofLiteral("127.0.0.1");
+    try (ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.INET)) {
+      listener.bind(new InetSocketAddress(loopback, 0));
+      InetSocketAddress bound = (InetSocketAddress) listener.getLocalAddress();
+      int port = bound.getPort();
+      long pid = ProcessHandle.current()
+          .pid();
+      List<String> listening = BINDING.listDescriptors(pid, 4096)
+          .descriptors()
+          .stream()
+          .filter(listed -> listed.type() == ListenerDiscovery.SOCKET_DESCRIPTOR)
+          .map(listed -> BINDING.socketOf(pid, listed.descriptor()))
+          .flatMap(answer -> answer.facts()
+              .stream())
+          .filter(facts -> facts.listensAt(loopback, port))
+          .map(facts -> facts.localPort() + " " + facts.kind())
+          .toList();
+
+      assertThat(listening)
+          .containsExactly(port + " " + ListenerDiscovery.TCP_KIND);
     }
   }
 

@@ -48,7 +48,7 @@ class ProxyIdleShareTest {
         }
       }
     }
-    final int held = loopback - 1 + elsewhere + HeldWildcards.ON_THIS_PLATFORM;
+    final int held = loopback - 1 + elsewhere + HeldBesideTheAddresses.ON_THIS_PLATFORM;
     final int clientSide = (CONNECT_HANDLER_SELECTORS + SandboxProxyServer.CLIENT_SELECTORS) * KQUEUE_SELECTOR_DESCRIPTORS;
     final int listener = SandboxProxyServer.ACCEPTORS + SandboxProxyServer.SELECTORS * KQUEUE_SELECTOR_DESCRIPTORS;
     try (SandboxProxyServer warm = start(primary)) {

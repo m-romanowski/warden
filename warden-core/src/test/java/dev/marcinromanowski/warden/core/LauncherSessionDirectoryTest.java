@@ -23,11 +23,33 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class LauncherSessionDirectoryTest {
 
+  private static final String NATIVE_ACCESS_REFUSAL = "warden reads the launching process's uid through the foreign function"
+      + " API, to check who owns its session directory, and needs native access, which this JVM does not grant it. Start the JVM"
+      + " with --enable-native-access=ALL-UNNAMED. It is needed under --illegal-native-access=allow too, which grants no access"
+      + " warden can see. An executable jar may declare Enable-Native-Access: ALL-UNNAMED in its manifest instead, and a module"
+      + " layer you create can grant it with ModuleLayer.Controller.enableNativeAccess.";
+
   @TempDir
   private Path temporary;
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({"-Dsession.directory=plain,false", "--illegal-native-access=allow,false", "--enable-native-access=ALL-UNNAMED,true"})
+  void theSessionDirectoryRefusesWithoutNativeAccessBeforeItsFirstRestrictedCall(String started, boolean granted)
+      throws IOException {
+    Path root = temporary.toRealPath();
+    var result = TestProcesses.run(List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+        .toString(), started, "-cp", System.getProperty("java.class.path"), SessionDirectoryNativeAccessMain.class.getName(),
+        root.toString()));
+
+    assertThat("exit " + result.exitCode() + "\n" + result.output())
+        .isEqualTo(String.join("\n", "exit 0", "native access before " + granted, granted ? "made" : "refused " + NATIVE_ACCESS_REFUSAL,
+            "swept " + granted, "native access after " + granted, "sessions 0") + "\n");
+  }
 
   @Test
   void unsignedOwnerUidsUseTheFullThirtyTwoBitRange() {

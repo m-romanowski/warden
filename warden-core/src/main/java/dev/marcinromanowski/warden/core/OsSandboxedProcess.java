@@ -6,6 +6,7 @@ import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -21,7 +22,7 @@ final class OsSandboxedProcess implements SandboxedProcess {
   private final Path profilePath;
   private final Optional<SessionSocketDirectory> socketDirectory;
   private final Optional<URI> resolvedControlPlaneUri;
-  private final Consumer<String> diagnostics;
+  private final SessionSinkRouter diagnostics;
   private final Supplier<PortListeners> portListeners;
   private final SandboxTimeouts timeouts;
   private final ProxyReservation reservation;
@@ -38,8 +39,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
       SandboxTimeouts timeouts,
       Supplier<PortListeners> portListeners
   ) {
-    this(process, proxy, new SeatbeltSessionFiles(profilePath, Optional.empty()), controlPlaneUri, diagnostics, timeouts,
-        portListeners);
+    this(process, proxy, new SeatbeltSessionFiles(profilePath, Optional.empty()), controlPlaneUri, SessionSinkRouter.over(diagnostics),
+        timeouts, portListeners);
   }
 
   private OsSandboxedProcess(
@@ -47,7 +48,7 @@ final class OsSandboxedProcess implements SandboxedProcess {
       ReservedProxy proxy,
       SeatbeltSessionFiles files,
       Optional<URI> controlPlaneUri,
-      Consumer<String> diagnostics,
+      SessionSinkRouter diagnostics,
       SandboxTimeouts timeouts,
       Supplier<PortListeners> portListeners
   ) {
@@ -68,7 +69,7 @@ final class OsSandboxedProcess implements SandboxedProcess {
   }
 
   static OsSandboxedProcess inSession(Process process, ReservedProxy proxy, SeatbeltSessionFiles files, Optional<URI> controlPlaneUri,
-      Consumer<String> diagnostics, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
+      SessionSinkRouter diagnostics, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
     return new OsSandboxedProcess(process, proxy, files, controlPlaneUri, diagnostics, timeouts, portListeners);
   }
 
@@ -118,6 +119,10 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void destroyForcibly() {
+    whileClaimed(this::forceTheTree);
+  }
+
+  private void forceTheTree() {
     signals.killing();
     if (process instanceof MacOsSessionProcess session) {
       LaunchCleanup.runEach(
@@ -160,7 +165,23 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void close() {
-    release.run(this::release);
+    whileClaimed(() -> release.run(this::release));
+  }
+
+  private void whileClaimed(Runnable run) {
+    diagnostics.claim();
+    Throwable thrown = null;
+    try {
+      run.run();
+    } catch (Throwable failure) {
+      thrown = failure;
+    }
+    List<Throwable> delivered = diagnostics.release();
+    Throwable first = thrown == null && !delivered.isEmpty() ? delivered.getFirst() : thrown;
+    delivered.stream()
+        .filter(failure -> failure != first)
+        .forEach(failure -> LaunchCleanup.suppressOnto(first, failure));
+    LaunchCleanup.throwIfPresent(first);
   }
 
   Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard() {
