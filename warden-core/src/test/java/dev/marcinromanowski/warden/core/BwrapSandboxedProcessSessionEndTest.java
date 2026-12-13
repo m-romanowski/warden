@@ -115,7 +115,8 @@ class BwrapSandboxedProcessSessionEndTest {
 
   @Test
   void waitForWithTheLongestMillisecondTimeoutReturnsOnceTheSessionHasEnded() throws Exception {
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited(0), NoNamespace.end(), TestReservations.unbudgeted(proxy),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(exited(0)),
+        NoNamespace.end(), TestReservations.unbudgeted(proxy),
         Optional.empty(), session(),
         Optional.empty(), OuterWatch.of(ProcFsView.onThisHost()));
 
@@ -125,7 +126,8 @@ class BwrapSandboxedProcessSessionEndTest {
 
   @Test
   void waitForOfThreeHundredYearsReturnsOnceTheSessionHasEnded() throws Exception {
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited(0), NoNamespace.end(), TestReservations.unbudgeted(proxy),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(exited(0)),
+        NoNamespace.end(), TestReservations.unbudgeted(proxy),
         Optional.empty(), session(),
         Optional.empty(), OuterWatch.of(ProcFsView.onThisHost()));
 
@@ -137,7 +139,7 @@ class BwrapSandboxedProcessSessionEndTest {
   void unboundedWaitForWhileTheOuterRunsAndTheInitIsGoneWaitsForTheOuter() throws Exception {
     Process outer = TestProcesses.start(List.of("/bin/sleep", "1"));
     started.add(outer);
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(outer, NoNamespace.end(), TestReservations.unbudgeted(proxy),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(outer), NoNamespace.end(), TestReservations.unbudgeted(proxy),
         Optional.empty(), session(),
         Optional.empty(), OuterWatch.of(ProcFsView.onThisHost()));
 
@@ -201,7 +203,8 @@ class BwrapSandboxedProcessSessionEndTest {
 
   private BwrapSandboxedProcess process(Process outer, AtomicReference<PollOutcome> init, List<String> events) {
     SessionEnd end = NoNamespace.endOf(new FakeInitPidfd(events, init::get, () -> KillAnswer.SENT));
-    return new BwrapSandboxedProcess(outer, end, TestReservations.unbudgeted(proxy), Optional.empty(), session(), Optional.empty(),
+    return new BwrapSandboxedProcess(OuterProcess.of(outer),
+        end, TestReservations.unbudgeted(proxy), Optional.empty(), session(), Optional.empty(),
         OuterWatch.of(ProcFsView.onThisHost()));
   }
 

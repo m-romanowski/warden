@@ -12,6 +12,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -26,6 +27,7 @@ final class NetworkDecisions implements AutoCloseable {
   private final String attributionHint;
   private final LongSupplier order;
   private final ExecutorService askThreads = Executors.newVirtualThreadPerTaskExecutor();
+  private final Executor onAskThreads = this::onAnAskThread;
   private final Set<CompletableFuture<Decision>> pendingDecisions = ConcurrentHashMap.newKeySet();
   private final Set<CompletableFuture<Decision>> pendingAnswers = ConcurrentHashMap.newKeySet();
   private volatile boolean closed;
@@ -101,7 +103,16 @@ final class NetworkDecisions implements AutoCloseable {
     }
     pending(pendingAnswers, answer, NetworkDecisions::cancel)
         .whenComplete((answered, failure) -> decision.complete(failure == null && answered != null ? answered : Decision.DENY));
-    decision.whenComplete((decided, failure) -> cancel(answer));
+    decision.whenCompleteAsync((decided, failure) -> cancel(answer), onAskThreads);
+  }
+
+  private void onAnAskThread(Runnable step) {
+    try {
+      askThreads.execute(step);
+    } catch (RejectedExecutionException closed) {
+      Thread.ofVirtual()
+          .start(step);
+    }
   }
 
   private CompletableFuture<Decision> pending(
@@ -133,8 +144,13 @@ final class NetworkDecisions implements AutoCloseable {
       }
     }
     closed = true;
-    pendingAnswers.forEach(NetworkDecisions::cancel);
-    pendingDecisions.forEach(NetworkDecisions::deny);
-    askThreads.shutdownNow();
+    onAnAskThread(() -> {
+      try {
+        pendingAnswers.forEach(NetworkDecisions::cancel);
+        pendingDecisions.forEach(NetworkDecisions::deny);
+      } finally {
+        askThreads.shutdownNow();
+      }
+    });
   }
 }

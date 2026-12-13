@@ -13,12 +13,14 @@ import java.util.function.Supplier;
 final class SessionStart {
 
   private final Supplier<Process> start;
+  private final Function<Process, BackendExit> exits;
   private final CompletableFuture<Process> outcome = new CompletableFuture<>();
-  private final CompletableFuture<Optional<Process>> ended = new CompletableFuture<>();
+  private final CompletableFuture<Optional<BackendExit>> ended = new CompletableFuture<>();
   private boolean begun;
 
-  SessionStart(Supplier<Process> start) {
+  SessionStart(Supplier<Process> start, Function<Process, BackendExit> exits) {
     this.start = start;
+    this.exits = exits;
   }
 
   void run() {
@@ -29,17 +31,27 @@ final class SessionStart {
       }
       begun = true;
     }
-    Optional<Process> abandoned = Optional.empty();
+    Optional<BackendExit> abandoned = Optional.empty();
+    Throwable unread = null;
     try {
       Process process = start.get();
       if (!outcome.complete(process)) {
-        abandoned = Optional.of(process);
-        ProcessTree.destroyTreeForcibly(process);
+        try {
+          abandoned = Optional.of(exits.apply(process));
+        } catch (Throwable failure) {
+          unread = failure;
+          throw failure;
+        }
+        ProcessTree.destroyTreeForcibly(abandoned.orElseThrow());
       }
     } catch (Throwable failure) {
       outcome.completeExceptionally(failure);
     } finally {
-      ended.complete(abandoned);
+      if (unread != null) {
+        ended.completeExceptionally(unread);
+      } else {
+        ended.complete(abandoned);
+      }
     }
   }
 
@@ -47,7 +59,7 @@ final class SessionStart {
     return outcome.get(wait.toNanos(), TimeUnit.NANOSECONDS);
   }
 
-  CompletionStage<Optional<Process>> ended() {
+  CompletionStage<Optional<BackendExit>> ended() {
     return ended;
   }
 

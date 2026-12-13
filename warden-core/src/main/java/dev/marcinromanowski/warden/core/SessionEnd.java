@@ -24,7 +24,7 @@ final class SessionEnd {
     return init.kill();
   }
 
-  boolean awaitEnd(Process outer) {
+  boolean awaitEnd(BackendExit outer) {
     return init.awaitEnd(END_BOUND, outer);
   }
 

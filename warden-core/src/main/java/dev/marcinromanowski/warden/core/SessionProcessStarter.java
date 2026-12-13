@@ -46,7 +46,11 @@ final class SessionProcessStarter {
   }
 
   Process start(Supplier<Process> start) {
-    SessionStart request = new SessionStart(start);
+    return start(start, outer -> BwrapSandboxedProcessLauncher.exitAfterTheStart(outer, FfmPidfdBinding::link));
+  }
+
+  Process start(Supplier<Process> start, Function<Process, BackendExit> exits) {
+    SessionStart request = new SessionStart(start, exits);
     waiting.add(request);
     long deadline = System.nanoTime() + bound.toNanos();
     boolean interrupted = false;

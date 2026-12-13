@@ -15,14 +15,20 @@ final class ScriptedProcess extends Process {
   final AtomicInteger walks = new AtomicInteger();
   private final Supplier<Stream<ProcessHandle>> descendants;
   private final BooleanSupplier aliveUntilKilled;
+  private final Runnable onKill;
 
   ScriptedProcess(boolean aliveAtFirst, Supplier<Stream<ProcessHandle>> descendants) {
     this(() -> aliveAtFirst, descendants);
   }
 
   ScriptedProcess(BooleanSupplier aliveUntilKilled, Supplier<Stream<ProcessHandle>> descendants) {
+    this(aliveUntilKilled, descendants, () -> {});
+  }
+
+  ScriptedProcess(BooleanSupplier aliveUntilKilled, Supplier<Stream<ProcessHandle>> descendants, Runnable onKill) {
     this.aliveUntilKilled = aliveUntilKilled;
     this.descendants = descendants;
+    this.onKill = onKill;
   }
 
   @Override
@@ -71,6 +77,7 @@ final class ScriptedProcess extends Process {
   @Override
   public Process destroyForcibly() {
     killed.incrementAndGet();
+    onKill.run();
     return this;
   }
 

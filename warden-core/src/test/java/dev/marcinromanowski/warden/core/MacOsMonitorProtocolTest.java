@@ -3,9 +3,11 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.EmbeddedTerminalState;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.TerminalMode;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,6 +15,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -207,11 +210,9 @@ class MacOsMonitorProtocolTest {
 
   @Test
   void monitorNoticeReachesTheDiagnosticsAndRefusesNeitherTheNextGroupSignalNorTheClose() throws Exception {
-    MacOsSessionProcess process = startFixture("notice");
     List<String> reported = new CopyOnWriteArrayList<>();
+    MacOsSessionProcess process = startFixture("notice", MonitorEnrollment.of(_ -> {}, reported::add));
     try {
-      process.reportNoticesTo(reported::add);
-
       assertThat(process.signalGroup("-0"))
           .isTrue();
       assertThatCode(process::finish)
@@ -229,6 +230,50 @@ class MacOsMonitorProtocolTest {
     assertThatThrownBy(() -> startFixture("bad-mode"))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("owner-only FIFO");
+  }
+
+  @Test
+  void failedMonitorStartNeverCallsTheBackendsProcess() throws Exception {
+    Path fixture = temporary.resolve("protocol-monitor.pl");
+    try (var source = getClass()
+        .getResourceAsStream("/unix-sockets/protocol-monitor.pl")) {
+      Files.copy(source, fixture);
+    }
+    AtomicReference<Process> started = new AtomicReference<>();
+    AtomicReference<ConsumersBackend> backend = new AtomicReference<>();
+    List<Throwable> thrown = new CopyOnWriteArrayList<>();
+    Thread start = Thread.ofPlatform()
+        .daemon()
+        .start(() -> thrown.add(catchThrowable(() -> MacOsSessionControl.start(TestProcesses.builder(List.of("/bin/true")),
+            Files.createDirectories(temporary.resolve("ws-protocol")), Duration.ofSeconds(3), prepared -> {
+              String endpoint = prepared.command()
+                  .get(3);
+              prepared.command(List.of("/usr/bin/perl", fixture.toString(), endpoint, "bad-mode"));
+              started.set(TestProcesses.startBuilder(prepared));
+              backend.set(new ConsumersBackend(started.get()));
+              TerminalBackendProcess monitor = new TerminalBackendProcess(backend.get());
+              backend.get()
+                  .blockFromNowOn();
+              return monitor;
+            }, TerminalMode.NONE, _ -> {}, _ -> BackendExit.of(started.get())))));
+    try {
+      assertThat(start.join(Duration.ofSeconds(20)))
+          .isTrue();
+      assertThat(thrown)
+          .singleElement()
+          .isInstanceOf(SandboxEstablishmentException.class);
+      assertThat(backend.get()
+          .calls())
+          .isEmpty();
+      assertThat(started.get()
+          .waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+    } finally {
+      backend.get()
+          .unblock();
+      started.get()
+          .destroyForcibly();
+    }
   }
 
   @ParameterizedTest
@@ -312,6 +357,10 @@ class MacOsMonitorProtocolTest {
   }
 
   private MacOsSessionProcess startFixture(String mode) throws Exception {
+    return startFixture(mode, _ -> {});
+  }
+
+  private MacOsSessionProcess startFixture(String mode, java.util.function.LongConsumer enrollment) throws Exception {
     Path fixture = temporary.resolve("protocol-monitor.pl");
     try (var source = getClass()
         .getResourceAsStream("/unix-sockets/protocol-monitor.pl")) {
@@ -323,7 +372,7 @@ class MacOsMonitorProtocolTest {
               .get(3);
           prepared.command(List.of("/usr/bin/perl", fixture.toString(), endpoint, mode));
           return TestProcesses.startBuilder(prepared);
-        });
+        }, TerminalMode.NONE, enrollment);
     return (MacOsSessionProcess) process;
   }
 }

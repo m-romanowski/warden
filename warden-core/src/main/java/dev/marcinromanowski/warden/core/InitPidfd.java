@@ -22,12 +22,12 @@ interface InitPidfd {
     return poll() == PollOutcome.READABLE;
   }
 
-  default boolean awaitEnd(Duration bound, Process outer) {
+  default boolean awaitEnd(Duration bound, BackendExit outer) {
     long deadline = System.nanoTime() + bound.toNanos();
     boolean interrupted = false;
     try {
       while (true) {
-        if (ended() && !outer.isAlive()) {
+        if (ended() && outer.ended()) {
           return true;
         }
         if (System.nanoTime() - deadline >= 0) {

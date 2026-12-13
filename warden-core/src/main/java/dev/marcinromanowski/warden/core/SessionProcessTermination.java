@@ -8,24 +8,41 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 final class SessionProcessTermination {
-  private final Process process;
+  private final BackendExit backend;
+  private final MacOsSessionProcess session;
   private final Duration grace;
   private boolean interrupted;
   private Throwable failure;
   private boolean groupFailed;
 
-  private SessionProcessTermination(Process process, Duration grace) {
-    this.process = process;
+  private SessionProcessTermination(BackendExit backend, MacOsSessionProcess session, Duration grace) {
+    this.backend = backend;
+    this.session = session;
     this.grace = grace;
   }
 
   static void stop(Process process, Duration grace) {
-    SessionProcessTermination termination = new SessionProcessTermination(process, grace);
+    if (process instanceof MacOsSessionProcess started) {
+      stop(started, grace);
+      return;
+    }
+    stop(BackendExit.of(process), grace);
+  }
+
+  static void stop(MacOsSessionProcess session, Duration grace) {
+    run(new SessionProcessTermination(session.exitRead(), session, grace));
+  }
+
+  static void stop(BackendExit backend, Duration grace) {
+    run(new SessionProcessTermination(backend, null, grace));
+  }
+
+  private static void run(SessionProcessTermination termination) {
     termination.interrupted = Thread.interrupted();
     try {
-      ResourceCleanup.runAll(termination::stop, () -> {
-        if (process instanceof MacOsSessionProcess session) {
-          session.finish();
+      ResourceCleanup.runAll(termination::terminate, () -> {
+        if (termination.session != null) {
+          termination.session.finish();
         }
       });
     } finally {
@@ -36,7 +53,7 @@ final class SessionProcessTermination {
     }
   }
 
-  private void stop() {
+  private void terminate() {
     Set<ProcessHandle> observed = new LinkedHashSet<>();
     discoverInitiallyInto(observed);
     terminateKnownProcesses(observed);
@@ -48,23 +65,27 @@ final class SessionProcessTermination {
     }
   }
 
+  private boolean backendRunning() {
+    return !backend.ended();
+  }
+
   private void terminateKnownProcesses(Set<ProcessHandle> observed) {
-    if (!possiblyAlive(process::isAlive) && observed.isEmpty()) {
+    if (!possiblyAlive(this::backendRunning) && observed.isEmpty()) {
       return;
     }
-    if (process instanceof MacOsSessionProcess session) {
+    if (session != null) {
       attempt(session::resumeEmbeddedBeforeTermination);
     }
     long gracefulDeadline = System.nanoTime() + grace.toNanos();
     observed.forEach(handle -> signalKnownHandle(handle, false));
     allowParentToReap(observed, gracefulDeadline);
     discoverInto(observed);
-    if (possiblyAlive(process::isAlive)) {
-      attempt(process::destroy);
+    if (possiblyAlive(this::backendRunning)) {
+      attempt(() -> backend.signal(BackendSignal.TERM));
     }
     awaitTermination(observed, false, gracefulDeadline);
     discoverInto(observed);
-    if (process instanceof MacOsSessionProcess session) {
+    if (session != null) {
       attempt(() -> signalGroup(session, "-KILL"));
     }
     awaitTermination(observed, true, System.nanoTime() + grace.toNanos());
@@ -75,7 +96,7 @@ final class SessionProcessTermination {
   }
 
   private void discoverInitiallyInto(Set<ProcessHandle> observed) {
-    if (!(process instanceof MacOsSessionProcess session)) {
+    if (session == null) {
       discoverInto(observed);
       return;
     }
@@ -85,7 +106,7 @@ final class SessionProcessTermination {
 
   private void allowParentToReap(Set<ProcessHandle> observed, long gracefulDeadline) {
     long deadline = Math.min(gracefulDeadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100));
-    while (possiblyAlive(process::isAlive) && observed.stream()
+    while (possiblyAlive(this::backendRunning) && observed.stream()
         .anyMatch(handle -> possiblyAlive(handle::isAlive)) && System.nanoTime() < deadline) {
       pause(deadline - System.nanoTime());
     }
@@ -109,7 +130,7 @@ final class SessionProcessTermination {
         groupAlive = probeGroup(force);
         nextHandlePoll = now + TimeUnit.MILLISECONDS.toNanos(5);
       }
-      if (!possiblyAlive(process::isAlive) && !descendantsAlive && !groupAlive) {
+      if (!possiblyAlive(this::backendRunning) && !descendantsAlive && !groupAlive) {
         return;
       }
       long remaining = deadline - System.nanoTime();
@@ -129,7 +150,7 @@ final class SessionProcessTermination {
   }
 
   private boolean probeGroup(boolean force) {
-    if (!force || groupFailed || !(process instanceof MacOsSessionProcess session)) {
+    if (!force || groupFailed || session == null) {
       return false;
     }
     boolean[] exists = {false};
@@ -158,8 +179,8 @@ final class SessionProcessTermination {
 
   private void forceObservedProcesses(Set<ProcessHandle> observed) {
     observed.forEach(handle -> signalKnownHandle(handle, true));
-    if (possiblyAlive(process::isAlive)) {
-      attempt(process::destroyForcibly);
+    if (possiblyAlive(this::backendRunning)) {
+      attempt(() -> backend.signal(BackendSignal.KILL));
     }
   }
 
@@ -206,10 +227,10 @@ final class SessionProcessTermination {
   }
 
   private List<ProcessHandle> descendants() {
-    if (process instanceof MacOsSessionProcess session) {
+    if (session != null) {
       return session.payloadDescendants();
     }
-    return process.descendants()
+    return backend.descendants()
         .toList();
   }
 }

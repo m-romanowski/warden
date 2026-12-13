@@ -31,7 +31,8 @@ class BwrapCloseInterruptionTest {
     SandboxProxyServer proxy = SessionSocketTestSupport.proxy("linux-close", _ -> {});
     StubProcess payload = new StubProcess();
     payload.alive = false;
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(payload, NoNamespace.end(), TestReservations.unbudgeted(proxy),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(payload),
+        NoNamespace.end(), TestReservations.unbudgeted(proxy),
         Optional.empty(), session, Optional.empty(), OuterWatch.of(new ChildlessView()));
     try {
       if (interrupted) {

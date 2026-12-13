@@ -23,7 +23,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -272,28 +271,29 @@ class LinuxEmbeddedGateEnforcementTest {
   }
 
   @Test
-  void closeCalledByTheEmbeddedProcessInsideItsOwnCloseThrowsAndTheOuterCloseStillEndsTheSession() throws Exception {
+  void closeOnAnEmbeddedSessionNeverCallsTheBackendsProcessAndConfirms() throws Exception {
     Path root = root("reentrant");
-    AtomicReference<SandboxedProcess> self = new AtomicReference<>();
-    List<Throwable> inner = new CopyOnWriteArrayList<>();
+    AtomicReference<ConsumersBackend> consumers = new AtomicReference<>();
     Path trapped = root.resolve("trapped");
-    SandboxedProcess process = launch(root, "plain", List.of(SHELL.toString(), "-c",
+    final SandboxedProcess process = launch(root, "plain", List.of(SHELL.toString(), "-c",
             "trap '' TERM; echo trapped > \"$0\"; while :; do sleep 1; done", trapped.toString()),
-        builder -> builder.embeddedTerminal(launch -> new ForcedDestroyRefusedOnce(backend(root, "plain", launch),
-            () -> inner.add(catchThrowable(() -> self.get()
-                .close())))));
-    self.set(process);
+        builder -> builder.embeddedTerminal(launch -> {
+          consumers.set(new ConsumersBackend(backend(root, "plain", launch)));
+          return consumers.get();
+        }));
     await(() -> Files.exists(trapped));
     assertThat(trapped)
         .exists();
 
+    consumers.get()
+        .recordFromNowOn();
     Throwable outer = catchThrowable(process::close);
-    System.out.println("OBSERVED inner " + inner + " outer " + outer);
+    System.out.println("OBSERVED calls " + consumers.get()
+        .calls() + " outer " + outer);
 
-    assertThat(inner)
-        .singleElement()
-        .isInstanceOfSatisfying(IllegalStateException.class, refused -> assertThat(refused)
-            .hasMessageStartingWith("warden cannot close sandboxed process pid=" + process.pid() + " from inside its own close"));
+    assertThat(consumers.get()
+        .calls())
+        .isEmpty();
     assertThat(outer)
         .isNull();
     assertThat(process.isAlive())

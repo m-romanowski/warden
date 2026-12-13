@@ -34,7 +34,8 @@ class EmbeddedCloseFailureTest {
     var terminal = new ManagedEmbeddedTerminal(() -> EmbeddedTerminalState.STOPPED, () -> {
       throw primary;
     }, payload::isAlive);
-    var process = new BwrapSandboxedProcess(payload, NoNamespace.end(), TestReservations.unbudgeted(proxy), Optional.empty(), session,
+    var process = new BwrapSandboxedProcess(OuterProcess.of(payload),
+        NoNamespace.end(), TestReservations.unbudgeted(proxy), Optional.empty(), session,
         Optional.empty(), new OuterWatch(new ChildlessView(), Optional.of(terminal)));
     try {
       assertThat(process.embeddedTerminalControl())

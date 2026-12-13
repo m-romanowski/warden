@@ -70,10 +70,12 @@ record BwrapSession(
     SandboxEndScanOutcome outcome;
     try {
       outcome = scan.scan(String.valueOf(root.getFileName()));
-    } catch (RuntimeException | Error scanFailure) {
-      LaunchCleanup.releaseOnto(scanFailure, () -> recorded.accept(SandboxEndScanOutcome.unreadable("the scan threw " + scanFailure)),
-          lock::close);
-      throw scanFailure;
+    } catch (RuntimeException scanFailure) {
+      outcome = SandboxEndScanOutcome.unreadable("the scan threw " + scanFailure, scanFailure);
+    } catch (Error scanError) {
+      LaunchCleanup.releaseOnto(scanError, () -> recorded.accept(SandboxEndScanOutcome.unreadable("the scan threw " + scanError,
+          scanError)), lock::close);
+      throw scanError;
     }
     recorded.accept(outcome);
     if (outcome.kind() != SandboxEndScanKind.EMPTY) {

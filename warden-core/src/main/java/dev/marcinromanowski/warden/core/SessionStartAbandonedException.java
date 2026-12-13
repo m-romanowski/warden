@@ -11,15 +11,15 @@ final class SessionStartAbandonedException extends SandboxEstablishmentException
   @Serial
   private static final long serialVersionUID = 1L;
 
-  private final transient CompletionStage<Optional<Process>> startEnded;
+  private final transient CompletionStage<Optional<BackendExit>> startEnded;
 
-  SessionStartAbandonedException(String message, CompletionStage<Optional<Process>> startEnded) {
+  SessionStartAbandonedException(String message, CompletionStage<Optional<BackendExit>> startEnded) {
     super(message);
     this.startEnded = startEnded;
   }
 
   @Override
-  public void afterTheStartEnds(Consumer<Optional<Process>> then) {
+  public void afterTheStartEnds(Consumer<Optional<BackendExit>> then) {
     startEnded.thenAccept(then);
   }
 }

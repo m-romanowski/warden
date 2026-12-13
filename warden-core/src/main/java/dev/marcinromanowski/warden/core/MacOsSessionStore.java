@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -13,13 +14,23 @@ final class MacOsSessionStore {
 
   static void sweep(Path parent, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory, Duration budget,
       Consumer<String> diagnostics) {
+    sweep(parent, acl, kernelFactory, budget, diagnostics, () -> {});
+  }
+
+  static void sweep(Path parent, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory, Duration budget,
+      Consumer<String> diagnostics, Runnable afterEachRecord) {
+    List<Path> candidates;
     try (var entries = Files.list(parent)) {
-      for (Path directory : entries.filter(MacOsSessionStore::candidate)
-          .toList()) {
-        reclaim(directory, acl, kernelFactory, budget, diagnostics);
-      }
+      candidates = entries.filter(MacOsSessionStore::candidate)
+          .toList();
     } catch (IOException failure) {
       diagnostics.accept("Cannot enumerate abandoned macOS sessions: " + failure);
+      afterEachRecord.run();
+      return;
+    }
+    for (Path directory : candidates) {
+      reclaim(directory, acl, kernelFactory, budget, diagnostics);
+      afterEachRecord.run();
     }
   }
 

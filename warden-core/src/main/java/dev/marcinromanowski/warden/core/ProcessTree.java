@@ -15,19 +15,27 @@ final class ProcessTree {
   }
 
   static void askToStop(Process process, SignalGate gate) {
-    ask(process, new ArrayList<>(), gate);
+    ask(BackendExit.of(process), new ArrayList<>(), gate);
   }
 
   static void destroyTreeForcibly(Process process) {
+    destroyTreeForcibly(BackendExit.of(process));
+  }
+
+  static void destroyTreeForcibly(BackendExit process) {
     List<ProcessHandle> reached = new ArrayList<>();
     LaunchCleanup.runEach(
         () -> walkInto(reached, process),
         () -> signalEach(reached, ProcessHandle::destroyForcibly),
-        process::destroyForcibly
+        () -> process.signal(BackendSignal.KILL)
     );
   }
 
   static void stop(Process process, Duration graceful, SignalGate gate) {
+    stop(BackendExit.of(process), graceful, gate);
+  }
+
+  static void stop(BackendExit process, Duration graceful, SignalGate gate) {
     List<ProcessHandle> reached = new ArrayList<>();
     LaunchCleanup.runEach(
         () -> ask(process, reached, gate),
@@ -43,8 +51,8 @@ final class ProcessTree {
   }
 
   static void askThroughNamespaceInit(BeyondTheInit round, Duration graceful, Consumer<Runnable> listsAgain) {
-    if (!round.process()
-        .isAlive()) {
+    if (round.process()
+        .ended()) {
       return;
     }
     long deadline = System.nanoTime() + graceful.toNanos();
@@ -81,18 +89,18 @@ final class ProcessTree {
 
   private static boolean stillAsking(BeyondTheInit round, long deadline) {
     return !Thread.currentThread()
-        .isInterrupted() && round.process()
-        .isAlive() && !round.followedUp() && System.nanoTime() - deadline < 0;
+        .isInterrupted() && !round.process()
+        .ended() && !round.followedUp() && System.nanoTime() - deadline < 0;
   }
 
-  private static void ask(Process process, List<ProcessHandle> reached, SignalGate gate) {
+  private static void ask(BackendExit process, List<ProcessHandle> reached, SignalGate gate) {
     ask(process, true, reached, asked -> {}, failure -> {
       throw failure;
     }, handle -> {}, gate::term);
   }
 
   private static void ask(
-      Process process,
+      BackendExit process,
       boolean asksTheDirectProcess,
       List<ProcessHandle> reached,
       Consumer<List<ProcessHandle>> listed,
@@ -118,15 +126,15 @@ final class ProcessTree {
           }
         })),
         () -> gate.accept(() -> {
-          if (process.isAlive() && (asksTheDirectProcess || !walked[0])) {
-            process.destroy();
+          if (!process.ended() && (asksTheDirectProcess || !walked[0])) {
+            process.signal(BackendSignal.TERM);
           }
         })
     );
   }
 
-  private static void walkInto(List<ProcessHandle> reached, Process process) {
-    if (process.isAlive()) {
+  private static void walkInto(List<ProcessHandle> reached, BackendExit process) {
+    if (!process.ended()) {
       reached.addAll(process.descendants()
           .toList());
     }
@@ -139,7 +147,7 @@ final class ProcessTree {
   }
 
   private static void forceWhatOutlives(
-      Process process,
+      BackendExit process,
       List<ProcessHandle> reached,
       Duration graceful,
       Runnable eachPoll,
@@ -155,11 +163,11 @@ final class ProcessTree {
     );
   }
 
-  private static boolean allExitWithin(Process process, List<ProcessHandle> reached, Duration graceful, Runnable eachPoll) {
+  private static boolean allExitWithin(BackendExit process, List<ProcessHandle> reached, Duration graceful, Runnable eachPoll) {
     long deadline = System.nanoTime() + graceful.toNanos();
     boolean interrupted = false;
     try {
-      while (process.isAlive() || reached.stream()
+      while (!process.ended() || reached.stream()
           .anyMatch(ProcessHandle::isAlive)) {
         if (System.nanoTime() - deadline >= 0) {
           return false;

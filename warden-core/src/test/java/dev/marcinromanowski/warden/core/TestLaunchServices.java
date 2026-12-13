@@ -21,7 +21,7 @@ final class TestLaunchServices {
         UnaryOperator.identity());
   }
 
-  private static synchronized Path sessionRoot() {
+  static synchronized Path sessionRoot() {
     if (sessionRoot == null) {
       try {
         sessionRoot = Files.createTempDirectory("warden-test-sessions")

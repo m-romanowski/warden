@@ -11,26 +11,55 @@ final class MacOsSessionProcess extends Process {
   private final MacOsSessionControl control;
   private final ProcessHandle payload;
   private final MacOsPayloadDescendants observedDescendants;
+  private final BackendExit backend;
+  private final BackendExit session;
   private boolean groupEnded;
   private final Function<String, Boolean> groupSignal;
 
   MacOsSessionProcess(Process delegate, Function<String, Boolean> groupSignal) {
+    this(delegate, groupSignal, BackendExit.of(delegate));
+  }
+
+  MacOsSessionProcess(Process delegate, Function<String, Boolean> groupSignal, BackendExit backend) {
     this.delegate = delegate;
     this.control = null;
     this.payload = delegate.toHandle();
     this.observedDescendants = null;
     this.groupSignal = groupSignal;
+    this.backend = backend;
+    this.session = new MacOsSessionExit(this, control, backend, payload);
   }
 
   MacOsSessionProcess(Process delegate, MacOsSessionControl control) {
+    this(delegate, control, exitReadOf(delegate));
+  }
+
+  MacOsSessionProcess(Process delegate, MacOsSessionControl control, BackendExit backend) {
     this.delegate = delegate;
     this.control = control;
-    ProcessHandle backend = delegate.toHandle();
-    this.payload = backend.pid() == control.pid() ? backend : ProcessHandle.of(control.pid())
-        .orElse(backend);
+    this.backend = backend;
+    ProcessHandle started = delegate.toHandle();
+    this.payload = started.pid() == control.pid() ? started : ProcessHandle.of(control.pid())
+        .orElse(started);
+    this.session = new MacOsSessionExit(this, control, backend, payload);
     this.groupSignal = control::signal;
-    this.observedDescendants = new MacOsPayloadDescendants(payload, control::isHelper, this::isAlive);
+    this.observedDescendants = new MacOsPayloadDescendants(payload, control::isHelper, this::backendRunning);
     observedDescendants.watch();
+  }
+
+  static BackendExit exitReadOf(Process started) {
+    if (started instanceof TerminalBackendProcess) {
+      return ProcInfoBackendExit.at(started.pid(), MacOsNativeProcessAccess.open());
+    }
+    return BackendExit.of(started);
+  }
+
+  BackendExit exitRead() {
+    return session;
+  }
+
+  private boolean backendRunning() {
+    return !session.ended();
   }
 
   java.util.List<ProcessHandle> payloadDescendants() {
@@ -67,7 +96,7 @@ final class MacOsSessionProcess extends Process {
     if (control == null || !control.embedded()) {
       return java.util.Optional.empty();
     }
-    return java.util.Optional.of(new ManagedEmbeddedTerminal(control::terminalState, control::resumeTerminal, this::isAlive));
+    return java.util.Optional.of(new ManagedEmbeddedTerminal(control::terminalState, control::resumeTerminal, this::backendRunning));
   }
 
   void resumeEmbeddedBeforeTermination() {
@@ -84,11 +113,11 @@ final class MacOsSessionProcess extends Process {
   }
 
   synchronized boolean signalGroup(String signal) {
-    if (groupEnded || (control == null && !delegate.isAlive())) {
+    if (groupEnded || (control == null && backend.ended())) {
       return false;
     }
     boolean exists = groupSignal.apply(signal);
-    if (!exists && !delegate.isAlive()) {
+    if (!exists && backend.ended()) {
       groupEnded = true;
     }
     return exists;
@@ -173,12 +202,6 @@ final class MacOsSessionProcess extends Process {
       throw new IllegalThreadStateException("macOS payload has not exited");
     }
     return status;
-  }
-
-  void reportNoticesTo(java.util.function.Consumer<String> notices) {
-    if (control != null) {
-      control.reportNoticesTo(notices);
-    }
   }
 
   @Override

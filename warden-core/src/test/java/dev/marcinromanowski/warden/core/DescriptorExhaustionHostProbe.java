@@ -62,7 +62,8 @@ final class DescriptorExhaustionHostProbe {
         sessionId -> SandboxEndScanOutcome.empty(), quiet);
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "probe", message -> {});
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, end, TestReservations.unbudgeted(proxy), Optional.empty(),
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(exited),
+        end, TestReservations.unbudgeted(proxy), Optional.empty(),
         absent, Optional.empty(),
         OuterWatch.of(ProcFsView.onThisHost()));
     Object[] results = new Object[4];
@@ -95,9 +96,9 @@ final class DescriptorExhaustionHostProbe {
         "probe", message -> {});
     Process exited = TestProcesses.start(List.of("/bin/sh", "-c", "exit 0"));
     exited.waitFor();
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(exited, NoNamespace.endOf(new FakeInitPidfd(new ArrayList<>(),
-        () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), TestReservations.unbudgeted(proxy), Optional.empty(), session,
-            Optional.empty(), OuterWatch.of(ProcFsView.onThisHost()));
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(exited),
+        NoNamespace.endOf(new FakeInitPidfd(new ArrayList<>(), () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)),
+        TestReservations.unbudgeted(proxy), Optional.empty(), session, Optional.empty(), OuterWatch.of(ProcFsView.onThisHost()));
     List<FileInputStream> descriptors = new ArrayList<>();
     AtomicReference<Throwable> closeFailure = new AtomicReference<>();
     boolean exhausted;

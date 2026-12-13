@@ -10,16 +10,26 @@ import java.util.function.Supplier;
 
 final class StubSeatbeltLaunchHost implements SeatbeltLaunchHost {
 
-  private final Supplier<Process> process;
+  private final StubSeatbeltStart start;
   private final Function<SandboxTimeouts, PortListeners> portListeners;
+  private final MacOsLaunchServices services;
 
   StubSeatbeltLaunchHost(Supplier<Process> process) {
     this(process, timeouts -> TestHostTools.netstat(timeouts));
   }
 
   StubSeatbeltLaunchHost(Supplier<Process> process, Function<SandboxTimeouts, PortListeners> portListeners) {
-    this.process = process;
+    this((_, enrollRoot) -> {
+      enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
+      return process.get();
+    }, portListeners, TestLaunchServices.stubbed());
+  }
+
+  StubSeatbeltLaunchHost(StubSeatbeltStart start, Function<SandboxTimeouts, PortListeners> portListeners,
+      MacOsLaunchServices services) {
+    this.start = start;
     this.portListeners = portListeners;
+    this.services = services;
   }
 
   @Override
@@ -30,13 +40,12 @@ final class StubSeatbeltLaunchHost implements SeatbeltLaunchHost {
   @Override
   public Process start(SandboxLaunchRequest request, List<String> wrappedCommand, String proxyUrl, Path socketDirectory,
       LongConsumer enrollRoot) {
-    enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
-    return process.get();
+    return start.start(proxyUrl, enrollRoot);
   }
 
   @Override
   public MacOsLaunchServices services() {
-    return TestLaunchServices.stubbed();
+    return services;
   }
 
   @Override

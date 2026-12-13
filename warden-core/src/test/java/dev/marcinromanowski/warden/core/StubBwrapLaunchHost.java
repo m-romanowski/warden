@@ -28,6 +28,7 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
   private PayloadLoader loader = PayloadLoader.forArch("aarch64");
   private Function<Path, LaunchGate> gates = _ -> RecordedGate.into(new CopyOnWriteArrayList<>());
   private Function<List<String>, Process> starting;
+  private PidfdBinding pidfds;
 
   StubBwrapLaunchHost(Path sessionsDirectory, Runnable unload, Runnable policy, Supplier<Process> process) {
     this(sessionsDirectory, unload, policy, process, _ -> SandboxEndScanOutcome.empty());
@@ -97,6 +98,16 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
   StubBwrapLaunchHost startingWith(Function<List<String>, Process> given) {
     starting = given;
     return this;
+  }
+
+  StubBwrapLaunchHost openingBackendPidfdsThrough(PidfdBinding given) {
+    pidfds = given;
+    return this;
+  }
+
+  @Override
+  public PidfdBinding backendPidfds() {
+    return pidfds == null ? BwrapLaunchHost.super.backendPidfds() : pidfds;
   }
 
   StubBwrapLaunchHost gatedBy(Function<Path, LaunchGate> given) {

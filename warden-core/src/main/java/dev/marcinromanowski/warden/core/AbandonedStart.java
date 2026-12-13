@@ -5,5 +5,5 @@ import java.util.function.Consumer;
 
 interface AbandonedStart {
 
-  void afterTheStartEnds(Consumer<Optional<Process>> then);
+  void afterTheStartEnds(Consumer<Optional<BackendExit>> then);
 }

@@ -14,7 +14,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -48,7 +47,6 @@ final class SandboxProxyServer implements AutoCloseable {
   private final AddressRuleResolver lookups;
   private final SessionBudget budget;
   private final List<AutoCloseable> closedAfter = new CopyOnWriteArrayList<>();
-  private final AtomicBoolean stopReported = new AtomicBoolean();
   private volatile boolean stopped;
 
   private SandboxProxyServer(
@@ -115,8 +113,20 @@ final class SandboxProxyServer implements AutoCloseable {
       Consumer<String> diagnostics,
       ProxyAssembly assembly
   ) {
+    return startOnLoopback(loopback, networkRules, askHandler, attributionHint, ProxySinks.over(diagnostics), assembly);
+  }
+
+  static SandboxProxyServer startOnLoopback(
+      InetAddress loopback,
+      List<NetworkRule> networkRules,
+      Optional<NetworkAskHandler> askHandler,
+      String attributionHint,
+      ProxySinks sinks,
+      ProxyAssembly assembly
+  ) {
     Preconditions.nonNull(loopback, "loopback");
-    Preconditions.nonNull(diagnostics, "diagnostics");
+    Preconditions.nonNull(sinks, "sinks");
+    final Consumer<String> diagnostics = sinks.event();
     assembly.preload()
         .preload();
     ReportingResolver upstreamResolver = assembly.upstreamResolver();
@@ -125,8 +135,8 @@ final class SandboxProxyServer implements AutoCloseable {
     }
     Server server = assembly.server();
     NetworkDecisions decisions = new NetworkDecisions(networkRules, askHandler, attributionHint);
-    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules(), new UnattendedDiagnostics(diagnostics));
-    ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(diagnostics), decisions::closedAt);
+    AddressRuleResolver lookups = new AddressRuleResolver(upstreamResolver, decisions.rules(), sinks.payload());
+    ExchangeLines lines = new ExchangeLines(sinks.payload(), decisions::closedAt);
     SessionBudget budget = sessionBudget(assembly, lines);
     ProxyPortHold held;
     try {
@@ -399,7 +409,7 @@ final class SandboxProxyServer implements AutoCloseable {
   }
 
   private void reportTheStop() {
-    if (stopped && stopReported.compareAndSet(false, true)) {
+    if (stopped) {
       diagnostics.accept(DiagnosticsTarget.unseenEscaped("proxy stopped " + listener.name()));
     }
   }

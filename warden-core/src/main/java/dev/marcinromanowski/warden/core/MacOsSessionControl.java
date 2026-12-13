@@ -13,15 +13,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongConsumer;
 
 final class MacOsSessionControl {
@@ -43,14 +42,16 @@ final class MacOsSessionControl {
   private volatile boolean cleanupAcknowledged;
   private volatile java.util.List<MacOsProcessIdentity> helpers = java.util.List.of();
   private volatile SandboxEstablishmentException monitorFailure;
-  private final List<String> heldNotices = new ArrayList<>();
-  private Consumer<String> notices;
+  private final Consumer<String> notices;
+  private final Duration replyTimeout;
   private volatile boolean readingStopped;
   private Thread shutdownHook;
   private final java.util.concurrent.atomic.AtomicBoolean pipesClosed = new java.util.concurrent.atomic.AtomicBoolean();
 
-  private MacOsSessionControl(RandomAccessFile input, RandomAccessFile output, LongConsumer enrollRoot) {
+  private MacOsSessionControl(RandomAccessFile input, RandomAccessFile output, LongConsumer enrollRoot, Duration replyTimeout) {
     this.enrollRoot = enrollRoot;
+    this.notices = MonitorEnrollment.noticesOf(enrollRoot);
+    this.replyTimeout = replyTimeout;
     this.input = input;
     this.output = output;
     Thread.ofVirtual()
@@ -69,28 +70,43 @@ final class MacOsSessionControl {
 
   static Process start(ProcessBuilder builder, Path directory, Duration timeout, MacOsMonitorStarter starter,
       TerminalMode terminalMode, LongConsumer enrollRoot) throws IOException {
+    return start(builder, directory, timeout, starter, terminalMode, enrollRoot, MacOsSessionProcess::exitReadOf);
+  }
+
+  static Process start(ProcessBuilder builder, Path directory, Duration timeout, MacOsMonitorStarter starter,
+      TerminalMode terminalMode, LongConsumer enrollRoot, Function<Process, BackendExit> exitRead) throws IOException {
+    return start(builder, directory, timeout, starter, terminalMode, enrollRoot, new MonitorReads(exitRead, CONTROL_TIMEOUT));
+  }
+
+  static Process start(ProcessBuilder builder, Path directory, Duration timeout, MacOsMonitorStarter starter,
+      TerminalMode terminalMode, LongConsumer enrollRoot, MonitorReads reads) throws IOException {
     Path temporary = directory == null ? Files.createTempDirectory(Path.of("/private/tmp"), "warden-control-") : null;
     Path parent = temporary == null ? controlDirectory(directory) : temporary;
     Path endpoint = parent.resolve(endpointName());
     Path commands = Path.of(endpoint + "-in");
     Path states = Path.of(endpoint + "-out");
     Process monitor = null;
+    BackendExit exit = null;
     MacOsSessionControl control = null;
     try {
       builder.command(MacOsProcessGroup.wrap(builder.command(), builder.environment(), endpoint.toString(), terminalMode, timeout));
       monitor = starter.start(builder);
+      exit = exitOf(monitor, reads);
       long deadline = System.nanoTime() + timeout.toNanos();
       while (!Files.exists(commands) || !Files.exists(states)) {
-        if (!monitor.isAlive()) {
-          throw new SandboxEstablishmentException("macOS process monitor refused before exec (exit " + monitor.exitValue()
-              + "): " + startupOutput(builder));
+        if (exit.ended()) {
+          throw new SandboxEstablishmentException("macOS process monitor refused before exec (exit " + exit.exitStatus()
+              .stream()
+              .mapToObj(String::valueOf)
+              .findFirst()
+              .orElse("status unread") + "): " + startupOutput(builder));
         }
         pauseBeforeHandover(deadline);
       }
       RandomAccessFile commandPipe = openPipe(commands);
       try {
         RandomAccessFile statePipe = openPipe(states);
-        control = new MacOsSessionControl(statePipe, commandPipe, enrollRoot);
+        control = new MacOsSessionControl(statePipe, commandPipe, enrollRoot, reads.replyTimeout());
       } catch (IOException | RuntimeException | Error failure) {
         commandPipe.close();
         throw failure;
@@ -118,10 +134,10 @@ final class MacOsSessionControl {
           .onExit()
           .thenRun(established::notifyMonitorExit);
       control.write("OBSERVED");
-      return new MacOsSessionProcess(monitor, control);
+      return new MacOsSessionProcess(monitor, control, exit);
     } catch (RuntimeException | IOException | Error failure) {
       MacOsSessionControl failedControl = control;
-      Process failedMonitor = monitor;
+      BackendExit failedMonitor = exit;
       ResourceCleanup.afterFailure(failure,
           () -> {
             if (failedControl != null) {
@@ -130,7 +146,11 @@ final class MacOsSessionControl {
           },
           () -> {
             if (failedMonitor != null) {
-              SessionProcessTermination.stop(failedMonitor, CONTROL_TIMEOUT);
+              try {
+                SessionProcessTermination.stop(failedMonitor, CONTROL_TIMEOUT);
+              } finally {
+                failedMonitor.close();
+              }
             }
           },
           () -> removeControlPath(commands),
@@ -141,6 +161,18 @@ final class MacOsSessionControl {
             }
           });
       throw failure;
+    }
+  }
+
+  private static BackendExit exitOf(Process monitor, MonitorReads reads) {
+    try {
+      return reads.exitRead()
+          .apply(monitor);
+    } catch (RuntimeException unread) {
+      if (monitor instanceof TerminalBackendProcess backend) {
+        return new HandleBackendExit(monitor.pid(), backend.retainedHandle());
+      }
+      return BackendExit.of(monitor);
     }
   }
 
@@ -338,7 +370,7 @@ final class MacOsSessionControl {
         write("CLOSE");
       }
       boolean interrupted = Thread.interrupted();
-      long deadline = System.nanoTime() + CONTROL_TIMEOUT.toNanos();
+      long deadline = System.nanoTime() + Math.min(replyTimeout.toNanos(), Long.MAX_VALUE / 4);
       try {
         while (!closed.isDone()) {
           try {
@@ -376,7 +408,7 @@ final class MacOsSessionControl {
   }
 
   private String awaitReply() {
-    return awaitQueueReply(replies, CONTROL_TIMEOUT);
+    return awaitQueueReply(replies, replyTimeout);
   }
 
   private String[] awaitTerminalReply(long sequence) {
@@ -401,7 +433,7 @@ final class MacOsSessionControl {
 
   private String awaitQueueReply(LinkedBlockingQueue<String> queue, Duration timeout) {
     boolean interrupted = Thread.interrupted();
-    long deadline = System.nanoTime() + timeout.toNanos();
+    long deadline = System.nanoTime() + Math.min(timeout.toNanos(), Long.MAX_VALUE / 4);
     try {
       while (true) {
         try {
@@ -537,28 +569,8 @@ final class MacOsSessionControl {
         .strip();
   }
 
-  void reportNoticesTo(Consumer<String> consumer) {
-    List<String> held;
-    synchronized (heldNotices) {
-      notices = consumer;
-      held = List.copyOf(heldNotices);
-      heldNotices.clear();
-    }
-    held.forEach(this::deliver);
-  }
-
   private void notice(String text) {
-    synchronized (heldNotices) {
-      if (notices == null) {
-        heldNotices.add(text);
-        return;
-      }
-    }
-    deliver(text);
-  }
-
-  private void deliver(String text) {
-    UnattendedDiagnostics.handToThread(() -> notices.accept("macOS session monitor: " + text));
+    notices.accept("macOS session monitor: " + text);
   }
 
   private void notifyMonitorExit() {

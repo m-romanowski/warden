@@ -15,7 +15,7 @@ final class LaunchFailureScan {
     outcome = scanned;
   }
 
-  void judge(Throwable launchFailure, BwrapSession session, Process outer, SessionEnd end, boolean confirmedBefore) {
+  void judge(Throwable launchFailure, BwrapSession session, BackendExit outer, SessionEnd end, boolean confirmedBefore) {
     String sessionId = String.valueOf(session.root()
         .getFileName());
     long outerPid = outer == null ? NONE : outer.pid();
@@ -23,7 +23,7 @@ final class LaunchFailureScan {
       judgeWithoutAnInit(launchFailure, sessionId, outerPid);
       return;
     }
-    boolean confirmed = end.initGone() && (outer == null || !outer.isAlive());
+    boolean confirmed = end.initGone() && (outer == null || outer.ended());
     if (!confirmed) {
       SandboxEndUnconfirmedReason reason = end.initGone() ? SandboxEndUnconfirmedReason.OUTER_NOT_ENDED
           : SandboxEndUnconfirmedReason.INIT_NOT_ENDED;

@@ -216,6 +216,21 @@ class MacOsSessionReaperTest {
   }
 
   @Test
+  void deadlineNamesTheFirstStaleMembersAndCountsTheRest() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.execsBeforeKill = Integer.MAX_VALUE;
+    for (int member = 0; member < 600; member++) {
+      kernel.listedAhead.put(1000 + member, new ArrayList<>(List.of(MacOsProcessRead.answered(new MacOsProcessSnapshot(1000 + member,
+          501, 2, 2000 + member, 90)))));
+    }
+
+    assertThatThrownBy(() -> deadlined(kernel).run())
+        .hasMessageStartingWith("macOS session cleanup did not reach an empty session before its deadline, its last scan found a "
+            + "stale token for [pid=1000, pid=1001, ")
+        .hasMessageEndingWith(", pid=1007 and 593 more]");
+  }
+
+  @Test
   void deadlineNamesaMemberItsLastScanKilledWhileItIsStillListed() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
     kernel.outlivesKill = true;

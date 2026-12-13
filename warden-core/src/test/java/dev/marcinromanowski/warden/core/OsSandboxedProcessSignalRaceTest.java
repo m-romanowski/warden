@@ -135,8 +135,10 @@ class OsSandboxedProcessSignalRaceTest {
     OsSandboxedProcess process = process(order.direct(() -> true, walk -> Stream.of(payload)));
     boolean returned = race(() -> call(process, killing), spinKilling, () -> call(process, racing), spinRacing);
     List<String> afterTheKill = order.termsAfterTheFirstKill();
+    List<String> events = List.copyOf(order.events);
+    call(process, StopCall.CLOSE);
     if (!returned || !afterTheKill.isEmpty()) {
-      return Optional.of(killing + " against " + racing + " returned=" + returned + " " + order.events);
+      return Optional.of(killing + " against " + racing + " returned=" + returned + " " + events);
     }
     return Optional.empty();
   }

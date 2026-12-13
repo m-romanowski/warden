@@ -8,7 +8,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.LongSupplier;
-import java.util.stream.Collectors;
 
 final class MacOsSessionReaper {
   private static final int KILL = 9;
@@ -121,7 +120,7 @@ final class MacOsSessionReaper {
   }
 
   private String sighted() {
-    return "macOS verified session process " + String.join(", ", sightings);
+    return "macOS verified session process " + CappedList.joined(List.copyOf(sightings), ", ");
   }
 
   private void requireTime() {
@@ -140,14 +139,16 @@ final class MacOsSessionReaper {
       named.add("found a stale token for " + pids(stale));
     }
     if (!retried.isEmpty()) {
-      named.add("could not decide " + retried);
+      named.add("could not decide [" + CappedList.joined(retried.stream()
+          .map(String::valueOf)
+          .toList(), ", ") + "]");
     }
     return named.isEmpty() ? "" : ", its last scan " + String.join(", ", named);
   }
 
   private static String pids(List<Integer> pids) {
-    return pids.stream()
+    return "[" + CappedList.joined(pids.stream()
         .map(pid -> "pid=" + pid)
-        .collect(Collectors.joining(", ", "[", "]"));
+        .toList(), ", ") + "]";
   }
 }

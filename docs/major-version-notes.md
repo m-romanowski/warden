@@ -155,4 +155,34 @@ suppressed. A close whose end is not confirmed remembers the resources and the f
 A later close retries only the proxy, and only while its stop fails. A stop of the payload that threw an exception
 and whose end was confirmed is now a diagnostics line, not a throw. A close called from inside the same close, on the
 same thread, throws `IllegalStateException`. A close called from the delivery of that close's diagnostics repeats its
-verdict.
+verdict. The closing thread delivers its own lines after the close, and when closes overlap, the last of them to end
+delivers the lines they share.
+
+`SandboxTimeouts` has a fifteenth component, `SandboxTimeouts.diagnosticsStall`, 10 s by default and between
+`MINIMUM_DIAGNOSTICS_STALL` (1 s) and `MAXIMUM_DIAGNOSTICS_STALL` (10 min). Callers constructing the record directly
+must supply it. `SandboxTimeouts.withDiagnosticsStall` sets it. On macOS it bounds how long one call of the diagnostics
+consumer may run before another thread that waits to deliver a line takes over, so a stalled consumer call holds back
+no other call's lines. It counts only time inside consumer calls. Linux does not read it.
+
+On macOS the diagnostics consumer is called only from the host's own calls on the session (launch, `close`,
+`destroyForcibly`, `destroy`), or from one delivery thread per session while no such call runs. The launch delivers
+during its work, after each swept session record and again before the payload is started, then once more after the
+hand-over. `close` delivers after its work. `destroyForcibly` and `destroy` deliver after their work only the lines they
+can take without waiting on another call's work, and leave the rest, in order, to that call or the delivery thread.
+That delivery thread is a virtual thread, so an open session holds no platform thread for it. A consumer call that
+pins its carrier, for example by blocking inside a native frame, holds one carrier thread while it runs.
+No warden worker thread calls it. A consumer failure on a line of a call is thrown by that call, except on a line
+`destroyForcibly` or `destroy` left behind, whose failure goes to an uncaught exception handler. A failure on a line of
+the launch before the payload starts refuses the launch. A failure on a line after the hand-over closes the new session
+and is thrown by the launch.
+
+warden no longer calls `isAlive`, `destroy`, `destroyForcibly`, `waitFor` or `exitValue` on the starter's `Process`
+from its own release work, on either platform, and that includes a failed or abandoned launch. It reads the backend's end itself, through a pidfd on Linux and the kernel's process table on
+macOS, and counts an exited, unreaped backend as ended. The consumer's own `isAlive`, `exitCode` and `waitFor` still
+reach that `Process`, and reaping stays with the consumer. A failed Linux launch names the bwrap exit status only when
+it is known without reaping.
+
+`NetworkDecisions` now leaves the cancellation of the consumer's answer future to an ask thread, so a close does not
+wait on a slow `cancel()`. `SandboxEndScanOutcome` adds `unreadable(String, Throwable)` and `cause()`. On Linux a
+scan that throws an exception now keeps the session with the kept line for every closer, and its outcome carries the
+exception. An `Error` from the scan is still rethrown.

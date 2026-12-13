@@ -120,7 +120,7 @@ class BwrapSandboxedProcessPidfdTest {
   void forcedDestroyShutsTheGateBeforeThePidfdKillAndNoTermFollowsIt() {
     SignalOrder order = new SignalOrder();
     OrderedProcess direct = order.direct(() -> true, walk -> Stream.of());
-    BwrapSandboxedProcess process = new BwrapSandboxedProcess(direct, NoNamespace.endOf(new FakeInitPidfd(order.events,
+    BwrapSandboxedProcess process = new BwrapSandboxedProcess(OuterProcess.of(direct), NoNamespace.endOf(new FakeInitPidfd(order.events,
         () -> PollOutcome.CLEAN, () -> KillAnswer.SENT)), TestReservations.unbudgeted(proxy), Optional.empty(), session(),
             Optional.empty(), OuterWatch.of(viewOf(order)));
 
@@ -135,7 +135,7 @@ class BwrapSandboxedProcessPidfdTest {
 
   private BwrapSandboxedProcess process(Process outer, PidfdBinding binding, SignalOrder order) {
     InitPidfd pidfd = PidfdState.open(binding, CLEANER, INIT, LineSink.over(message -> {}));
-    return new BwrapSandboxedProcess(outer, NoNamespace.endOf(pidfd), TestReservations.unbudgeted(proxy), Optional.empty(),
+    return new BwrapSandboxedProcess(OuterProcess.of(outer), NoNamespace.endOf(pidfd), TestReservations.unbudgeted(proxy), Optional.empty(),
         session(), Optional.empty(), OuterWatch.of(viewOf(order)));
   }
 

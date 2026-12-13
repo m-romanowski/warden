@@ -6,7 +6,6 @@ import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -22,7 +21,7 @@ final class OsSandboxedProcess implements SandboxedProcess {
   private final Path profilePath;
   private final Optional<SessionSocketDirectory> socketDirectory;
   private final Optional<URI> resolvedControlPlaneUri;
-  private final SessionSinkRouter diagnostics;
+  private final SessionOutbox outbox;
   private final Supplier<PortListeners> portListeners;
   private final SandboxTimeouts timeouts;
   private final ProxyReservation reservation;
@@ -39,8 +38,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
       SandboxTimeouts timeouts,
       Supplier<PortListeners> portListeners
   ) {
-    this(process, proxy, new SeatbeltSessionFiles(profilePath, Optional.empty()), controlPlaneUri, SessionSinkRouter.over(diagnostics),
-        timeouts, portListeners);
+    this(process, proxy, new SeatbeltSessionFiles(profilePath, Optional.empty()), controlPlaneUri,
+        SessionOutbox.handedOver(diagnostics, timeouts), timeouts, portListeners);
   }
 
   private OsSandboxedProcess(
@@ -48,7 +47,7 @@ final class OsSandboxedProcess implements SandboxedProcess {
       ReservedProxy proxy,
       SeatbeltSessionFiles files,
       Optional<URI> controlPlaneUri,
-      SessionSinkRouter diagnostics,
+      SessionOutbox outbox,
       SandboxTimeouts timeouts,
       Supplier<PortListeners> portListeners
   ) {
@@ -56,29 +55,26 @@ final class OsSandboxedProcess implements SandboxedProcess {
     this.reservation = proxy.reservation();
     this.process = process;
     this.terminal = process instanceof MacOsSessionProcess session ? session.embeddedTerminalControl() : Optional.empty();
-    if (process instanceof MacOsSessionProcess session) {
-      session.reportNoticesTo(diagnostics);
-    }
     this.proxy = proxy.server();
     this.profilePath = files.profile();
     this.socketDirectory = Preconditions.nonNull(files.socketDirectory(), "socketDirectory");
     this.resolvedControlPlaneUri = controlPlaneUri;
-    this.diagnostics = diagnostics;
+    this.outbox = outbox;
     this.portListeners = portListeners;
     this.controlPlaneBindGuard = startTheBindGuard();
   }
 
   static OsSandboxedProcess inSession(Process process, ReservedProxy proxy, SeatbeltSessionFiles files, Optional<URI> controlPlaneUri,
-      SessionSinkRouter diagnostics, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
-    return new OsSandboxedProcess(process, proxy, files, controlPlaneUri, diagnostics, timeouts, portListeners);
+      SessionOutbox outbox, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
+    return new OsSandboxedProcess(process, proxy, files, controlPlaneUri, outbox, timeouts, portListeners);
   }
 
   private Optional<SandboxControlPlaneBindGuard> startTheBindGuard() {
     return resolvedControlPlaneUri
         .map(URI::getPort)
         .filter(port -> port > 0)
-        .map(port -> SandboxControlPlaneBindGuard.start(process, port, this::destroyForcibly, diagnostics, portListeners.get(),
-            timeouts));
+        .map(port -> SandboxControlPlaneBindGuard.start(process, port, this::forceTheTree, outbox.guardSinks(),
+            portListeners.get(), timeouts));
   }
 
   @Override
@@ -105,6 +101,10 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void destroy() {
+    outbox.signalCall(this::askTheTreeToStop);
+  }
+
+  private void askTheTreeToStop() {
     if (process instanceof MacOsSessionProcess session) {
       signals.term(() -> LaunchCleanup.runEach(
           () -> LaunchCleanup.runEach(session.payloadDescendants()
@@ -119,10 +119,10 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void destroyForcibly() {
-    whileClaimed(this::forceTheTree);
+    outbox.signalCall(this::forceTheTree);
   }
 
-  private void forceTheTree() {
+  void forceTheTree() {
     signals.killing();
     if (process instanceof MacOsSessionProcess session) {
       LaunchCleanup.runEach(
@@ -165,23 +165,11 @@ final class OsSandboxedProcess implements SandboxedProcess {
 
   @Override
   public void close() {
-    whileClaimed(() -> release.run(this::release));
+    outbox.hostCall(this::releaseOnce);
   }
 
-  private void whileClaimed(Runnable run) {
-    diagnostics.claim();
-    Throwable thrown = null;
-    try {
-      run.run();
-    } catch (Throwable failure) {
-      thrown = failure;
-    }
-    List<Throwable> delivered = diagnostics.release();
-    Throwable first = thrown == null && !delivered.isEmpty() ? delivered.getFirst() : thrown;
-    delivered.stream()
-        .filter(failure -> failure != first)
-        .forEach(failure -> LaunchCleanup.suppressOnto(first, failure));
-    LaunchCleanup.throwIfPresent(first);
+  void releaseOnce() {
+    release.run(this::release);
   }
 
   Optional<SandboxControlPlaneBindGuard> controlPlaneBindGuard() {
@@ -207,7 +195,8 @@ final class OsSandboxedProcess implements SandboxedProcess {
         },
         this::deleteProfile,
         () -> socketDirectory.ifPresent(SessionSocketDirectory::close),
-        () -> closeWhenStopped(proxyStopped[0])
+        () -> closeWhenStopped(proxyStopped[0]),
+        outbox::torndown
     );
   }
 

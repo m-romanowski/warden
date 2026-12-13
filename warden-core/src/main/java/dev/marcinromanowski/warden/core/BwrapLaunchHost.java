@@ -33,6 +33,10 @@ interface BwrapLaunchHost {
     return FifoLaunchGate.createIn(toolsDirectory);
   }
 
+  default PidfdBinding backendPidfds() {
+    return FfmPidfdBinding.link();
+  }
+
   default InitPidfds initPidfds() {
     return LinuxSessionEnds.onThisJvm();
   }

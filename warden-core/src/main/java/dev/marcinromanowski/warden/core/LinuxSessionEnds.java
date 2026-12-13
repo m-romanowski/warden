@@ -43,7 +43,7 @@ final class LinuxSessionEnds implements InitPidfds {
         TrampolineExit.class, ExitWait.class, ExitWaitOutcome.class, InterruptRecord.class, BwrapSandboxedProcess.class,
         UnboundedWait.class, SignalGate.class, ReleaseOnce.class, GracefulRequestThread.class, BeyondTheInit.class,
         PrivilegedOutcomeUnknownException.class, SandboxCleanupIncompleteException.class, SandboxResource.class,
-        TaggedStep.class)) {
+        TaggedStep.class, BackendExit.class, ProcessBackendExit.class, BackendSignal.class, Preconditions.class)) {
       try {
         lookup.ensureInitialized(errorPath);
       } catch (IllegalAccessException unreachable) {

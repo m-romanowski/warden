@@ -13,8 +13,8 @@ public interface NetworkAskHandler {
   /**
    * Asks for a decision on the given request. warden calls this on a thread of its own and
    * interrupts that thread when the decision ends, by the returned answer, by the ask timeout or by
-   * the proxy's close, and cancels the returned future then, so a handler that blocks should answer
-   * an interrupt.
+   * the proxy's close, and cancels the returned future then, on a thread of its own, so a handler
+   * that blocks should answer an interrupt and a slow cancel delays no close.
    */
   CompletableFuture<Decision> ask(NetworkAskRequest request);
 

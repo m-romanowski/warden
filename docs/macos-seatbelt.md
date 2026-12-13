@@ -1520,7 +1520,9 @@ is never named. Its columns never decide, a name that forges them changes only t
 most 250 ms for it. That query is the report's and the destroy is the guard's, so a query whose thread cannot be built
 or started is reported as one that could not be asked, the destroy comes at once, and the failure still reaches the
 poll thread's uncaught exception handler. A third query 300 ms after the destroy says what still listens. A destroy that threw is reported as
-failed, and a listener seen after it as one the tree may still hold, never as one outside it.
+failed, and a listener seen after it as one the tree may still hold, never as one outside it. Each report states
+warden's decision and the destroy's result before any list the payload can lengthen, and each list of listeners or last
+users names its first 8 and counts the rest, so a long list cannot push the verdict past the 4096-character line cut.
 
 The question names no process because a pid list built from `ProcessHandle.descendants` loses a child that left the
 tree: after a double fork and `setsid` its parent is launchd and no descendant walk reaches it. That has a price. A

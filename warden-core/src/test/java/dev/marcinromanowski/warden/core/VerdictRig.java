@@ -23,6 +23,7 @@ final class VerdictRig {
   private final List<Runnable> afterTheRow;
   private final AtomicReference<CloseDiagnostics> buffer;
   private Process outer = new ScriptedProcess(() -> false, Stream::of);
+  private BackendExit exit;
   private Function<CloseDiagnostics, InitPidfd> pidfd;
   private SessionScan scan = sessionId -> SandboxEndScanOutcome.empty();
   private Supplier<Optional<String>> unload = BwrapSessions.REMOVED;
@@ -44,6 +45,12 @@ final class VerdictRig {
 
   VerdictRig outer(Process given) {
     outer = given;
+    return this;
+  }
+
+  VerdictRig outer(Process given, BackendExit read) {
+    outer = given;
+    exit = read;
     return this;
   }
 
@@ -130,7 +137,8 @@ final class VerdictRig {
         .substring(0, 8) + ".sock"), diagnostics, Duration.ofMillis(100))) : Optional.empty();
     Process direct = outer;
     afterTheRow.add(direct::destroyForcibly);
-    return new BwrapSandboxedProcess(direct, new SessionEnd(pidfd.apply(diagnostics)), TestReservations.unbudgeted(proxy), relayed,
+    return new BwrapSandboxedProcess(new OuterProcess(direct, exit == null ? BackendExit.of(direct) : exit),
+        new SessionEnd(pidfd.apply(diagnostics)), TestReservations.unbudgeted(proxy), relayed,
         session, Optional.empty(),
         OuterWatch.of(new ProcessView() {
           @Override

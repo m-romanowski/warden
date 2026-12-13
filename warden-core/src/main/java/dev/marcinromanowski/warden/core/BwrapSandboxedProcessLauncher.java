@@ -22,10 +22,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 final class BwrapSandboxedProcessLauncher {
 
@@ -114,6 +114,7 @@ final class BwrapSandboxedProcessLauncher {
     Optional<ControlPlaneRelay> controlPlaneRelay = Optional.empty();
     LaunchGate gate = null;
     Process process = null;
+    BackendExit outerExit = null;
     SessionEnd end = null;
     SandboxedProcess sandboxedProcess = null;
     boolean policyOutcomeUnknown = false;
@@ -167,13 +168,14 @@ final class BwrapSandboxedProcessLauncher {
       final Optional<URI> resolvedControlPlaneUri = resolvedControlPlaneUri(request, controlPlaneRelay);
       final ProcessView processView = host.processView();
       process = host.start(request, argv);
+      outerExit = outerExitOf(process, host::backendPidfds);
       LaunchInterrupts.refuseIfInterrupted("once bwrap started");
       end = host.captureInit(process, names, sessionDiagnostics, request.timeouts());
       Optional<ManagedEmbeddedTerminal> embedded = request.terminalMode() == TerminalMode.EMBEDDED
-          ? Optional.of(embeddedControl(process)) : Optional.empty();
+          ? Optional.of(embeddedControl(process, outerExit)) : Optional.empty();
       refuseAnEmbeddedRootThatEnded(embedded, process);
       sandboxedProcess = new BwrapSandboxedProcess(
-          process,
+          new OuterProcess(process, outerExit),
           end,
           new ReservedProxy(proxy, reservation),
           controlPlaneRelay,
@@ -184,7 +186,7 @@ final class BwrapSandboxedProcessLauncher {
       gate.dropTheLaunchersReader();
       sessionDiagnostics.accept("sandboxed process started pid=" + process.pid());
       LaunchInterrupts.refuseIfInterrupted("before warden let the payload go");
-      letThePayloadGo(gate, process, end, MONOTONIC);
+      letThePayloadGo(gate, outerExit, end, MONOTONIC);
       return sandboxedProcess;
     } catch (Throwable launchFailure) {
       Optional<LaunchGate> openedGate = Optional.ofNullable(gate);
@@ -194,7 +196,7 @@ final class BwrapSandboxedProcessLauncher {
       }
       SandboxProxyServer startedProxy = proxy;
       Optional<ControlPlaneRelay> startedRelay = controlPlaneRelay;
-      Process startedProcess = process;
+      BackendExit startedProcess = outerExit != null || process == null ? outerExit : exitAfterTheStart(process, host::backendPidfds);
       SessionEnd capturedEnd = end;
       boolean outcomeUnknown = policyOutcomeUnknown;
       boolean[] confirmed = {false};
@@ -208,13 +210,15 @@ final class BwrapSandboxedProcessLauncher {
           () -> confirmed[0] = endTheStartedTree(startedProcess, capturedEnd),
           () -> releaseAfterTheStart(launchFailure, session, outcomeUnknown, scanned, startedProcess),
           () -> scanned.judge(launchFailure, session, startedProcess, capturedEnd, confirmed[0]),
+          () -> Optional.ofNullable(startedProcess)
+              .ifPresent(BackendExit::close),
           reservation::close
       );
       throw launchFailure;
     }
   }
 
-  static void letThePayloadGo(LaunchGate gate, Process outer, SessionEnd end, LongSupplier time) {
+  static void letThePayloadGo(LaunchGate gate, BackendExit outer, SessionEnd end, LongSupplier time) {
     try {
       gate.letGo();
     } catch (IOException failed) {
@@ -222,13 +226,17 @@ final class BwrapSandboxedProcessLauncher {
       InterruptRecord interrupts = new InterruptRecord();
       boolean exited = ExitWait.blockUntilExited(outer, BYTE_EXIT_WAIT, time, true, interrupts) == ExitWaitOutcome.EXITED;
       interrupts.restore();
-      String ended = exited ? ", and bwrap pid " + outer.pid() + " ended with exit " + outer.exitValue() : "";
+      String ended = !exited ? "" : ", and bwrap pid " + outer.pid() + " ended" + outer.exitStatus()
+          .stream()
+          .mapToObj(status -> " with exit " + status)
+          .findFirst()
+          .orElse("");
       throw new SandboxEstablishmentException("writing the byte that lets the payload go to the gate of bwrap pid " + outer.pid()
           + " failed with " + failed.getMessage() + ended + ", so warden let no payload go", failed);
     }
   }
 
-  private static boolean endTheStartedTree(Process outer, SessionEnd end) {
+  private static boolean endTheStartedTree(BackendExit outer, SessionEnd end) {
     if (outer == null) {
       return false;
     }
@@ -239,7 +247,7 @@ final class BwrapSandboxedProcessLauncher {
     boolean[] confirmed = {false};
     LaunchCleanup.runEach(
         end::killInit,
-        outer::destroyForcibly,
+        () -> outer.signal(BackendSignal.KILL),
         () -> confirmed[0] = end.awaitEnd(outer)
     );
     return confirmed[0];
@@ -259,7 +267,7 @@ final class BwrapSandboxedProcessLauncher {
   }
 
   private static void releaseAfterTheStart(Throwable launchFailure, BwrapSession session, boolean policyOutcomeUnknown,
-      LaunchFailureScan scanned, Process outer) {
+      LaunchFailureScan scanned, BackendExit outer) {
     if (launchFailure instanceof AbandonedStart abandoned) {
       abandoned.afterTheStartEnds(started -> releaseOnceTheAbandonedStartEnded(session, policyOutcomeUnknown, started));
       return;
@@ -267,17 +275,20 @@ final class BwrapSandboxedProcessLauncher {
     releaseSession(session, policyOutcomeUnknown, scanned::record, Optional.ofNullable(outer));
   }
 
-  private static void releaseOnceTheAbandonedStartEnded(BwrapSession session, boolean policyOutcomeUnknown, Optional<Process> started) {
+  private static void releaseOnceTheAbandonedStartEnded(BwrapSession session, boolean policyOutcomeUnknown,
+      Optional<BackendExit> started) {
     try {
       releaseSession(session, policyOutcomeUnknown, outcome -> {}, started);
     } catch (RuntimeException | Error failure) {
       session.diagnostics()
           .accept("the session of a start abandoned at its bound was not released once that start ended: " + failure);
+    } finally {
+      started.ifPresent(BackendExit::close);
     }
   }
 
   private static void releaseSession(BwrapSession session, boolean policyOutcomeUnknown, Consumer<SandboxEndScanOutcome> recorded,
-      Optional<Process> outer) {
+      Optional<BackendExit> outer) {
     if (policyOutcomeUnknown) {
       BwrapSessionStore.abandon(session);
       return;
@@ -286,17 +297,41 @@ final class BwrapSandboxedProcessLauncher {
         .map(started -> "pid " + started.pid() + ", which warden started for it, has not ended"));
   }
 
-  private static boolean endsWithin(Process outer, Duration bound) {
+  static BackendExit outerExitOf(Process outer) {
+    return outerExitOf(outer, FfmPidfdBinding::link);
+  }
+
+  static BackendExit outerExitOf(Process outer, Supplier<PidfdBinding> pidfds) {
+    if (outer instanceof TerminalBackendProcess backend) {
+      return PidfdBackendExit.open(outer.pid(), backend.retainedHandle(), pidfds.get());
+    }
+    return BackendExit.of(outer);
+  }
+
+  static BackendExit exitAfterTheStart(Process outer, Supplier<PidfdBinding> pidfds) {
+    if (!(outer instanceof TerminalBackendProcess backend)) {
+      return BackendExit.of(outer);
+    }
+    try {
+      return PidfdBackendExit.openIfRunning(outer.pid(), backend.retainedHandle(), pidfds.get())
+          .<BackendExit>map(exit -> exit)
+          .orElseGet(() -> HandleBackendExit.gone(outer.pid()));
+    } catch (RuntimeException refused) {
+      return new HandleBackendExit(outer.pid(), backend.retainedHandle());
+    }
+  }
+
+  private static boolean endsWithin(BackendExit outer, Duration bound) {
     long deadline = System.nanoTime() + bound.toNanos();
     boolean interrupted = false;
     try {
-      while (outer.isAlive()) {
+      while (!outer.ended()) {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
           return false;
         }
         try {
-          outer.waitFor(remaining, TimeUnit.NANOSECONDS);
+          outer.awaitEnded(Duration.ofNanos(remaining));
         } catch (InterruptedException _) {
           interrupted = true;
         }
@@ -366,16 +401,21 @@ final class BwrapSandboxedProcessLauncher {
     return Set.copyOf(mounted);
   }
 
-  private static ManagedEmbeddedTerminal embeddedControl(Process process) {
-    return embeddedControl(process, LinuxEmbeddedTerminal::new);
+  private static ManagedEmbeddedTerminal embeddedControl(Process process, BackendExit exit) {
+    return embeddedControl(process, exit, LinuxEmbeddedTerminal::new);
   }
 
   static ManagedEmbeddedTerminal embeddedControl(Process process, java.util.function.LongFunction<LinuxEmbeddedTerminal> attach) {
+    return embeddedControl(process, BackendExit.of(process), attach);
+  }
+
+  static ManagedEmbeddedTerminal embeddedControl(Process process, BackendExit exit,
+      java.util.function.LongFunction<LinuxEmbeddedTerminal> attach) {
     Optional<ProcessHandle> retained = process instanceof TerminalBackendProcess backend
         ? backend.retainedHandle() : Optional.of(process.toHandle());
     if (retained.isEmpty() || !retained.orElseThrow()
         .isAlive()) {
-      return endedEmbeddedControl(process);
+      return endedEmbeddedControl(exit);
     }
     ProcessHandle identity = retained.orElseThrow();
     if (identity.pid() != process.pid()) {
@@ -389,14 +429,14 @@ final class BwrapSandboxedProcessLauncher {
         terminal.verifyCapability();
       }
       if (!rootExited && identity.isAlive() && !terminal.exited()) {
-        return new ManagedEmbeddedTerminal(terminal::state, terminal::resume, process::isAlive);
+        return new ManagedEmbeddedTerminal(terminal::state, terminal::resume, () -> !exit.ended());
       }
     } catch (RuntimeException failure) {
       if (identity.isAlive() && (terminal == null || !terminal.exited())) {
         throw failure;
       }
     }
-    return endedEmbeddedControl(process);
+    return endedEmbeddedControl(exit);
   }
 
   static void refuseAnEmbeddedRootThatEnded(Optional<ManagedEmbeddedTerminal> embedded, Process outer) {
@@ -408,8 +448,12 @@ final class BwrapSandboxedProcessLauncher {
   }
 
   static ManagedEmbeddedTerminal endedEmbeddedControl(Process process) {
+    return endedEmbeddedControl(BackendExit.of(process));
+  }
+
+  static ManagedEmbeddedTerminal endedEmbeddedControl(BackendExit process) {
     try {
-      if (process.isAlive() && !process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+      if (!process.ended() && !process.awaitEnded(Duration.ofMillis(500))) {
         throw new SandboxEstablishmentException("Embedded terminal identity was lost while its backend is still running");
       }
       return new ManagedEmbeddedTerminal(() -> EmbeddedTerminalState.EXITED,

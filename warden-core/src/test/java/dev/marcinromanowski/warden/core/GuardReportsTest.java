@@ -2,91 +2,82 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class GuardReportsTest {
 
+  private final OutboxRig rig = new OutboxRig();
+  private final GuardReports reports = new GuardReports(rig.outbox.guardSinks());
+
   @Test
-  void reportsArriveInOrderAndFinishingDeliversWhatIsWaiting() throws Exception {
-    List<String> delivered = new CopyOnWriteArrayList<>();
-    GuardReports reports = new GuardReports(delivered::add);
+  void reportsArriveInOrderAndFinishingLeavesWhatIsAppended() throws InterruptedException {
+    rig.outbox.handOver();
 
     reports.offer("first");
-    reports.offer("second");
+    reports.offerRepeating("second");
+    reports.offerActReport("third");
     reports.finish();
-    reports.awaitDelivered(Duration.ofSeconds(5));
+    reports.awaitFinishing();
+    rig.outbox.torndown();
 
-    assertThat(delivered)
-        .containsExactly("first", "second");
-  }
-
-  @Test
-  void whileTheConsumerIsBlockedTheOldestAreDroppedAndTheNextReportCountsThem() throws Exception {
-    List<String> delivered = new CopyOnWriteArrayList<>();
-    CountDownLatch inside = new CountDownLatch(1);
-    CountDownLatch release = new CountDownLatch(1);
-    GuardReports reports = new GuardReports(message -> {
-      inside.countDown();
-      try {
-        release.await();
-      } catch (InterruptedException _) {
-        Thread.currentThread()
-            .interrupt();
-      }
-      delivered.add(message);
-    });
-
-    reports.offer("held");
-    assertThat(inside.await(5, TimeUnit.SECONDS))
+    assertThat(OutboxRig.joined(rig.drainers.getFirst()))
         .isTrue();
-    int more = GuardReports.KEPT_WHILE_BLOCKED + 3;
-    for (int report = 0; report < more; report++) {
-      reports.offer("report " + report);
-    }
-    release.countDown();
-    reports.finish();
-    reports.awaitDelivered(Duration.ofSeconds(5));
-
-    assertThat(delivered)
-        .hasSize(GuardReports.KEPT_WHILE_BLOCKED + 1);
-    assertThat(delivered.get(1))
-        .isEqualTo("3 earlier bind guard reports were dropped while the consumer was blocked. report 3");
-    assertThat(delivered.getLast())
-        .isEqualTo("report " + (more - 1));
+    assertThat(rig.delivered())
+        .containsExactly("first", "second", "third");
   }
 
   @Test
-  void statedNumberIsWhatTheReportsKeep() {
-    assertThat(GuardReports.KEPT_WHILE_BLOCKED)
+  void whileTheConsumerIsBlockedRepeatingReportsBeyondTheBoundAreCountedInOnePlaceholder() throws InterruptedException {
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    rig.holdOn("blocking", entered, release);
+    rig.outbox.handOver();
+    reports.offer("blocking");
+    OutboxRig.await(entered);
+    int more = GuardReports.KEPT_WHILE_BLOCKED + 3;
+
+    IntStream.range(0, more)
+        .forEach(i -> reports.offerRepeating("no answer " + i));
+    reports.offer("decision");
+    release.countDown();
+    rig.outbox.torndown();
+
+    assertThat(OutboxRig.joined(rig.drainers.getFirst()))
+        .isTrue();
+    assertThat(rig.delivered())
+        .hasSize(GuardReports.KEPT_WHILE_BLOCKED + 3)
+        .endsWith(LineClass.REPEATING.droppedHere(3), "decision");
+  }
+
+  @Test
+  void statedNumberIsWhatTheRepeatingClassKeeps() {
+    assertThat(LineClass.REPEATING.bound())
+        .isEqualTo(GuardReports.KEPT_WHILE_BLOCKED)
         .isEqualTo(16);
   }
 
   @Test
-  void consumerThatThrowsLeavesLaterReportsDelivered() throws Exception {
-    List<String> delivered = new CopyOnWriteArrayList<>();
-    GuardReports reports = new GuardReports(message -> {
-      if (message.equals("refused")) {
-        throw new IllegalStateException("consumer refused");
-      }
-      delivered.add(message);
-    });
-    Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
-    Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {});
-    try {
-      reports.offer("refused");
-      reports.offer("after");
-      reports.finish();
-      reports.awaitDelivered(Duration.ofSeconds(5));
-    } finally {
-      Thread.setDefaultUncaughtExceptionHandler(before);
-    }
+  void consumerThatThrowsLeavesLaterReportsDeliveredByTheDrainer() throws InterruptedException {
+    IllegalStateException refused = new IllegalStateException("the consumer refused first");
+    rig.failOn("first", refused);
+    rig.outbox.handOver();
 
-    assertThat(delivered)
-        .containsExactly("after");
+    reports.offer("first");
+    reports.offer("second");
+    reports.end();
+    reports.offer("after the end");
+    rig.outbox.torndown();
+
+    assertThat(OutboxRig.joined(rig.drainers.getFirst()))
+        .isTrue();
+    assertThat(rig.delivered())
+        .containsExactly("first", "second");
+    assertThat(rig.drainerHandled)
+        .containsExactly(refused);
+    assertThat(List.copyOf(rig.defects))
+        .isEmpty();
   }
 }

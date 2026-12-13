@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 final class SandboxControlPlaneBindGuard implements AutoCloseable {
 
@@ -40,12 +39,13 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   private final CompletableFuture<Optional<Throwable>> destroyed = new CompletableFuture<>();
   private volatile long lastReportDue;
   private final CountDownLatch guardStopped = new CountDownLatch(1);
+  private final Optional<SessionOutbox> ownOutbox;
 
   private SandboxControlPlaneBindGuard(
       Process process,
       int port,
       Runnable onViolation,
-      Consumer<String> diagnostics,
+      GuardOutlet outlet,
       PortListeners listeners,
       SandboxTimeouts timeouts,
       GuardSeams seams
@@ -55,7 +55,8 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     this.process = process;
     this.port = port;
     this.onViolation = onViolation;
-    this.reports = new GuardReports(diagnostics, acts);
+    this.reports = new GuardReports(outlet.sinks());
+    this.ownOutbox = outlet.owned();
     this.listeners = listeners;
     this.timeouts = timeouts;
     this.executor = Executors.newSingleThreadScheduledExecutor(polls -> acts.thread("warden-sandbox-control-plane-bind-guard", polls));
@@ -95,11 +96,50 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       SandboxTimeouts timeouts,
       GuardSeams seams
   ) {
+    SessionOutbox outbox = SessionOutbox.handedOver(Preconditions.nonNull(diagnostics, "diagnostics"),
+        Preconditions.nonNull(timeouts, "timeouts"));
+    return start(process, expectedPort, onViolation, new GuardOutlet(outbox.guardSinks(), Optional.of(outbox)), listeners, timeouts,
+        seams);
+  }
+
+  static SandboxControlPlaneBindGuard start(
+      Process process,
+      int expectedPort,
+      Runnable onViolation,
+      GuardSinks sinks,
+      PortListeners listeners,
+      SandboxTimeouts timeouts
+  ) {
+    return start(process, expectedPort, onViolation, sinks, listeners, timeouts, GuardSeams.SYSTEM);
+  }
+
+  static SandboxControlPlaneBindGuard start(
+      Process process,
+      int expectedPort,
+      Runnable onViolation,
+      GuardSinks sinks,
+      PortListeners listeners,
+      SandboxTimeouts timeouts,
+      GuardSeams seams
+  ) {
+    return start(process, expectedPort, onViolation, new GuardOutlet(Preconditions.nonNull(sinks, "sinks"), Optional.empty()),
+        listeners, timeouts, seams);
+  }
+
+  private static SandboxControlPlaneBindGuard start(
+      Process process,
+      int expectedPort,
+      Runnable onViolation,
+      GuardOutlet outlet,
+      PortListeners listeners,
+      SandboxTimeouts timeouts,
+      GuardSeams seams
+  ) {
     SandboxControlPlaneBindGuard guard = new SandboxControlPlaneBindGuard(
         Preconditions.nonNull(process, "process"),
         expectedPort,
         Preconditions.nonNull(onViolation, "onViolation"),
-        Preconditions.nonNull(diagnostics, "diagnostics"),
+        outlet,
         Preconditions.nonNull(listeners, "listeners"),
         Preconditions.nonNull(timeouts, "timeouts"),
         Preconditions.nonNull(seams, "seams")
@@ -109,7 +149,8 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     try {
       guard.executor.scheduleWithFixedDelay(guard::poll, interval, interval, TimeUnit.NANOSECONDS);
     } catch (Throwable startFailure) {
-      LaunchCleanup.releaseOnto(startFailure, guard.executor::shutdownNow, guard.reports::end);
+      LaunchCleanup.releaseOnto(startFailure, guard.executor::shutdownNow, guard.reports::end,
+          () -> guard.ownOutbox.ifPresent(SessionOutbox::torndown));
       throw startFailure;
     }
     return guard;
@@ -163,6 +204,8 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
             .toNanos(), clock.nanoTime() + SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.toNanos());
       }
       interrupted |= stopWhatStillRuns(stopBy);
+      interrupted |= ownOutbox.isPresent() && waitThrough(() -> ownOutbox.get()
+          .awaitDrained(left(stopBy)));
     } finally {
       guardStopped.countDown();
     }
@@ -279,14 +322,15 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     if (after != null) {
       after.interrupt();
     }
-    boolean interrupted = waitThrough(() -> reports.awaitDelivered(left(stopBy)));
+    boolean interrupted = false;
     if (after != null) {
-      interrupted |= waitThrough(() -> after.join(left(stopBy)));
+      interrupted = waitThrough(() -> after.join(left(stopBy)));
     }
     stopAsking();
     interrupted |= waitThrough(() -> executor.awaitTermination(left(stopBy)
         .toNanos(), TimeUnit.NANOSECONDS));
     reports.end();
+    ownOutbox.ifPresent(SessionOutbox::torndown);
     return interrupted;
   }
 
@@ -306,11 +350,12 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     }
   }
 
-  private boolean actsOnIt(boolean blindLimit) {
+  private boolean actsOnIt(boolean blindLimit, String decisionLine) {
     synchronized (decision) {
       if (closed) {
         return false;
       }
+      reports.offer(decisionLine);
       acting = true;
       blindAct = blindLimit;
       return true;
@@ -344,7 +389,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   private void answered() {
     if (blind) {
       blind = false;
-      reports.offer("control-plane bind guard answers again about port " + port + ", "
+      reports.offerRepeating("control-plane bind guard answers again about port " + port + ", "
           + Duration.ofNanos(System.nanoTime() - blindSinceNanos)
               .toMillis() + " ms after its first failed query.");
     }
@@ -365,7 +410,9 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     boolean[] reportThreadOwnsTheHandOver = {false};
     try {
       synchronized (decision) {
-        if (!actsOnIt(false)) {
+        if (!actsOnIt(false, "control-plane port " + port + " is bound to a non-loopback address. SBPL cannot restrict a"
+            + " bind/inbound grant to the loopback interface by itself, so this is enforced independently. Listening outside"
+            + " loopback: " + described(outsideLoopback) + ".")) {
           return;
         }
         actedOn = true;
@@ -376,10 +423,8 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
           acts::acted,
           () -> awaitLastUsers(users),
           () -> destroy[0] = closing() ? theClosesDestroy() : destroyOnce(),
-          () -> reports.offerActReport("control-plane port " + port + " is bound to a non-loopback address "
-              + described(outsideLoopback) + ". " + users.getNow("The kernel's last user of this socket was not read in time.")
-              + destroying(destroy[0].failure()) + " SBPL cannot restrict a bind/inbound grant to the"
-              + " loopback interface by itself, so this is enforced independently."),
+          () -> reports.offerActReport("control-plane bind guard acted on port " + port + "." + destroying(destroy[0].failure())
+              + " " + users.getNow("The kernel's last user of this socket was not read in time.")),
           () -> reportThreadOwnsTheHandOver[0] = reportWhatStillListens(destroy[0].failure() == null),
           this::stopAsking,
           () -> LaunchCleanup.throwIfPresent(notAsked),
@@ -414,7 +459,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     if (failure == null) {
       return " Destroying the process tree of pid=" + process.pid() + ".";
     }
-    return " Destroying the process tree of pid=" + process.pid() + " failed: " + failure + ", so that tree may still be running.";
+    return " Destroying the process tree of pid=" + process.pid() + " failed, so that tree may still be running: " + failure + ".";
   }
 
   private void awaitLastUsers(CompletableFuture<String> users) {
@@ -433,9 +478,9 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     if (users.isEmpty()) {
       return "The kernel names no last user of this socket.";
     }
-    return "The kernel's last user of this socket was pid " + users.stream()
+    return "The kernel's last user of this socket was pid " + CappedList.joined(users.stream()
         .map(String::valueOf)
-        .collect(Collectors.joining(", pid ")) + ".";
+        .toList(), ", pid ") + ".";
   }
 
   private boolean reportWhatStillListens(boolean treeDestroyed) {
@@ -472,32 +517,34 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       return "control-plane port " + port + " after the destroy: nothing listens outside loopback.";
     }
     if (!treeDestroyed) {
-      return "control-plane port " + port + " after the destroy: " + described(left)
-          + " still listens, and the destroy failed, so the process tree may still hold it.";
+      return "control-plane port " + port + " after the destroy: a listener outside loopback still listens, and the destroy"
+          + " failed, so the process tree may still hold it. Listening outside loopback: " + described(left) + ".";
     }
-    return "control-plane port " + port + " after the destroy: " + described(left)
-        + " still listens, outside the process tree and left running.";
+    return "control-plane port " + port + " after the destroy: a listener outside loopback still listens, outside the process"
+        + " tree and left running. Listening outside loopback: " + described(left) + ".";
   }
 
   private static String described(List<PortListener> listeners) {
-    return listeners.stream()
+    return CappedList.joined(listeners.stream()
         .map(listener -> "(" + listener.check()
             .description() + ")")
-        .collect(Collectors.joining(", "));
+        .toList(), ", ");
   }
 
   private void noAnswer(Throwable failure) {
     if (!blind) {
       blind = true;
       blindSinceNanos = System.nanoTime();
-      reports.offer("control-plane bind guard has no answer from netstat about port " + port + ": " + failure
+      reports.offerRepeating("control-plane bind guard has no answer from netstat about port " + port + ": " + failure
           + ". It keeps asking, and destroys the process tree of pid=" + process.pid() + " at its first failed query "
           + timeouts.bindGuardBlindLimit()
               .toMillis() + " ms or more after this one, unless one answers before.");
       return;
     }
     Duration blindFor = Duration.ofNanos(System.nanoTime() - blindSinceNanos);
-    if (blindFor.compareTo(timeouts.bindGuardBlindLimit()) < 0 || !actsOnIt(true)) {
+    if (blindFor.compareTo(timeouts.bindGuardBlindLimit()) < 0 || !actsOnIt(true, "control-plane bind guard had no answer"
+        + " from netstat about port " + port + " for " + blindFor.toMillis() + " ms, the last failure being " + failure
+        + ", so it cannot tell where that port is bound.")) {
       return;
     }
     Destroy[] destroy = {null};
@@ -505,8 +552,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       LaunchCleanup.runEach(
           acts::acted,
           () -> destroy[0] = closing() ? theClosesDestroy() : destroyOnce(),
-          () -> reports.offerActReport("control-plane bind guard had no answer from netstat about port " + port + " for "
-              + blindFor.toMillis() + " ms, the last failure being " + failure + ", so it cannot tell where that port is bound."
+          () -> reports.offerActReport("control-plane bind guard acted on port " + port + "."
               + destroying(destroy[0].failure())),
           this::stopAsking,
           () -> LaunchCleanup.throwIfPresent(destroy[0].failureOfThisThread())

@@ -58,6 +58,25 @@ if ($mode =~ /\Aembedded-terminal/) {
   }
   kill('KILL', $child); waitpid($child, 0); syswrite($states, "CLOSED\n"); exit 0;
 }
+if ($mode eq 'embedded-release') {
+  while (1) {
+    my $request = <$commands>;
+    last unless defined($request);
+    waitpid($child, POSIX::WNOHANG());
+    if ($request =~ /\ATSTATE (\d+)\n\z/) {
+      syswrite($states, "TSTATE $1 RUNNING\n");
+    } elsif ($request eq "TERM\n" || $request eq "KILL\n") {
+      my $sent = kill(substr($request, 0, 4), $child);
+      waitpid($child, POSIX::WNOHANG());
+      syswrite($states, 'ACK ' . ($sent ? 1 : 0) . "\n");
+    } elsif ($request eq "0\n") {
+      syswrite($states, 'ACK ' . (kill(0, $child) ? 1 : 0) . "\n");
+    } elsif ($request eq "CLOSE\n") {
+      kill('KILL', $child); waitpid($child, 0); syswrite($states, "CLOSED\n"); exit 0;
+    } else { die 'unexpected release request'; }
+  }
+  exit 0;
+}
 if ($mode eq 'notice') {
   syswrite($states, 'NOTICE ' . unpack('H*', 'fixture monitor notice') . "\n");
   my $request = <$commands>;

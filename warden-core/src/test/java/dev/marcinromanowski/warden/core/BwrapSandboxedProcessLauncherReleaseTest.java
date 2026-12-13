@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -51,6 +52,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 class BwrapSandboxedProcessLauncherReleaseTest {
 
+  private static final int POLLIN = 0x1;
   private static final Supplier<Process> NO_PROCESS = () -> {
     throw new IllegalStateException("no process expected");
   };
@@ -1240,6 +1242,159 @@ class BwrapSandboxedProcessLauncherReleaseTest {
         .hasValue(0);
     assertThat(entries())
         .hasSize(1);
+  }
+
+  @Test
+  void abandonedEmbeddedStartClosesEveryBackendExitItOpensAndNeverCallsTheBackendsProcess(@TempDir Path scratch) throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    RecordingPidfdBinding pidfds = new RecordingPidfdBinding()
+        .polling(POLLIN);
+    try {
+      Throwable thrown = abandonedEmbeddedStart(scratch, backend, pidfds);
+      List<String> left = entriesOnceReleased(() -> pidfds.callsOf("close") > 0);
+
+      assertThat(thrown)
+          .isInstanceOf(SessionStartAbandonedException.class);
+      assertThat(left)
+          .isEmpty();
+      assertThat(pidfds.callsOf("pidfd_open"))
+          .isOne();
+      assertThat(pidfds.callsOf("close"))
+          .isEqualTo(pidfds.callsOf("pidfd_open"));
+      assertThat(backend.calls())
+          .isEmpty();
+    } finally {
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
+  void abandonedEmbeddedStartWhoseBackendIsGoneReleasesTheSession(@TempDir Path scratch) throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    RecordingPidfdBinding pidfds = new RecordingPidfdBinding()
+        .opening(-Errno.ESRCH);
+    try {
+      Throwable thrown = abandonedEmbeddedStart(scratch, backend, pidfds);
+      List<String> left = entriesOnceReleased(() -> true);
+
+      assertThat(thrown)
+          .isInstanceOf(SessionStartAbandonedException.class);
+      assertThat(left)
+          .isEmpty();
+      assertThat(backend.calls())
+          .isEmpty();
+    } finally {
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
+  void failedLaunchNeverCallsTheBackendsProcess(@TempDir Path scratch) throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    RecordingPidfdBinding pidfds = new RecordingPidfdBinding()
+        .polling(0, POLLIN);
+    SandboxEstablishmentException refusal = new SandboxEstablishmentException("bwrap started no pid-namespace init within 5000 ms");
+    StubBwrapLaunchHost host = StubBwrapLaunchHost.capturingThrough(sessions, () -> {}, () -> {
+      TerminalBackendProcess outer = new TerminalBackendProcess(backend);
+      backend.blockFromNowOn();
+      return outer;
+    }, _ -> {
+      throw refusal;
+    })
+        .openingBackendPidfdsThrough(pidfds);
+    try {
+      Throwable thrown = launchedWithin(scratch, host);
+
+      assertThat(thrown)
+          .isSameAs(refusal);
+      assertThat(backend.calls())
+          .isEmpty();
+      assertThat(pidfds.callsOf("pidfd_send_signal"))
+          .isOne();
+      assertThat(pidfds.callsOf("close"))
+          .isEqualTo(pidfds.callsOf("pidfd_open"));
+      assertThat(entries())
+          .isEmpty();
+    } finally {
+      backend.unblock();
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
+  void failedLaunchWhoseBackendPidfdCannotBeOpenedNeverCallsTheBackendsProcess(@TempDir Path scratch) throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    RecordingPidfdBinding pidfds = new RecordingPidfdBinding()
+        .opening(-Errno.EMFILE, -Errno.EMFILE);
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      TerminalBackendProcess outer = new TerminalBackendProcess(backend);
+      backend.blockFromNowOn();
+      return outer;
+    })
+        .openingBackendPidfdsThrough(pidfds);
+    try {
+      Throwable thrown = launchedWithin(scratch, host);
+
+      assertThat(thrown)
+          .isInstanceOf(SandboxEstablishmentException.class)
+          .hasMessageContaining("could not open a pidfd on the embedded backend pid " + started.pid());
+      assertThat(backend.calls())
+          .isEmpty();
+      assertThat(started.waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+      assertThat(entries())
+          .isEmpty();
+    } finally {
+      backend.unblock();
+      started.destroyForcibly();
+    }
+  }
+
+  private Throwable abandonedEmbeddedStart(Path scratch, ConsumersBackend backend, PidfdBinding pidfds) throws IOException {
+    SessionProcessStarter starter = new SessionProcessStarter(Duration.ofMillis(300), serve -> SandboxThreads.namedDaemonThread(
+        "starter-under-test", serve));
+    CountDownLatch startMayEnd = new CountDownLatch(1);
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> starter.start(() -> {
+      awaitQuietly(startMayEnd);
+      TerminalBackendProcess started = new TerminalBackendProcess(backend);
+      backend.recordFromNowOn();
+      return started;
+    }, outer -> BwrapSandboxedProcessLauncher.exitAfterTheStart(outer, () -> pidfds)))
+        .openingBackendPidfdsThrough(pidfds);
+    Throwable thrown = launched(scratch, host, _ -> {});
+    startMayEnd.countDown();
+    return thrown;
+  }
+
+  private List<String> entriesOnceReleased(BooleanSupplier alsoDone) throws IOException {
+    long deadline = System.nanoTime() + Duration.ofSeconds(10)
+        .toNanos();
+    List<String> left = entries();
+    while ((!left.isEmpty() || !alsoDone.getAsBoolean()) && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(10));
+      left = entries();
+    }
+    return left;
+  }
+
+  private static Throwable launchedWithin(Path scratch, BwrapLaunchHost host) throws Exception {
+    List<Throwable> thrown = new CopyOnWriteArrayList<>();
+    Thread launch = Thread.ofPlatform()
+        .daemon()
+        .start(() -> {
+          try {
+            thrown.add(launched(scratch, host, _ -> {}));
+          } catch (IOException failed) {
+            thrown.add(failed);
+          }
+        });
+    assertThat(launch.join(Duration.ofSeconds(20)))
+        .isTrue();
+    return thrown.getFirst();
   }
 
   private static void awaitQuietly(CountDownLatch latch) {

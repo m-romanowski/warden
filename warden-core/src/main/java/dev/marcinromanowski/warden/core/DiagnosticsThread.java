@@ -6,6 +6,8 @@ import java.util.function.Function;
 
 final class DiagnosticsThread {
 
+  static final int BOUND = 1000;
+
   private static final ScopedValue<Boolean> HELPER = ScopedValue.newInstance();
   private static final DiagnosticsThread OF_THIS_LOADER = new DiagnosticsThread(
       task -> SandboxThreads.namedDaemonThread("warden-diagnostics", task));
@@ -43,9 +45,11 @@ final class DiagnosticsThread {
     deliver(() -> LaunchCleanup.throwIfPresent(failure));
   }
 
-  void deliver(Runnable task) {
-    Preconditions.nonNull(task, "task");
+  private void deliver(Runnable task) {
     synchronized (this) {
+      if (queue.size() >= BOUND) {
+        return;
+      }
       queue.addLast(task);
       if (draining) {
         return;

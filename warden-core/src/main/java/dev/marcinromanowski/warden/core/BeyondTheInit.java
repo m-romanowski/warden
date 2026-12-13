@@ -12,7 +12,7 @@ final class BeyondTheInit {
   static final long LONGEST_LISTING_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(160);
   static final long FOLLOW_UP_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
 
-  private final Process process;
+  private final BackendExit process;
   private final List<ProcessHandle> reached;
   private final Predicate<ProcessHandle> namespaceInit;
   private final ProcessView view;
@@ -53,6 +53,17 @@ final class BeyondTheInit {
       LongSupplier clock,
       SignalGate gate
   ) {
+    this(BackendExit.of(process), reached, namespaceInit, view, clock, gate);
+  }
+
+  BeyondTheInit(
+      BackendExit process,
+      List<ProcessHandle> reached,
+      Predicate<ProcessHandle> namespaceInit,
+      ProcessView view,
+      LongSupplier clock,
+      SignalGate gate
+  ) {
     this.gate = gate;
     this.clock = clock;
     this.process = process;
@@ -76,7 +87,7 @@ final class BeyondTheInit {
   }
 
   void askOnceListed() {
-    if (!process.isAlive()) {
+    if (process.ended()) {
       return;
     }
     long now = clock.getAsLong();
@@ -218,7 +229,7 @@ final class BeyondTheInit {
     }
   }
 
-  Process process() {
+  BackendExit process() {
     return process;
   }
 

@@ -5,6 +5,7 @@ import java.io.Serializable;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The outcome of the scan for a session's processes, as {@link SandboxEndUnconfirmedException} reports it: the kind,
@@ -19,33 +20,45 @@ public final class SandboxEndScanOutcome implements Serializable {
   private final SandboxEndScanKind kind;
   private final long[] pids;
   private final String reason;
+  private final Throwable cause;
 
-  private SandboxEndScanOutcome(SandboxEndScanKind kind, List<Long> pids, String reason) {
+  private SandboxEndScanOutcome(SandboxEndScanKind kind, List<Long> pids, String reason, Throwable cause) {
     this.kind = Objects.requireNonNull(kind, "kind");
     this.pids = pids.stream()
         .mapToLong(Long::longValue)
         .toArray();
     this.reason = Objects.requireNonNull(reason, "reason");
+    this.cause = cause;
   }
 
   /** No scan ran. */
   public static SandboxEndScanOutcome notRun() {
-    return new SandboxEndScanOutcome(SandboxEndScanKind.NOT_RUN, List.of(), "");
+    return new SandboxEndScanOutcome(SandboxEndScanKind.NOT_RUN, List.of(), "", null);
   }
 
   /** The scan found no process of the session. */
   public static SandboxEndScanOutcome empty() {
-    return new SandboxEndScanOutcome(SandboxEndScanKind.EMPTY, List.of(), "");
+    return new SandboxEndScanOutcome(SandboxEndScanKind.EMPTY, List.of(), "", null);
   }
 
   /** The scan found the given pids of the session, as the reason says. */
   public static SandboxEndScanOutcome carrying(List<Long> pids, String reason) {
-    return new SandboxEndScanOutcome(SandboxEndScanKind.CARRYING, List.copyOf(pids), reason);
+    return new SandboxEndScanOutcome(SandboxEndScanKind.CARRYING, List.copyOf(pids), reason, null);
   }
 
   /** The scan could not read the process table, {@code /proc} on Linux, as the reason says. */
   public static SandboxEndScanOutcome unreadable(String reason) {
-    return new SandboxEndScanOutcome(SandboxEndScanKind.UNREADABLE, List.of(), reason);
+    return new SandboxEndScanOutcome(SandboxEndScanKind.UNREADABLE, List.of(), reason, null);
+  }
+
+  /** The scan threw the given exception, so it could not read the process table, as the reason says. */
+  public static SandboxEndScanOutcome unreadable(String reason, Throwable cause) {
+    return new SandboxEndScanOutcome(SandboxEndScanKind.UNREADABLE, List.of(), reason, Objects.requireNonNull(cause, "cause"));
+  }
+
+  /** What the scan threw, for an unreadable outcome of a scan that threw, empty otherwise. */
+  public Optional<Throwable> cause() {
+    return Optional.ofNullable(cause);
   }
 
   /** The kind of outcome. */

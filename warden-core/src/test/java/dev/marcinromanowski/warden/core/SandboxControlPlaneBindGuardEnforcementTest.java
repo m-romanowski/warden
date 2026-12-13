@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -51,8 +53,18 @@ class SandboxControlPlaneBindGuardEnforcementTest {
           .isTrue();
       assertThat(guarded.goneWithinTheGuardsLimit())
           .isTrue();
-      assertThat(guarded.reported())
-          .anyMatch(message -> message.contains("(wildcard address \"*\")") && message.contains("last user of this socket was pid"));
+      List<String> reported = guarded.reportedThroughWhatStillListens();
+      int decision = firstIndex(reported, message -> message.contains("is bound to a non-loopback address")
+          && message.contains("Listening outside loopback: (wildcard address \"*\")"));
+      int cleanup = firstIndex(reported, message -> message.startsWith("macOS session cleanup scans="));
+      int acted = firstIndex(reported, message -> message.startsWith("control-plane bind guard acted on port")
+          && message.contains("last user of this socket was pid " + guarded.process()
+              .pid()));
+      assertThat(decision)
+          .isNotNegative()
+          .isLessThan(cleanup);
+      assertThat(cleanup)
+          .isLessThan(acted);
       guarded.closeLeavesNothing();
     }
   }
@@ -412,6 +424,13 @@ class SandboxControlPlaneBindGuardEnforcementTest {
 
   private static String listening(String before, String after, String addresses) {
     return before + "/usr/bin/perl -MIO::Socket::INET -e '" + LISTEN + "' \"$PORT\" " + addresses + " TOKEN" + after;
+  }
+
+  private static int firstIndex(List<String> reported, Predicate<String> line) {
+    return IntStream.range(0, reported.size())
+        .filter(index -> line.test(reported.get(index)))
+        .findFirst()
+        .orElse(-1);
   }
 
   private static GuardedPayload launch(Path scratch, String script, Consumer<String> consumer) throws IOException {

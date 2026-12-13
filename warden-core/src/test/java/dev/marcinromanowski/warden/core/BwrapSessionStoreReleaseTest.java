@@ -533,7 +533,7 @@ class BwrapSessionStoreReleaseTest {
   }
 
   @Test
-  void closeWhoseScanThrowsReleasesTheLockAndNeverUnloads() throws IOException {
+  void closeWhoseScanThrowsKeepsTheSessionReleasesTheLockAndNeverUnloads() throws IOException {
     Path root = abandoned(1)
         .getFirst();
     AtomicInteger unloads = new AtomicInteger();
@@ -545,11 +545,13 @@ class BwrapSessionStoreReleaseTest {
     }, CloseDiagnostics.over(_ -> {}));
 
     assertThat(catchThrowable(session::close))
-        .isSameAs(failure);
+        .isNull();
     assertThat(unloads)
         .hasValue(0);
     assertThat(lockable(root))
         .isTrue();
+    assertThat(root)
+        .isDirectory();
   }
 
   @Test

@@ -33,6 +33,8 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -93,7 +95,8 @@ class SandboxControlPlaneBindGuardTest {
     }
 
     assertThat(reported.getFirst())
-        .contains("is bound to a non-loopback address (wildcard address \"*\")")
+        .contains("is bound to a non-loopback address", "Listening outside loopback: (wildcard address \"*\")");
+    assertThat(reported.get(1))
         .contains("The kernel's last user of this socket was pid " + listener.pid());
     assertThat(reported.getLast())
         .contains("after the destroy: nothing listens outside loopback");
@@ -170,7 +173,8 @@ class SandboxControlPlaneBindGuardTest {
     }
 
     assertThat(reported.getFirst())
-        .contains("(wildcard address \"*\")")
+        .contains("(wildcard address \"*\")");
+    assertThat(reported.get(1))
         .contains("last user of this socket was pid " + child);
     assertThat(reported.getLast())
         .contains("nothing listens outside loopback");
@@ -201,13 +205,13 @@ class SandboxControlPlaneBindGuardTest {
 
       assertThat(exited)
           .isTrue();
-      awaitReports(reported, 2);
+      awaitReports(reported, 3);
     }
 
-    assertThat(reported.getFirst())
+    assertThat(reported.get(1))
         .contains("last user of this socket was pid " + left);
     assertThat(reported.getLast())
-        .contains("(wildcard address \"*\") still listens, outside the process tree and left running");
+        .contains("still listens, outside the process tree and left running", "Listening outside loopback: (wildcard address \"*\")");
     assertThat(ProcessHandle.of(left)
         .filter(ProcessHandle::isAlive))
         .isPresent();
@@ -226,10 +230,10 @@ class SandboxControlPlaneBindGuardTest {
 
     try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
-      awaitReports(reported, 1);
+      awaitReports(reported, 2);
     }
 
-    assertThat(reported.getFirst())
+    assertThat(reported.get(1))
         .contains("last user of this socket was pid " + left);
   }
 
@@ -248,12 +252,12 @@ class SandboxControlPlaneBindGuardTest {
           .isTrue();
       assertThat(listener.isAlive())
           .isTrue();
-      awaitReports(reported, 2);
+      awaitReports(reported, 3);
     } finally {
       payload.destroyForcibly();
     }
 
-    assertThat(reported.getFirst())
+    assertThat(reported.get(1))
         .contains("last user of this socket was pid " + listener.pid());
     assertThat(reported.getLast())
         .contains("still listens, outside the process tree and left running");
@@ -305,7 +309,7 @@ class SandboxControlPlaneBindGuardTest {
     }
 
     assertThat(reported)
-        .hasSize(2);
+        .hasSize(3);
   }
 
   @Test
@@ -380,12 +384,12 @@ class SandboxControlPlaneBindGuardTest {
         reported::add, stuckOnTheReport, SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(5, TimeUnit.SECONDS))
           .isTrue();
-      awaitReports(reported, 1);
+      awaitReports(reported, 2);
     } finally {
       release.countDown();
     }
 
-    assertThat(reported.getFirst())
+    assertThat(reported.get(1))
         .contains("last user of this socket was not read in time");
   }
 
@@ -410,10 +414,10 @@ class SandboxControlPlaneBindGuardTest {
         reported::add, failingOnTheReport, SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(5, TimeUnit.SECONDS))
           .isTrue();
-      awaitReports(reported, 1);
+      awaitReports(reported, 2);
     }
 
-    assertThat(reported.getFirst())
+    assertThat(reported.get(1))
         .contains("could not be read", "the report query failed");
   }
 
@@ -552,27 +556,27 @@ class SandboxControlPlaneBindGuardTest {
 
   @Test
   void closingWithNoViolationEndsTheThreadThatDeliversReports() throws Exception {
+    final List<LiveThread> before = WardenThreads.live();
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {},
         _ -> List.of(), SHORT_POLL, Duration.ofSeconds(30));
-    Set<Thread> deliverers = Thread.getAllStackTraces()
-        .keySet()
+    List<String> deliverers = WardenThreads.since(before)
         .stream()
-        .filter(thread -> thread.getName()
-            .equals("warden-sandbox-control-plane-bind-guard-reports"))
-        .collect(Collectors.toSet());
+        .filter("warden-session-diagnostics"::equals)
+        .toList();
 
     guard.close();
 
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (deliverers.stream()
-        .anyMatch(Thread::isAlive) && System.nanoTime() < deadline) {
+    while (WardenThreads.since(before)
+        .contains("warden-session-diagnostics") && System.nanoTime() < deadline) {
       Thread.sleep(20);
     }
     assertThat(deliverers)
-        .isNotEmpty()
-        .noneMatch(Thread::isAlive);
+        .isNotEmpty();
+    assertThat(WardenThreads.since(before))
+        .doesNotContain("warden-session-diagnostics");
   }
 
   @Test
@@ -664,7 +668,7 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void reportsWaitingWhenCloseReturnsAreNeverDeliveredAfterItAsTheDocsSay() throws Exception {
+  void reportsWaitingWhenCloseReturnsAreDeliveredAfterItAndNoneIsProducedAfterIt() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch blocked = new CountDownLatch(1);
@@ -689,13 +693,20 @@ class SandboxControlPlaneBindGuardTest {
 
     guard.close();
     closedAt.set(System.nanoTime());
+    final int askedByTheClose = asked.get();
     release.countDown();
     Thread.sleep(500);
+    final int deliveredAfterTheRelease = deliveredAt.size();
+    Thread.sleep(500);
 
+    assertThat(deliveredAt.getFirst())
+        .isLessThan(closedAt.get());
     assertThat(deliveredAt)
-        .hasSize(1)
-        .allSatisfy(at -> assertThat(at)
-            .isLessThan(closedAt.get()));
+        .anyMatch(at -> at > closedAt.get());
+    assertThat(deliveredAt)
+        .hasSize(deliveredAfterTheRelease);
+    assertThat(asked)
+        .hasValue(askedByTheClose);
   }
 
   @Test
@@ -729,7 +740,7 @@ class SandboxControlPlaneBindGuardTest {
         .allSatisfy(at -> assertThat(at)
             .isLessThan(closeReturned));
     assertThat(deliveredAt)
-        .hasSize(2)
+        .hasSize(3)
         .allSatisfy(at -> assertThat(at)
             .isLessThan(closeReturned));
     assertThat(reported.getLast())
@@ -1236,7 +1247,7 @@ class SandboxControlPlaneBindGuardTest {
     try {
       assertThat(refused.await(5, TimeUnit.SECONDS))
           .isTrue();
-      awaitReports(reported, 2);
+      awaitReports(reported, 3);
       final int asked = asks.get();
       SandboxedPayloadRows.pause(SHORT_POLL.multipliedBy(6));
       List<String> beforeTheClose = List.copyOf(reported);
@@ -1252,7 +1263,7 @@ class SandboxControlPlaneBindGuardTest {
       assertThat(asks.get())
           .isEqualTo(asked);
       assertThat(beforeTheClose)
-          .anyMatch(report -> report.contains("is bound to a non-loopback address") && report.contains("could not be asked")
+          .anyMatch(report -> report.contains("acted on port 9") && report.contains("could not be asked")
               && report.contains(refusal.getMessage()));
       assertThat(beforeTheClose)
           .anyMatch(report -> report.contains("after the destroy"));
@@ -1295,12 +1306,14 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void closeAfterAnActWhoseLastUserQueryCouldNotStartLetsNoReportReachTheConsumerAfterItReturned() throws Exception {
+  void closeAfterAnActWhoseLastUserQueryCouldNotStartProducesNoReportAfterItReturned() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     AtomicBoolean closeReturned = new AtomicBoolean();
     List<String> afterTheClose = new CopyOnWriteArrayList<>();
+    List<String> all = new CopyOnWriteArrayList<>();
     CountDownLatch destroyed = new CountDownLatch(1);
     SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroyed::countDown, message -> {
+      all.add(message);
       if (closeReturned.get()) {
         afterTheClose.add(message);
       }
@@ -1322,8 +1335,9 @@ class SandboxControlPlaneBindGuardTest {
           .isTrue();
       SandboxedPayloadRows.pause(Duration.ofSeconds(2));
 
-      assertThat(afterTheClose)
-          .isEmpty();
+      assertThat(all)
+          .hasSize(3)
+          .endsWith(afterTheClose.toArray(String[]::new));
     } finally {
       closeWithin(guard);
     }
@@ -1467,19 +1481,15 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void guardWhoseExecutorCannotStartItsThreadFailsItsStartAndEndsItsReportsThread() throws Exception {
+  void guardWhoseExecutorCannotStartItsThreadFailsItsStartAndEndsItsDrainer() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     IllegalStateException refusal = new IllegalStateException("no thread for the guard's polls");
-    AtomicReference<Thread> reportsThread = new AtomicReference<>();
+    final List<LiveThread> before = WardenThreads.live();
     GuardActs refusingTheExecutor = (name, body) -> {
       if (name.equals("warden-sandbox-control-plane-bind-guard")) {
         throw refusal;
       }
-      Thread thread = GuardActs.SYSTEM.thread(name, body);
-      if (name.endsWith("-reports")) {
-        reportsThread.set(thread);
-      }
-      return thread;
+      return GuardActs.SYSTEM.thread(name, body);
     };
     AtomicReference<SandboxControlPlaneBindGuard> started = new AtomicReference<>();
 
@@ -1489,9 +1499,13 @@ class SandboxControlPlaneBindGuardTest {
     try {
       assertThat(thrown)
           .isSameAs(refusal);
-      assertThat(reportsThread.get()
-          .join(Duration.ofSeconds(5)))
-          .isTrue();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (WardenThreads.since(before)
+          .contains("warden-session-diagnostics") && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertThat(WardenThreads.since(before))
+          .doesNotContain("warden-session-diagnostics");
     } finally {
       if (started.get() != null) {
         started.get()
@@ -1713,7 +1727,7 @@ class SandboxControlPlaneBindGuardTest {
     assertThat(queryRanPastTheClose)
         .isFalse();
     assertThat(byTheClose)
-        .hasSize(2);
+        .hasSize(3);
     assertThat(byTheClose.getLast())
         .isEqualTo("control-plane bind guard's report after the destroy of the process tree of pid=" + listener.pid()
             + " had not arrived within the bind guard close wait of 600 ms, so the close dropped it.");
@@ -1768,7 +1782,8 @@ class SandboxControlPlaneBindGuardTest {
         .isPositive()
         .isLessThan(closeReturned);
     assertThat(byTheClose)
-        .containsExactly("control-plane bind guard found port " + port + " bound outside loopback and destroyed the process tree of pid="
+        .hasSize(2)
+        .endsWith("control-plane bind guard found port " + port + " bound outside loopback and destroyed the process tree of pid="
             + listener.pid() + ", but its reports had not arrived within the bind guard close wait of 50 ms, so the close dropped them.");
     assertThat(reported)
         .isEqualTo(byTheClose);
@@ -2071,7 +2086,7 @@ class SandboxControlPlaneBindGuardTest {
     first.join(10_000);
 
     assertThat(deliveredAt)
-        .hasSize(2)
+        .hasSize(3)
         .allSatisfy(at -> assertThat(at)
             .isLessThan(secondReturned));
   }
@@ -2154,7 +2169,9 @@ class SandboxControlPlaneBindGuardTest {
         .isPositive()
         .isLessThan(Duration.ofMillis(500));
     assertThat(reported.getFirst())
-        .contains("non-loopback", "The kernel's last user of this socket was not read");
+        .contains("non-loopback");
+    assertThat(reported.get(1))
+        .contains("The kernel's last user of this socket was not read");
     assertThat(reported.getLast())
         .contains("after the destroy: nothing listens outside loopback");
   }
@@ -2589,7 +2606,7 @@ class SandboxControlPlaneBindGuardTest {
     try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
       throw refusal;
     }, reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
-      awaitReports(reported, 2);
+      awaitReports(reported, 3);
       Thread.sleep(DEFAULTS.bindGuardPollInterval()
           .multipliedBy(4)
           .toMillis());
@@ -2598,7 +2615,7 @@ class SandboxControlPlaneBindGuardTest {
     }
 
     assertThat(reported)
-        .hasSize(2);
+        .hasSize(3);
     assertThat(uncaught)
         .containsExactly(refusal);
   }
@@ -2890,16 +2907,74 @@ class SandboxControlPlaneBindGuardTest {
     try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
       throw new IllegalStateException("the tree could not be walked");
     }, reported::add, askedPort -> List.of(new PortListener("*")), SHORT_POLL, Duration.ofSeconds(30))) {
-      awaitReports(reported, 2);
+      awaitReports(reported, 3);
     } finally {
       Thread.setDefaultUncaughtExceptionHandler(before);
     }
 
-    assertThat(reported.getFirst())
+    assertThat(reported.get(1))
         .contains("Destroying the process tree of pid=" + listener.pid() + " failed", "the tree could not be walked");
     assertThat(reported.getLast())
-        .contains("(wildcard address \"*\") still listens", "the destroy failed, so the process tree may still hold it")
+        .contains("the destroy failed, so the process tree may still hold it", "Listening outside loopback: (wildcard address \"*\")")
         .doesNotContain("outside the process tree");
+  }
+
+  @Test
+  void outcomeKeepsTheFailedDestroyClauseBehindManyListeners() throws Exception {
+    List<String> reported = reportsOfOneFailedDestroyAmongManyListeners();
+
+    assertThat(reported.subList(0, 2))
+        .allSatisfy(line -> assertThat(line.length())
+            .isLessThan(SessionOutbox.LINE_LENGTH));
+    assertThat(reported.get(0))
+        .contains("is bound to a non-loopback address", "so this is enforced independently", "and 392 more");
+    assertThat(reported.get(1))
+        .contains("Destroying the process tree of pid=" + listener.pid() + " failed, so that tree may still be running",
+            "the tree could not be walked", "pid 100000", "and 392 more");
+  }
+
+  @Test
+  void afterTheDestroyLineKeepsItsVerdictBehindManyListeners() throws Exception {
+    List<String> reported = reportsOfOneFailedDestroyAmongManyListeners();
+
+    assertThat(reported.get(2))
+        .hasSizeLessThan(SessionOutbox.LINE_LENGTH)
+        .contains("the destroy failed, so the process tree may still hold it", "and 392 more");
+  }
+
+  private List<String> reportsOfOneFailedDestroyAmongManyListeners() throws Exception {
+    int port = freePort();
+    listener = TestProcesses.start(List.of("/bin/sleep", "60"));
+    List<String> reported = new CopyOnWriteArrayList<>();
+    List<PortListener> many = IntStream.range(0, 400)
+        .mapToObj(_ -> new PortListener("*"))
+        .toList();
+    List<Long> users = LongStream.range(0, 400)
+        .map(user -> 100_000 + user)
+        .boxed()
+        .toList();
+    PortListeners crowded = new PortListeners() {
+      @Override
+      public List<PortListener> listeningOn(int askedPort) {
+        return many;
+      }
+
+      @Override
+      public List<Long> lastUsersOf(int askedPort) {
+        return users;
+      }
+    };
+    Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
+    Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {});
+
+    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+      throw new IllegalStateException("the tree could not be walked");
+    }, reported::add, crowded, SHORT_POLL, Duration.ofSeconds(30))) {
+      awaitReports(reported, 3);
+    } finally {
+      Thread.setDefaultUncaughtExceptionHandler(before);
+    }
+    return reported;
   }
 
   @Test

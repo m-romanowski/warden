@@ -260,7 +260,7 @@ final class NamespaceInitCapture {
   }
 
   private static boolean exitedWithin(Process outer, InterruptRecord interrupts) {
-    return ExitWait.blockUntilExited(outer, EXIT_WAIT, MONOTONIC, true, interrupts) == ExitWaitOutcome.EXITED;
+    return ExitWait.blockUntilExited(BackendExit.of(outer), EXIT_WAIT, MONOTONIC, true, interrupts) == ExitWaitOutcome.EXITED;
   }
 
   private SessionEnd publishedOnceArmed(Process outer, InitCandidate candidate, InitPidfd pidfd, CaptureWait wait) {

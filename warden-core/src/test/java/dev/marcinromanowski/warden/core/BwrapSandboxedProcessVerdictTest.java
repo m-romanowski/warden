@@ -9,6 +9,7 @@ import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxResource;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.nio.file.Files;
@@ -30,6 +31,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 class BwrapSandboxedProcessVerdictTest {
 
@@ -174,7 +177,7 @@ class BwrapSandboxedProcessVerdictTest {
   }
 
   @Test
-  void scanThatThrowsSurfacesTheSessionFilesOnItsCloseAndAnyConcurrentCloseReadsItUnreadableAndReturns() throws Exception {
+  void scanThatThrowsKeepsTheSessionWithTheKeptLineForEveryCloserAndTheOutcomeCarriesTheThrowable() throws Exception {
     IllegalStateException failure = new IllegalStateException("the scan failed");
     CountDownLatch scanning = new CountDownLatch(1);
     BwrapSandboxedProcess process = rig()
@@ -196,11 +199,102 @@ class BwrapSandboxedProcessVerdictTest {
     assertThat(second)
         .isNull();
     assertThat(first.get())
-        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
-            .containsExactly(SandboxResource.SESSION_FILES));
-    assertThat(first.get()
-        .getSuppressed())
-        .containsExactly(failure);
+        .isNull();
+    assertThat(delivered)
+        .anyMatch(line -> line.startsWith("kept sandbox session") && line.contains("the scan threw " + failure));
+  }
+
+  @Test
+  void scanThatThrowsRecordsAnUnreadableOutcomeWhoseCauseIsTheThrowable() {
+    IllegalStateException failure = new IllegalStateException("the scan failed");
+    List<SandboxEndScanOutcome> outcomes = new CopyOnWriteArrayList<>();
+    Path root = sessions.resolve(AppArmorSessionProfileNames.forNewSession()
+        .sessionId());
+    BwrapSession session = BwrapSessionStore.openAt(root, lock -> new BwrapSession(root, lock, SandboxTimeouts.defaults(),
+        BwrapSessions.REMOVED, sessionId -> {
+          throw failure;
+        }, CloseDiagnostics.over(delivered::add)));
+
+    Optional<String> kept = session.release(outcomes::add);
+
+    assertThat(kept)
+        .contains("the scan threw " + failure);
+    assertThat(outcomes)
+        .singleElement()
+        .satisfies(outcome -> assertThat(outcome.cause())
+            .containsSame(failure));
+  }
+
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void releaseWorkNeverCallsTheConsumersProcess() throws Exception {
+    Process started = TestProcesses.start(List.of("/bin/sleep", "30"));
+    ConsumersBackend backend = new ConsumersBackend(started);
+    BwrapSandboxedProcess process = rig()
+        .outer(new TerminalBackendProcess(backend), BackendExit.of(started))
+        .build();
+    backend.blockFromNowOn();
+
+    try {
+      AtomicReference<Throwable> destroyed = new AtomicReference<>();
+      AtomicReference<Throwable> closed = new AtomicReference<>();
+      assertThat(Thread.ofPlatform()
+          .daemon()
+          .start(() -> destroyed.set(catchThrowable(process::destroyForcibly)))
+          .join(Duration.ofSeconds(20)))
+          .isTrue();
+      assertThat(Thread.ofPlatform()
+          .daemon()
+          .start(() -> closed.set(catchThrowable(process::close)))
+          .join(Duration.ofSeconds(20)))
+          .isTrue();
+
+      assertThat(backend.calls())
+          .isEmpty();
+      assertThat(closed.get())
+          .isNull();
+    } finally {
+      backend.unblock();
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
+  void closeCalledFromInsideItsOwnReleaseWorkIsRefusedAndTheOuterCloseStillEndsTheSession() {
+    AtomicReference<BwrapSandboxedProcess> self = new AtomicReference<>();
+    List<Throwable> inner = new CopyOnWriteArrayList<>();
+    BwrapSandboxedProcess process = rig()
+        .scan(sessionId -> {
+          inner.add(catchThrowable(() -> self.get()
+              .close()));
+          return SandboxEndScanOutcome.empty();
+        })
+        .build();
+    self.set(process);
+
+    Throwable outer = catchThrowable(process::close);
+
+    assertThat(inner)
+        .singleElement()
+        .isInstanceOfSatisfying(IllegalStateException.class, refused -> assertThat(refused)
+            .hasMessageStartingWith("warden cannot close sandboxed process pid=" + process.pid() + " from inside its own close"));
+    assertThat(outer)
+        .isNull();
+  }
+
+  @Test
+  void scanThatThrowsAnErrorRethrowsItOnceTheLockIsClosed() {
+    StubError failure = new StubError();
+    BwrapSandboxedProcess process = rig()
+        .scan(sessionId -> {
+          throw failure;
+        })
+        .build();
+
+    Throwable thrown = catchThrowable(process::close);
+
+    assertThat(thrown)
+        .isSameAs(failure);
   }
 
   @Test

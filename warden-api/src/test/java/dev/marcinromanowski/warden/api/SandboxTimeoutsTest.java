@@ -169,6 +169,68 @@ class SandboxTimeoutsTest {
   }
 
   @Test
+  void diagnosticsStallDefaultsToTenSeconds() {
+    assertThat(SandboxTimeouts.defaults()
+        .diagnosticsStall())
+        .isEqualTo(Duration.ofSeconds(10))
+        .isEqualTo(SandboxTimeouts.DEFAULT_DIAGNOSTICS_STALL);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("diagnosticsStallsOutsideTheRange")
+  void diagnosticsStallOutsideItsRangeIsRefused(Duration bound) {
+    assertThatThrownBy(() -> SandboxTimeouts.defaults()
+        .withDiagnosticsStall(bound))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("diagnosticsStall must be between PT1S and PT10M");
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("diagnosticsStallsAtTheRangesEnds")
+  void diagnosticsStallAtEitherEndOfItsRangeIsTakenAndLeavesTheOthersAlone(Duration bound) {
+    SandboxTimeouts settled = SandboxTimeouts.defaults()
+        .withDiagnosticsStall(bound);
+
+    assertThat(settled.diagnosticsStall())
+        .isEqualTo(bound);
+    assertThat(settled.withDiagnosticsStall(SandboxTimeouts.DEFAULT_DIAGNOSTICS_STALL))
+        .isEqualTo(SandboxTimeouts.defaults());
+  }
+
+  @Test
+  void everyOtherSettingKeepsTheDiagnosticsStall() {
+    SandboxTimeouts settled = SandboxTimeouts.defaults()
+        .withDiagnosticsStall(Duration.ofSeconds(1));
+
+    assertThat(everyTimeout().map(arguments -> ((BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) arguments.get()[1])
+            .apply(settled, Duration.ofSeconds(2))
+            .diagnosticsStall()))
+        .containsOnly(Duration.ofSeconds(1));
+    assertThat(settled.withPayloadStart(Duration.ofSeconds(2))
+        .withSetupCeiling(Duration.ofMinutes(2))
+        .diagnosticsStall())
+        .isEqualTo(Duration.ofSeconds(1));
+  }
+
+  @Test
+  void diagnosticsStallRefusesNull() {
+    assertThatThrownBy(() -> SandboxTimeouts.defaults()
+        .withDiagnosticsStall(null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("diagnosticsStall must not be null");
+  }
+
+  static Stream<Duration> diagnosticsStallsOutsideTheRange() {
+    return Stream.of(Duration.ZERO, Duration.ofMillis(-1), Duration.ofSeconds(1)
+        .minusNanos(1), Duration.ofMinutes(10)
+        .plusNanos(1), SandboxTimeouts.MAXIMUM);
+  }
+
+  static Stream<Duration> diagnosticsStallsAtTheRangesEnds() {
+    return Stream.of(Duration.ofSeconds(1), Duration.ofMinutes(10));
+  }
+
+  @Test
   void payloadStartDefaultsToSixtyThreeSeconds() {
     assertThat(SandboxTimeouts.defaults()
         .payloadStart())
@@ -329,7 +391,8 @@ class SandboxTimeoutsTest {
         timeouts.payloadStart(),
         timeouts.setupCeiling(),
         timeouts.macOsProfileCheck(),
-        timeouts.controlPlanePortWait()
+        timeouts.controlPlanePortWait(),
+        timeouts.diagnosticsStall()
     );
   }
 
@@ -465,7 +528,8 @@ class SandboxTimeoutsTest {
         SandboxTimeouts.DEFAULT_PAYLOAD_START,
         SandboxTimeouts.DEFAULT_SETUP_CEILING,
         SandboxTimeouts.DEFAULT_MAC_OS_PROFILE_CHECK,
-        null))
+        null,
+        SandboxTimeouts.DEFAULT_DIAGNOSTICS_STALL))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("controlPlanePortWait must not be null");
   }

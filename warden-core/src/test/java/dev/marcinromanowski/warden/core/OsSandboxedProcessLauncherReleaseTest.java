@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
@@ -21,6 +22,7 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,11 +33,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -47,6 +51,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 @EnabledOnOs(OS.MAC)
 class OsSandboxedProcessLauncherReleaseTest {
+
+  private static final Duration LAUNCH_BOUND = Duration.ofSeconds(10);
 
   @Test
   void launchWhoseDiagnosticsFailAfterItsProcessStartedDestroysTheProcessRemovesItsProfileAndStopsItsProxy(
@@ -106,7 +112,7 @@ class OsSandboxedProcessLauncherReleaseTest {
           throw startFailure;
         }));
 
-    Throwable thrown = catchThrowable(() -> launcher.launch(request));
+    Throwable thrown = failedWithin(launcher, request);
 
     assertThat(thrown)
         .isSameAs(startFailure);
@@ -168,9 +174,12 @@ class OsSandboxedProcessLauncherReleaseTest {
         timeouts -> {
           throw guardFailure;
         }));
+    final LedgerAndSessions before = LedgerAndSessions.now();
 
-    Throwable thrown = catchThrowable(() -> launcher.launch(request));
+    Throwable thrown = failedWithin(launcher, request);
 
+    assertThat(LedgerAndSessions.now())
+        .isEqualTo(before);
     assertThat(refused)
         .extracting(Throwable::getMessage)
         .anySatisfy(message -> assertThat(message)
@@ -319,7 +328,7 @@ class OsSandboxedProcessLauncherReleaseTest {
           throw guardFailure;
         }));
 
-    Throwable thrown = catchThrowable(() -> launcher.launch(request));
+    Throwable thrown = failedWithin(launcher, request);
 
     assertThat(thrown)
         .isSameAs(guardFailure);
@@ -740,7 +749,7 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void closeAndForcedDestroyFromTheDiagnosticsConsumerDuringTheReleaseReturnAndRunNothingAgain(@TempDir Path scratchParameter)
+  void closeAndForcedDestroyFromTheDiagnosticsConsumerAtTheDeliveryReturnAndRunNothingAgain(@TempDir Path scratchParameter)
       throws Exception {
     AtomicInteger proxyStops = new AtomicInteger();
     AtomicReference<OsSandboxedProcess> self = new AtomicReference<>();
@@ -798,7 +807,7 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void forcedDestroyFromTheDiagnosticsConsumerDuringTheReleaseStillKillsTheTree(@TempDir Path scratchParameter) throws Exception {
+  void forcedDestroyFromTheDiagnosticsConsumerAtTheDeliveryStillKillsTheTree(@TempDir Path scratchParameter) throws Exception {
     AtomicInteger killedBeforeTheProxyStopped = new AtomicInteger(-1);
     AtomicReference<OsSandboxedProcess> self = new AtomicReference<>();
     ScriptedProcess direct = new ScriptedProcess(false, Stream::empty);
@@ -819,6 +828,235 @@ class OsSandboxedProcessLauncherReleaseTest {
         .hasValue(1);
   }
 
+  @Test
+  void failedLaunchAfterBornFillsTheStartedLine(@TempDir Path scratchParameter) throws Exception {
+    Path scratch = scratchParameter.toRealPath();
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(delivered::add, new StubSeatbeltLaunchHost(() -> {
+      throw new IllegalStateException("the start failed after the root was born");
+    }));
+    List<Throwable> thrown = new CopyOnWriteArrayList<>();
+
+    boolean returned = Thread.ofPlatform()
+        .daemon()
+        .start(() -> thrown.add(catchThrowable(() -> launcher.launch(request(scratch)))))
+        .join(LAUNCH_BOUND);
+
+    assertThat(delivered)
+        .contains("sandboxed process started pid=" + TestLaunchServices.ENROLLED_ROOT);
+    assertThat(returned)
+        .isTrue();
+    assertThat(thrown)
+        .singleElement()
+        .isNotNull();
+  }
+
+  @Test
+  void reservationAfterTheFailedLaunchsFillLeavesNothingBehind(@TempDir Path scratchParameter) throws IOException {
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(delivered::add, new StubSeatbeltLaunchHost(
+        (_, enrollRoot) -> {
+          throw new IllegalStateException("the start failed before the root was born");
+        }, TestHostTools::netstat, TestLaunchServices.stubbed()
+            .afterTheFailedFill(slot -> slot.reserve(TestLaunchServices.ENROLLED_ROOT))));
+
+    Throwable thrown = failedWithin(launcher, request(scratchParameter.toRealPath()));
+
+    assertThat(thrown)
+        .hasMessage("the start failed before the root was born");
+    assertThat(delivered)
+        .noneMatch(line -> line.startsWith("sandboxed process started"));
+  }
+
+  @Test
+  void closeCarriesTheConsumersFailuresOnTheProxyStopAndTheSessionCleanupAndReleasesTheSession(@TempDir Path scratchParameter)
+      throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    AtomicBoolean refusing = new AtomicBoolean();
+    List<Throwable> refused = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
+      if (refusing.get() && (message.startsWith("proxy stopped") || message.startsWith("macOS session cleanup"))) {
+        IllegalStateException failure = new IllegalStateException("the consumer refused " + message);
+        refused.add(failure);
+        throw failure;
+      }
+    }, new StubSeatbeltLaunchHost(() -> new MacOsSessionProcess(new StubProcess(), signal -> false)));
+    final LedgerAndSessions before = LedgerAndSessions.now();
+    SandboxedProcess launched = launcher.launch(request(scratch));
+    refusing.set(true);
+
+    Throwable thrown = catchThrowable(launched::close);
+
+    assertThat(LedgerAndSessions.now())
+        .isEqualTo(before);
+    assertThat(refused)
+        .extracting(Throwable::getMessage)
+        .anySatisfy(message -> assertThat(message)
+            .startsWith("the consumer refused proxy stopped port="))
+        .anySatisfy(message -> assertThat(message)
+            .startsWith("the consumer refused macOS session cleanup scans="));
+    assertThat(thrown)
+        .isIn(refused);
+  }
+
+  @Test
+  void interruptFromTheStartedLineRefusesKeepsTheFlagAndReleasesTheSession(@TempDir Path scratchParameter) throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    Thread launching = Thread.currentThread();
+    StubProcess payload = new StubProcess();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
+      if (message.startsWith("sandboxed process started")) {
+        launching.interrupt();
+      }
+    }, new StubSeatbeltLaunchHost(() -> new MacOsSessionProcess(payload, signal -> false)));
+    final LedgerAndSessions before = LedgerAndSessions.now();
+
+    Throwable refused = catchThrowable(() -> launcher.launch(request(scratch)));
+    boolean kept = Thread.interrupted();
+
+    assertThat(refused)
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasCauseInstanceOf(InterruptedException.class)
+        .hasMessageEndingWith("so warden stopped the payload if it had started under its profile and released what the launch built");
+    assertThat(kept)
+        .isTrue();
+    assertThat(payload.alive)
+        .isFalse();
+    assertThat(LedgerAndSessions.now())
+        .isEqualTo(before);
+  }
+
+  @Test
+  void closedSessionLeavesNoWardenThreadAlive(@TempDir Path scratchParameter) throws Exception {
+    Path scratch = scratchParameter.toRealPath();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {},
+        new StubSeatbeltLaunchHost(() -> new MacOsSessionProcess(new StubProcess(), signal -> false)));
+    final List<LiveThread> before = WardenThreads.live();
+    SandboxedProcess launched = launcher.launch(request(scratch));
+    List<String> ofTheSession = WardenThreads.since(before);
+
+    launched.close();
+    long deadline = System.nanoTime() + LAUNCH_BOUND.toNanos();
+    List<String> left = WardenThreads.since(before);
+    while (!left.isEmpty() && System.nanoTime() < deadline) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      left = WardenThreads.since(before);
+    }
+
+    assertThat(ofTheSession)
+        .contains("warden-session-diagnostics");
+    assertThat(left)
+        .isEmpty();
+  }
+
+  @Test
+  void sweepOfMoreRecordsThanTheEventBackstopKeepsEverySweepLine(@TempDir Path scratchParameter) throws IOException {
+    Path root = scratchParameter.toRealPath()
+        .resolve("root");
+    Path parent = Files.createDirectories(root.resolve(LauncherSessionDirectory.NAME),
+        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    int records = LineClass.EVENT.bound() + 5;
+    for (int record = 0; record < records; record++) {
+      Path abandoned = Files.createDirectory(parent.resolve("ws-" + String.format("%013d", record)),
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwxr-xr-x")));
+      Files.createFile(abandoned.resolve(MacOsSessionMetadata.FILE_NAME));
+    }
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(delivered::add, new StubSeatbeltLaunchHost(
+        (_, enrollRoot) -> {
+          throw new IllegalStateException("the start failed after the sweep");
+        }, TestHostTools::netstat, TestLaunchServices.stubbed()
+            .rootedAt(root)));
+
+    Throwable thrown = failedWithin(launcher, request(scratchParameter.toRealPath()));
+
+    assertThat(thrown)
+        .hasMessage("the start failed after the sweep");
+    assertThat(delivered)
+        .filteredOn(line -> line.startsWith("Cannot reclaim macOS session ws-"))
+        .hasSize(records);
+    assertThat(delivered)
+        .noneMatch(line -> line.contains("were dropped here"));
+  }
+
+  @Test
+  void startedLinePrecedesEveryLineThePayloadCanCause(@TempDir Path scratchParameter) throws IOException {
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    List<String> answers = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(delivered::add, new StubSeatbeltLaunchHost(
+        (proxyUrl, enrollRoot) -> {
+          enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
+          MonitorEnrollment.noticesOf(enrollRoot)
+              .accept("macOS session monitor: a notice the payload caused");
+          answers.add(forwardedThrough(URI.create(proxyUrl)));
+          return new MacOsSessionProcess(new StubProcess(), signal -> false);
+        }, TestHostTools::netstat, TestLaunchServices.stubbed()));
+
+    try (SandboxedProcess launched = launcher.launch(request(scratchParameter.toRealPath()))) {
+      int started = IntStream.range(0, delivered.size())
+          .filter(index -> delivered.get(index)
+              .startsWith("sandboxed process started pid="))
+          .findFirst()
+          .orElse(-1);
+
+      assertThat(answers)
+          .singleElement()
+          .asString()
+          .startsWith("HTTP/1.1 403");
+      assertThat(started)
+          .isNotNegative()
+          .isLessThan(delivered.indexOf("macOS session monitor: a notice the payload caused"));
+      assertThat(delivered)
+          .filteredOn(line -> line.contains("192.0.2.1"))
+          .isNotEmpty()
+          .allSatisfy(line -> assertThat(delivered.indexOf(line))
+              .isGreaterThan(started));
+    }
+  }
+
+  private static String forwardedThrough(URI proxy) {
+    try (Socket socket = new Socket(proxy.getHost(), proxy.getPort())) {
+      OutputStream out = socket.getOutputStream();
+      out.write("GET http://192.0.2.1/ HTTP/1.1\r\nHost: 192.0.2.1\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+      out.flush();
+      return new String(socket.getInputStream()
+          .readAllBytes(), StandardCharsets.US_ASCII);
+    } catch (IOException failed) {
+      throw new UncheckedIOException(failed);
+    }
+  }
+
+  private static Throwable failedWithin(OsSandboxedProcessLauncher launcher, SandboxLaunchRequest request) {
+    List<Throwable> thrown = new CopyOnWriteArrayList<>();
+    boolean returned;
+    try {
+      returned = Thread.ofPlatform()
+          .daemon()
+          .start(() -> thrown.add(catchThrowable(() -> launcher.launch(request))))
+          .join(LAUNCH_BOUND);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread()
+          .interrupt();
+      throw new IllegalStateException(interrupted);
+    }
+    assertThat(returned)
+        .isTrue();
+    return thrown.getFirst();
+  }
+
+  @Test
+  void closeCalledTwiceDeliversOneProxyStoppedLine(@TempDir Path scratchParameter) throws Exception {
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    OsSandboxedProcess process = releasable(scratchParameter, delivered::add);
+
+    process.close();
+    process.close();
+
+    assertThat(delivered)
+        .filteredOn(line -> line.startsWith("proxy stopped"))
+        .hasSize(1);
+  }
+
   private static OsSandboxedProcess releasable(Path scratchParameter, Consumer<String> diagnostics) throws IOException {
     return releasable(scratchParameter, new ScriptedProcess(false, Stream::empty), diagnostics);
   }
@@ -827,10 +1065,11 @@ class OsSandboxedProcessLauncherReleaseTest {
       throws IOException {
     Path profile = Files.createFile(scratchParameter.toRealPath()
         .resolve("profile-" + System.nanoTime() + ".sb"));
+    SessionOutbox outbox = SessionOutbox.handedOver(diagnostics, SandboxTimeouts.defaults());
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
-        "test", diagnostics);
-    return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), diagnostics,
-        SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
+        "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
+    return OsSandboxedProcess.inSession(direct, TestReservations.unbudgeted(proxy), new SeatbeltSessionFiles(profile,
+        Optional.empty()), Optional.empty(), outbox, SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 
   static SandboxLaunchRequest requestTooLargeForTheProfileAsText(Path scratch) {

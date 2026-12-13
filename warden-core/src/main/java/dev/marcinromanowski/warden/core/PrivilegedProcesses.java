@@ -90,7 +90,8 @@ final class PrivilegedProcesses {
     InterruptRecord interrupts = new InterruptRecord();
     interrupts.takeTheThreadsFlag();
     try {
-      return exitValueOrTimedOut(process, command, ExitWait.blockUntilExited(process, commandTimeout, time, true, interrupts));
+      return exitValueOrTimedOut(process, command,
+          ExitWait.blockUntilExited(BackendExit.of(process), commandTimeout, time, true, interrupts));
     } finally {
       interrupts.restore();
     }

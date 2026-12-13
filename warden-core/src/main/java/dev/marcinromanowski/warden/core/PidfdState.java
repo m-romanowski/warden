@@ -47,7 +47,7 @@ final class PidfdState implements Runnable {
       return new GatedInitPidfd(state, cleaner);
     } catch (RuntimeException | Error failure) {
       if (state == null) {
-        int closed = binding.close(descriptor);
+        int closed = closeDescriptor(binding, descriptor);
         emit(diagnostics, closeFailure(pid, closed));
       } else {
         state.closeFor(PidfdCloseReason.REFUSED_BEFORE_PUBLISH);
@@ -173,6 +173,10 @@ final class PidfdState implements Runnable {
 
   private synchronized PollOutcome closedPoll() {
     return ended ? PollOutcome.READABLE : PollOutcome.CLEAN;
+  }
+
+  static int closeDescriptor(PidfdBinding binding, int descriptor) {
+    return binding.close(descriptor);
   }
 
   private static String closeFailure(long pid, int closed) {

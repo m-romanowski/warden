@@ -182,7 +182,11 @@ class SandboxProxyBudgetTest {
   void reservesTheThreadsOfThePoolItIsGivenOnMacOs(int threads, @TempDir Path directory) {
     List<Long> reservedThreads = new ArrayList<>();
     ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
-    OsSandboxedProcessLauncher launcher = macOsLauncher(line -> reservedThreads.add(ledger.reservedThreads()), ledger, List::of);
+    OsSandboxedProcessLauncher launcher = macOsLauncher(line -> {
+      if (line.startsWith("proxy started")) {
+        reservedThreads.add(ledger.reservedThreads());
+      }
+    }, ledger, List::of);
     SandboxLaunchRequest startsInNoDirectory = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
         .sandboxRoot(directory)
         .workingDirectory(directory.resolve("absent")

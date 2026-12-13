@@ -45,7 +45,8 @@ final class KernelBwrapLaunchHost implements BwrapLaunchHost {
   @Override
   public Process start(SandboxLaunchRequest request, List<String> argv) {
     return SessionProcessStarter.shared()
-        .start(() -> BwrapSandboxedProcessLauncher.startProcess(request, argv));
+        .start(() -> BwrapSandboxedProcessLauncher.startProcess(request, argv),
+            outer -> BwrapSandboxedProcessLauncher.exitAfterTheStart(outer, this::backendPidfds));
   }
 
   @Override

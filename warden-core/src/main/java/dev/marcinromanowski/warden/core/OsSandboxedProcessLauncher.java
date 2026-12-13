@@ -4,6 +4,7 @@ import dev.marcinromanowski.warden.api.HostTools;
 import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.MacOsHostTools;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
@@ -193,30 +194,33 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     ProxyReservation reservation = proxySettings.ledger()
         .reserve(limits.proxyConnections(), limits.proxyThreads(), ProxyFixedShare.MAC_OS,
         heldAddresses);
-    SessionSinkRouter router = SessionSinkRouter.over(diagnostics);
-    return router.inPlace(() -> launchInSession(request, checked, temporary, ownFiles, reservation, router));
+    SessionOutbox outbox = SessionOutbox.over(diagnostics, request.timeouts());
+    return outbox.launch(scope -> launchInSession(request, checked, temporary, ownFiles, reservation, outbox, scope));
   }
 
   private SandboxedProcess launchInSession(SandboxLaunchRequest request, CheckedMacOsHostTools checked, Path temporary,
-      SeatbeltFilePlace ownFiles, ProxyReservation reservation, SessionSinkRouter router) {
+      SeatbeltFilePlace ownFiles, ProxyReservation reservation, SessionOutbox outbox, CallScope scope) {
+    Consumer<String> events = outbox.sink(LineClass.EVENT);
+    StartedSlot started = outbox.startedSlot();
     SandboxProxyServer proxy = null;
     SessionSocketDirectory socketDirectory = null;
     Path profilePath = null;
     Process process = null;
-    SandboxedProcess sandboxedProcess = null;
+    OsSandboxedProcess sandboxedProcess = null;
     try {
       LaunchInterrupts.refuseIfInterrupted("before warden made the session's directory");
       socketDirectory = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.create(services.sessionRoot()
               .orElse(temporary), services.directoryAcl(),
           parent -> MacOsSessionStore.sweep(parent, services.directoryAcl(), services.kernelFactory(), request.timeouts()
-              .gracefulShutdown(), diagnostics)));
+              .gracefulShutdown(), events, () -> deliverWhileLaunching(outbox, scope))));
       SessionSocketDirectory created = socketDirectory;
       MacOsSessionOwner owner = LaunchInterrupts.setAside(() -> MacOsSessionOwner.create(created.path(), services.directoryAcl(),
-          services.kernelFactory(), request.timeouts(), router));
+          services.kernelFactory(), request.timeouts(), events));
       socketDirectory.own(owner);
       LaunchInterrupts.refuseIfInterrupted("while warden made the session's directory");
-      proxy = startProxy(request, router);
+      proxy = startProxy(request, outbox.proxySinks());
       reservation.trueUp(proxy.heldAddresses());
+      deliverWhileLaunching(outbox, scope);
       LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
       String profile = services.profileTransform()
           .apply(profile(request, proxy.port(), ownFiles, socketDirectory.path())) + "\n" + owner.clauses();
@@ -233,7 +237,11 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
           .verify(seatbelt, socketDirectory.path(), request.timeouts()
               .macOsProfileCheck());
       LaunchInterrupts.refuseIfInterrupted("while warden checked the session's profile");
-      process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path(), owner::enroll);
+      process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path(),
+          MonitorEnrollment.of(pid -> {
+            owner.enroll(pid);
+            started.reserve(pid);
+          }, events));
       LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("once sandbox-exec started");
       owner.requireEnrolled();
       sandboxedProcess = OsSandboxedProcess.inSession(
@@ -241,38 +249,87 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
           new ReservedProxy(proxy, reservation),
           new SeatbeltSessionFiles(profilePath, Optional.of(socketDirectory)),
           request.controlPlaneHint(),
-          router,
+          outbox,
           request.timeouts(),
           () -> host.portListeners(request.timeouts(), checked.netstat())
       );
-      diagnostics.accept("sandboxed process started pid=" + process.pid());
+      started.fill(process.pid());
       LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("before warden handed the payload over");
-      return sandboxedProcess;
     } catch (Throwable launchFailure) {
-      if (sandboxedProcess != null) {
-        LaunchCleanup.releaseOnto(launchFailure, sandboxedProcess::close);
-        throw launchFailure;
-      }
-      Path writtenProfile = profilePath;
-      Process startedProcess = process;
-      SandboxProxyServer startedProxy = proxy;
-      SessionSocketDirectory createdDirectory = socketDirectory;
-      boolean[] stopped = {false};
-      LaunchCleanup.releaseOnto(
-          launchFailure,
-          () -> {
-            Optional.ofNullable(startedProcess)
-                .ifPresent(started -> SessionProcessTermination.stop(started, request.timeouts()
-                    .gracefulShutdown()));
-            stopped[0] = true;
-          },
-          () -> Optional.ofNullable(writtenProfile)
-              .ifPresent(this::deleteProfileQuietly)
-      );
-      if (stopped[0]) {
-        releaseOnceStopped(launchFailure, Optional.ofNullable(startedProxy), Optional.ofNullable(createdDirectory), reservation);
-      }
+      releaseTheFailedLaunch(launchFailure, request, reservation, events, new StartedLaunch(proxy, socketDirectory, profilePath,
+          process, sandboxedProcess));
+      started.fill(process == null ? -1 : process.pid());
+      services.afterTheFailedFill()
+          .accept(started);
+      DeliveredFailures delivered = outbox.deliverAt(scope);
+      Throwable primary = delivered.primaryOver(launchFailure);
+      outbox.handOverUnattended(delivered.unattended(), primary);
+      LaunchCleanup.throwIfPresent(primary);
       throw launchFailure;
+    }
+    outbox.handOver();
+    DeliveredFailures delivered = outbox.deliverAt(scope);
+    outbox.handOverUnattended(delivered.unattended(), null);
+    Throwable refused = refusedOnAnInterrupt(delivered.primaryOver(null));
+    if (refused != null) {
+      OsSandboxedProcess handedOver = sandboxedProcess;
+      outbox.whileDelivering(scope, () -> LaunchCleanup.releaseOnto(refused, handedOver::close));
+      LaunchCleanup.throwIfPresent(refused);
+    }
+    return sandboxedProcess;
+  }
+
+  private static Throwable refusedOnAnInterrupt(Throwable delivered) {
+    if (!Thread.currentThread()
+        .isInterrupted()) {
+      return delivered;
+    }
+    String step = "while warden delivered the launch's diagnostics";
+    SandboxLaunchInterruptedException interrupted = LaunchInterrupts.refusedOnceThePayloadMayRun(step,
+        new InterruptedException("the launching thread was interrupted " + step));
+    if (delivered == null) {
+      return interrupted;
+    }
+    LaunchCleanup.suppressOnto(delivered, interrupted);
+    return delivered;
+  }
+
+  private static void deliverWhileLaunching(SessionOutbox outbox, CallScope scope) {
+    DeliveredFailures delivered;
+    scope.launchingClaimHeld(true);
+    try {
+      delivered = outbox.deliverAt(scope);
+    } finally {
+      scope.launchingClaimHeld(false);
+    }
+    outbox.handOverUnattended(delivered.unattended(), null);
+    LaunchCleanup.throwIfPresent(delivered.primaryOver(null));
+  }
+
+  private void releaseTheFailedLaunch(Throwable launchFailure, SandboxLaunchRequest request, ProxyReservation reservation,
+      Consumer<String> events, StartedLaunch launch) {
+    if (launch.sandboxedProcess() != null) {
+      LaunchCleanup.releaseOnto(launchFailure, launch.sandboxedProcess()::releaseOnce);
+      return;
+    }
+    Path writtenProfile = launch.profilePath();
+    Process startedProcess = launch.process();
+    SandboxProxyServer startedProxy = launch.proxy();
+    SessionSocketDirectory createdDirectory = launch.socketDirectory();
+    boolean[] stopped = {false};
+    LaunchCleanup.releaseOnto(
+        launchFailure,
+        () -> {
+          Optional.ofNullable(startedProcess)
+              .ifPresent(started -> SessionProcessTermination.stop(started, request.timeouts()
+                  .gracefulShutdown()));
+          stopped[0] = true;
+        },
+        () -> Optional.ofNullable(writtenProfile)
+            .ifPresent(written -> deleteProfileQuietly(written, events))
+    );
+    if (stopped[0]) {
+      releaseOnceStopped(launchFailure, Optional.ofNullable(startedProxy), Optional.ofNullable(createdDirectory), reservation);
     }
   }
 
@@ -308,7 +365,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return bytes + 2L * POINTER_BYTES;
   }
 
-  SandboxProxyServer startProxy(SandboxLaunchRequest request, Consumer<String> sessionSink) {
+  SandboxProxyServer startProxy(SandboxLaunchRequest request, ProxySinks sessionSink) {
     return SandboxProxyServer.startOnLoopback(
         proxySettings.loopback(),
         request.networkRules(),
@@ -393,11 +450,11 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return SandboxProxyEnvironment.proxyUrl(proxySettings.loopback(), proxy.port());
   }
 
-  private void deleteProfileQuietly(Path profilePath) {
+  private static void deleteProfileQuietly(Path profilePath, Consumer<String> events) {
     try {
       SeatbeltProfileFile.remove(profilePath);
     } catch (UncheckedIOException e) {
-      diagnostics.accept("failed to delete sandbox profile file " + profilePath + ": " + e.getCause());
+      events.accept("failed to delete sandbox profile file " + profilePath + ": " + e.getCause());
     }
   }
 }

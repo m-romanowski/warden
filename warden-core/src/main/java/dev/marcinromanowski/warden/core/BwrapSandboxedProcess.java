@@ -29,6 +29,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   private static final Duration UNBOUNDED = UnboundedWait.FROM;
 
   private final Process process;
+  private final BackendExit exit;
   private final SessionEnd end;
   private final Optional<ManagedEmbeddedTerminal> terminal;
   private final SandboxProxyServer proxy;
@@ -57,7 +58,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   private final Runnable forcedKill;
 
   BwrapSandboxedProcess(
-      Process process,
+      OuterProcess outer,
       SessionEnd end,
       ReservedProxy proxy,
       Optional<ControlPlaneRelay> controlPlaneRelay,
@@ -66,7 +67,8 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
       OuterWatch watch
   ) {
     this.reservation = proxy.reservation();
-    this.process = process;
+    this.process = outer.process();
+    this.exit = outer.exit();
     this.end = end;
     this.terminal = watch.terminal();
     this.proxy = proxy.server();
@@ -75,12 +77,12 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
     this.resolvedControlPlaneUri = resolvedControlPlaneUri;
     this.processView = watch.view();
     this.gracefulRequest = new GracefulRequestThread("warden-destroy-" + process.pid());
-    this.round = new BeyondTheInit(process, new CopyOnWriteArrayList<>(), watch.view()::isNamespaceInit, watch.view(), System::nanoTime,
+    this.round = new BeyondTheInit(exit, new CopyOnWriteArrayList<>(), watch.view()::isNamespaceInit, watch.view(), System::nanoTime,
         signals);
     this.forcedKill = LaunchCleanup.eachOf(
         this::shutTheGate,
         this::killTheInitThroughItsPidfd,
-        process::destroyForcibly,
+        () -> exit.signal(BackendSignal.KILL),
         this::stopTheRequestAndClaimTheRound,
         this::throwTheRoundsErrorOnce
     );
@@ -213,7 +215,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
     BeyondTheInit claimed = termRound.get();
     Throwable roundFailure = claimed == null ? null : claimed.failure();
     KillAnswer kill = end.killInit();
-    boolean confirmedBefore = end.awaitEnd(process);
+    boolean confirmedBefore = end.awaitEnd(exit);
     Throwable stopped = stopFailure;
     return release.runInTurn(() -> verdictInTurn(diagnostics, stopped, roundFailure, kill, confirmedBefore));
   }
@@ -234,7 +236,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
     failures.forEach((resource, failure) -> unsurfaced.merge(resource, failure, LaunchCleanup::carried));
     Throwable[] releaseFailures = failures.values()
         .toArray(Throwable[]::new);
-    boolean confirmed = end.initGone() && !process.isAlive();
+    boolean confirmed = end.initGone() && exit.ended();
     if (confirmed) {
       scanAgainAfterTheConfirmation(scannedAfterTheConfirmation[0], diagnostics);
     }
@@ -248,6 +250,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
       return carrying(unconfirmed, kill, error, carried);
     }
     end.close(PidfdCloseReason.CONFIRMED);
+    exit.close();
     if (roundFailure != null && !(roundFailure instanceof Error) && roundExceptionsReported.compareAndSet(false, true)) {
       diagnostics.attended("the TERM round of sandboxed process pid=" + process.pid() + " failed, and its end was confirmed: "
           + roundFailure);
@@ -360,7 +363,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   private SandboxEndUnconfirmedException unconfirmed(boolean confirmed) {
     synchronized (scanLock) {
       if (!confirmed) {
-        SandboxEndUnconfirmedReason reason = end.initGone() && process.isAlive() ? SandboxEndUnconfirmedReason.OUTER_NOT_ENDED
+        SandboxEndUnconfirmedReason reason = end.initGone() && !exit.ended() ? SandboxEndUnconfirmedReason.OUTER_NOT_ENDED
             : SandboxEndUnconfirmedReason.INIT_NOT_ENDED;
         return new SandboxEndUnconfirmedException(sessionId(), process.pid(), end.initPid(), reason, scanOutcome);
       }
@@ -415,7 +418,7 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
   }
 
   private void stopThroughTheRound(BeyondTheInit round, boolean begins) {
-    if (!process.isAlive()) {
+    if (exit.ended()) {
       return;
     }
     LaunchCleanup.runEach(
@@ -424,7 +427,8 @@ final class BwrapSandboxedProcess implements SandboxedProcess {
           if (begins) {
             ProcessTree.askTheFirstListing(round);
           }
-          ProcessTree.forceWhatOutlivesTheRound(round, graceful(), LaunchCleanup.eachOf(end::killInit, process::destroyForcibly));
+          ProcessTree.forceWhatOutlivesTheRound(round, graceful(), LaunchCleanup.eachOf(end::killInit,
+              () -> exit.signal(BackendSignal.KILL)));
         });
   }
 

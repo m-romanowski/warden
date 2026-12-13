@@ -50,6 +50,10 @@ import java.util.Optional;
  *     an earlier session that held the hinted port to end and give it up, before it refuses with
  *     {@link SandboxControlPlanePortHeldException}. Empty means derived from the other timeouts, at least 60 s. The wait
  *     only ever refuses a launch, so no value lets a launch share the port with a session that still holds it
+ * @param diagnosticsStall on macOS, how long one call of the diagnostics consumer may run before another thread that
+ *     waits to deliver a line takes over delivery, so a stalled consumer call holds back no other call's lines. It counts only time
+ *     spent inside consumer calls and lies between {@link #MINIMUM_DIAGNOSTICS_STALL} and
+ *     {@link #MAXIMUM_DIAGNOSTICS_STALL}
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
@@ -65,7 +69,8 @@ public record SandboxTimeouts(
     Duration payloadStart,
     Duration setupCeiling,
     Duration macOsProfileCheck,
-    Optional<Duration> controlPlanePortWait
+    Optional<Duration> controlPlanePortWait,
+    Duration diagnosticsStall
 ) {
 
   /**
@@ -102,6 +107,12 @@ public record SandboxTimeouts(
   public static final Duration MAXIMUM_SETUP_CEILING = Duration.ofHours(24);
   /** The macOS profile check timeout used unless overridden. */
   public static final Duration DEFAULT_MAC_OS_PROFILE_CHECK = Duration.ofSeconds(10);
+  /** The default diagnostics stall bound, ten seconds. */
+  public static final Duration DEFAULT_DIAGNOSTICS_STALL = Duration.ofSeconds(10);
+  /** The shortest diagnostics stall bound a caller may set. */
+  public static final Duration MINIMUM_DIAGNOSTICS_STALL = Duration.ofSeconds(1);
+  /** The longest diagnostics stall bound a caller may set. */
+  public static final Duration MAXIMUM_DIAGNOSTICS_STALL = Duration.ofMinutes(10);
   /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
   public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
   /**
@@ -132,6 +143,7 @@ public record SandboxTimeouts(
     macOsProfileCheck = positive(macOsProfileCheck, "macOsProfileCheck");
     controlPlanePortWait = Preconditions.nonNull(controlPlanePortWait, "controlPlanePortWait")
         .map(wait -> positive(wait, "controlPlanePortWait"));
+    diagnosticsStall = within(diagnosticsStall, "diagnosticsStall", MINIMUM_DIAGNOSTICS_STALL, MAXIMUM_DIAGNOSTICS_STALL);
   }
 
   /**
@@ -163,7 +175,8 @@ public record SandboxTimeouts(
         DEFAULT_PAYLOAD_START,
         DEFAULT_SETUP_CEILING,
         DEFAULT_MAC_OS_PROFILE_CHECK,
-        Optional.empty()
+        Optional.empty(),
+        DEFAULT_DIAGNOSTICS_STALL
     );
   }
 
@@ -183,7 +196,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -203,7 +217,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -223,7 +238,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -243,7 +259,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -263,7 +280,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -283,7 +301,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -303,7 +322,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -323,7 +343,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -343,7 +364,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -363,7 +385,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -383,7 +406,8 @@ public record SandboxTimeouts(
         timeout,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -403,7 +427,8 @@ public record SandboxTimeouts(
         payloadStart,
         timeout,
         macOsProfileCheck,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -423,7 +448,8 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         timeout,
-        controlPlanePortWait
+        controlPlanePortWait,
+        diagnosticsStall
     );
   }
 
@@ -443,7 +469,29 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        Optional.of(Preconditions.nonNull(timeout, "controlPlanePortWait"))
+        Optional.of(Preconditions.nonNull(timeout, "controlPlanePortWait")),
+        diagnosticsStall
+    );
+  }
+
+  /** Returns a copy with the diagnostics stall bound replaced. */
+  public SandboxTimeouts withDiagnosticsStall(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        controlPlanePortWait,
+        timeout
     );
   }
 

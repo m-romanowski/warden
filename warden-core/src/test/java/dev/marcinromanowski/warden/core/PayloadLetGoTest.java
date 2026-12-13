@@ -18,7 +18,8 @@ class PayloadLetGoTest {
     SessionEnd end = new SessionEnd(new FakeInitPidfd(events, () -> PollOutcome.CLEAN, () -> KillAnswer.SENT));
     StoppedOuter outer = new StoppedOuter(now, Duration.ofSeconds(12), Duration.ofMillis(150));
 
-    Throwable thrown = catchThrowable(() -> BwrapSandboxedProcessLauncher.letThePayloadGo(RecordedGate.refusingInto(events), outer, end,
+    Throwable thrown = catchThrowable(() -> BwrapSandboxedProcessLauncher.letThePayloadGo(RecordedGate.refusingInto(events),
+        BackendExit.of(outer), end,
         () -> now[0]));
 
     assertThat(thrown)

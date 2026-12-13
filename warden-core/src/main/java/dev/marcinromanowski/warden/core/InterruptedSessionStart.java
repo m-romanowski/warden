@@ -11,15 +11,15 @@ final class InterruptedSessionStart extends SandboxLaunchInterruptedException im
   @Serial
   private static final long serialVersionUID = 1L;
 
-  private final transient CompletionStage<Optional<Process>> startEnded;
+  private final transient CompletionStage<Optional<BackendExit>> startEnded;
 
-  InterruptedSessionStart(String message, InterruptedException cause, CompletionStage<Optional<Process>> startEnded) {
+  InterruptedSessionStart(String message, InterruptedException cause, CompletionStage<Optional<BackendExit>> startEnded) {
     super(message, cause);
     this.startEnded = startEnded;
   }
 
   @Override
-  public void afterTheStartEnds(Consumer<Optional<Process>> then) {
+  public void afterTheStartEnds(Consumer<Optional<BackendExit>> then) {
     startEnded.thenAccept(then);
   }
 }
