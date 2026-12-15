@@ -162,7 +162,7 @@ class SandboxedProcessTreeTest {
     Path finished = scratch.toRealPath()
         .resolve("finished");
     Process direct = TestProcesses.start(List.of("/bin/sh", "-c",
-        "trap : TERM; /bin/sleep 120 & echo $!; wait; /bin/sleep 0.3; echo done > " + finished));
+        "/bin/sleep 120 & trap : TERM; echo $!; wait; /bin/sleep 0.3; echo done > " + finished));
     firstLinePid(direct);
     SandboxedProcess launched = launched(launcher, direct, Duration.ofSeconds(30));
 
@@ -1591,7 +1591,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
-  void listingThatFailsOnceIsClearedByTheNextListingEvenWhenTheDirectProcessEndsBeforeTheFollowUp() {
+  void outerThatEndsAtTheListingThatReachesThePayloadLeavesThePayloadToTheNamespaceInitsPidfdKill() {
     List<String> signalled = new CopyOnWriteArrayList<>();
     ProcessHandle init = liveHandle("init", signalled);
     ProcessHandle payload = liveHandle("payload", signalled);
@@ -1602,17 +1602,27 @@ class SandboxedProcessTreeTest {
       case 1 -> throw failure;
       default -> Stream.of(init, payload);
     });
+    AtomicBoolean outerEndedAtTheKill = new AtomicBoolean();
 
     Throwable thrown = catchThrowable(() -> CloseRound.close(sessions, direct, Duration.ofMillis(300), noStartTimesBut(init),
-        new FakeInitPidfd(signalled, () -> PollOutcome.READABLE, () -> KillAnswer.SENT), delivered::add));
+        new FakeInitPidfd(signalled, () -> PollOutcome.READABLE, () -> {
+          outerEndedAtTheKill.set(listed.get() >= 3);
+          return KillAnswer.SENT;
+        }), delivered::add));
 
     assertThat(thrown)
         .isNull();
     assertThat(signalled)
-        .filteredOn(signal -> signal.startsWith("destroy "))
-        .containsExactly("destroy init", "destroy payload");
+        .contains("KILL init");
+    assertThat(outerEndedAtTheKill)
+        .isTrue();
+    assertThat(signalled)
+        .doesNotContain("destroy payload");
     assertThat(delivered)
-        .noneMatch(line -> line.startsWith("the TERM round"));
+        .filteredOn(line -> line.startsWith("the TERM round"))
+        .singleElement()
+        .asString()
+        .contains("failed, and its end was confirmed", failure.getMessage());
   }
 
   @Test

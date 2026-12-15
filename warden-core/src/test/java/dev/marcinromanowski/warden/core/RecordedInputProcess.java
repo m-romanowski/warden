@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
-final class RecordedInputProcess extends Process {
+final class RecordedInputProcess extends ProcessDouble {
 
   static final String WROTE = "wrote ";
 

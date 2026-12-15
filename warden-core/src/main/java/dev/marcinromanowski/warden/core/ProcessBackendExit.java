@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -46,7 +47,10 @@ final class ProcessBackendExit implements BackendExit {
 
   @Override
   public Stream<ProcessHandle> descendants() {
-    return process.descendants();
+    List<ProcessHandle> listed = process.descendants()
+        .toList();
+    return listed.isEmpty() || !process.toHandle()
+        .isAlive() ? Stream.empty() : listed.stream();
   }
 
   @Override

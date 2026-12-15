@@ -167,20 +167,42 @@ no other call's lines. It counts only time inside consumer calls. Linux does not
 On macOS the diagnostics consumer is called only from the host's own calls on the session (launch, `close`,
 `destroyForcibly`, `destroy`), or from one delivery thread per session while no such call runs. The launch delivers
 during its work, after each swept session record and again before the payload is started, then once more after the
-hand-over. `close` delivers after its work. `destroyForcibly` and `destroy` deliver after their work only the lines they
-can take without waiting on another call's work, and leave the rest, in order, to that call or the delivery thread.
+hand-over. `close` delivers after its work. `destroyForcibly` and `destroy` deliver after their work. They wait while
+the thread delivering before them is between two of its lines, and up to `diagnosticsStall` for a line of their own
+that another thread took over when their consumer call stalled. When the next line waits on a consumer call, on another
+call still at its work or on a launch's unfilled started line, they leave the rest, in order, to that call or the
+delivery thread.
 That delivery thread is a virtual thread, so an open session holds no platform thread for it. A consumer call that
 pins its carrier, for example by blocking inside a native frame, holds one carrier thread while it runs.
-No warden worker thread calls it. A consumer failure on a line of a call is thrown by that call, except on a line
-`destroyForcibly` or `destroy` left behind, whose failure goes to an uncaught exception handler. A failure on a line of
-the launch before the payload starts refuses the launch. A failure on a line after the hand-over closes the new session
-and is thrown by the launch.
+No warden worker thread calls it. A consumer failure on a line of a call is thrown by that call, with two exceptions.
+One is a line `destroyForcibly` or `destroy` left behind in that way. The other is a line of any call that another
+thread took over when the call's own consumer call stalled, and whose consumer call on that thread then runs for
+`diagnosticsStall` too. The call gives that line up and returns. Such a failure goes to the JVM's default uncaught
+exception handler, which prints it to standard error when none is set, from the session's delivery thread when that
+thread delivers the line, or from a new warden thread when another call does. Only when the call that delivers it ends
+with a `SandboxEndUnconfirmedException`, which on macOS only the consumer's own diagnostics `Consumer` can throw, is
+the failure suppressed onto that exception instead. A failure on a line of the launch before the
+payload starts refuses the launch. A failure on a line after the hand-over closes the new session and is thrown by the
+launch.
 
 warden no longer calls `isAlive`, `destroy`, `destroyForcibly`, `waitFor` or `exitValue` on the starter's `Process`
 from its own release work, on either platform, and that includes a failed or abandoned launch. It reads the backend's end itself, through a pidfd on Linux and the kernel's process table on
 macOS, and counts an exited, unreaped backend as ended. The consumer's own `isAlive`, `exitCode` and `waitFor` still
 reach that `Process`, and reaping stays with the consumer. A failed Linux launch names the bwrap exit status only when
-it is known without reaping.
+it is known without reaping. An EMBEDDED macOS monitor that refuses before exec reports "status unread" in place of its
+exit code.
+
+A failed EMBEDDED macOS start now reports a process monitor that its cleanup did not end. The start's failure carries
+a suppressed `SandboxEstablishmentException`, "macOS process monitor pid=P uniqueId=U did not end after the failed
+start's stop". When warden could not read the monitor from the kernel and fell back to a `ProcessHandle`, which reads
+an exited, unreaped process as alive, it says "could not confirm that macOS process monitor pid=P ended after the
+failed start's stop". A signal to that monitor that macOS refuses with an errno other than ESRCH adds "macOS refused
+signal N to pid=P uniqueId=U with errno=E" to the same failure, once for each signal and errno. When the monitor's read
+is refused, warden signals the version its last answered read saw and reports any errno of that signal, ESRCH
+included, in the same way. A change of the monitor's effective uid, for example by a set-uid image, no longer counts
+as its end. On Linux, a failed or abandoned launch that read the process it started through a `ProcessHandle`, because
+no pidfd of it could be opened, still keeps the session when that process reads alive, and its kept line now says
+"pid P, which warden started for it, could not be confirmed ended" in place of "has not ended".
 
 `NetworkDecisions` now leaves the cancellation of the consumer's answer future to an ask thread, so a close does not
 wait on a slow `cancel()`. `SandboxEndScanOutcome` adds `unreadable(String, Throwable)` and `cause()`. On Linux a

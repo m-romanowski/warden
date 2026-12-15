@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
@@ -20,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
@@ -209,7 +211,7 @@ class SessionOutboxTest {
   @Test
   void lineInFlightOnAnotherThreadIsThrownWhenItReturnsBeforeSecondStall() throws InterruptedException {
     IllegalStateException refused = new IllegalStateException("the consumer refused a1");
-    ResidualThreads residual = residual(refused);
+    ResidualThreads residual = residual(refused, outbox::hostCall);
 
     residual.releaseFirst.countDown();
     assertThat(joined(residual.first) && joined(residual.second))
@@ -224,7 +226,7 @@ class SessionOutboxTest {
   @Test
   void lineInFlightOnAnotherThreadIsAbandonedOnlyAfterSecondStall() throws InterruptedException {
     IllegalStateException refused = new IllegalStateException("the consumer refused a1");
-    ResidualThreads residual = residual(refused);
+    ResidualThreads residual = residual(refused, outbox::hostCall);
 
     rig.clock.advance(D);
     assertThat(joined(residual.first))
@@ -600,6 +602,26 @@ class SessionOutboxTest {
   }
 
   @Test
+  void consumerThatThrowsAnUnconfirmedEndOnTheCallsOwnLineGetsTheUnattendedFailureSuppressedOntoItAndStartsNoThread() {
+    IllegalStateException refused = new IllegalStateException("the consumer refused the proxy line");
+    SandboxEndUnconfirmedException consumers = unconfirmed();
+    rig.failOn("proxy line", refused);
+    rig.failOn("close line", consumers);
+
+    Throwable thrown = catchThrowable(() -> outbox.hostCall(() -> {
+      join(started("proxy", () -> outbox.append(LineClass.PAYLOAD, "proxy line")));
+      rig.event("close line");
+    }));
+
+    assertThat(thrown)
+        .isSameAs(consumers);
+    assertThat(thrown.getSuppressed())
+        .containsExactly(refused);
+    assertThat(rig.failureThreads)
+        .isEmpty();
+  }
+
+  @Test
   void wardenThreadsLineWithNoScopeOpenReachesTheDrainer() throws InterruptedException {
     outbox.handOver();
 
@@ -737,6 +759,198 @@ class SessionOutboxTest {
   }
 
   @Test
+  void destroyBehindHolderInsideConsumerCallReturnsAndItsLineArrivesAfterThatCall() throws InterruptedException {
+    IllegalStateException refused = new IllegalStateException("the consumer refused the cleanup line");
+    rig.failOn("cleanup", refused);
+    CountDownLatch inBacklog = new CountDownLatch(1);
+    CountDownLatch backlogMayReturn = new CountDownLatch(1);
+    rig.holdOn("backlog", inBacklog, backlogMayReturn);
+    outbox.handOver();
+    join(started("guard", () -> rig.event("backlog")));
+    OutboxRig.await(inBacklog);
+
+    AtomicReference<Throwable> destroyThrew = new AtomicReference<>();
+    Thread destroy = started("destroy", () -> destroyThrew.set(catchThrowable(() -> outbox.signalCall(() -> rig.event("cleanup")))));
+    boolean returnedDuringTheCall = joined(destroy);
+    backlogMayReturn.countDown();
+    outbox.torndown();
+
+    assertThat(returnedDuringTheCall)
+        .isTrue();
+    assertThat(destroyThrew.get())
+        .isNull();
+    assertThat(joined(rig.drainers.getFirst()))
+        .isTrue();
+    assertThat(rig.delivered())
+        .containsExactly("backlog", "cleanup");
+    assertThat(rig.drainerHandled)
+        .containsExactly(refused);
+  }
+
+  @Test
+  void destroyWaitsThroughTheHoldersStepBetweenTwoLinesAndLeavesOnceItsNextCallBegins() throws InterruptedException {
+    CountDownLatch betweenTheLines = new CountDownLatch(1);
+    CountDownLatch holderMayGoOn = new CountDownLatch(1);
+    CountDownLatch inSecond = new CountDownLatch(1);
+    CountDownLatch secondMayReturn = new CountDownLatch(1);
+    rig.onReturn.put("first", () -> {
+      betweenTheLines.countDown();
+      OutboxRig.await(holderMayGoOn);
+    });
+    rig.holdOn("second", inSecond, secondMayReturn);
+    final Thread close = started("close", () -> outbox.hostCall(() -> {
+      rig.event("first");
+      rig.event("second");
+    }));
+    OutboxRig.await(betweenTheLines);
+
+    int waits = rig.clock.waits();
+    Thread destroy = started("destroy", () -> outbox.signalCall(() -> rig.event("cleanup")));
+    rig.clock.awaitWaitsAboveOrTheEndOf(waits, destroy);
+    final boolean waitedThroughTheStep = destroy.isAlive();
+    holderMayGoOn.countDown();
+    OutboxRig.await(inSecond);
+    boolean returnedDuringTheNextCall = joined(destroy);
+    secondMayReturn.countDown();
+
+    assertThat(waitedThroughTheStep)
+        .isTrue();
+    assertThat(returnedDuringTheNextCall)
+        .isTrue();
+    assertThat(joined(close))
+        .isTrue();
+    assertThat(rig.delivered())
+        .containsExactly("first", "second");
+  }
+
+  @Test
+  void destroysOwnLineInFlightOnAnotherThreadIsThrownWhenItReturnsBeforeSecondStall() throws InterruptedException {
+    IllegalStateException refused = new IllegalStateException("the consumer refused a1");
+    ResidualThreads residual = residual(refused, outbox::signalCall);
+
+    residual.releaseFirst.countDown();
+    assertThat(joined(residual.first) && joined(residual.second))
+        .isTrue();
+
+    assertThat(residual.firstThrew.get())
+        .isSameAs(refused);
+    assertThat(rig.unattended)
+        .isEmpty();
+  }
+
+  @Test
+  void destroysOwnLineInFlightOnAnotherThreadIsAbandonedOnlyAfterSecondStall() throws InterruptedException {
+    IllegalStateException refused = new IllegalStateException("the consumer refused a1");
+    ResidualThreads residual = residual(refused, outbox::signalCall);
+
+    rig.clock.advance(D);
+    assertThat(joined(residual.first))
+        .isTrue();
+    assertThat(residual.firstThrew.get())
+        .isNull();
+    residual.releaseFirst.countDown();
+
+    assertThat(joined(residual.second))
+        .isTrue();
+    awaitUnattended();
+    assertThat(rig.unattended)
+        .containsExactly(refused);
+  }
+
+  @Test
+  void failureOnLineDestroyLeftGoesToTheFailureThreadOfTheCallThatDeliversItAndNotOntoItsEstablishmentFailure()
+      throws InterruptedException {
+    IllegalStateException refused = new IllegalStateException("the consumer refused the cleanup line");
+    final SandboxEstablishmentException closeFailed = new SandboxEstablishmentException("the macOS close failed");
+    rig.failOn("cleanup", refused);
+    CountDownLatch inBacklog = new CountDownLatch(1);
+    CountDownLatch backlogMayReturn = new CountDownLatch(1);
+    rig.holdOn("backlog", inBacklog, backlogMayReturn);
+    Thread holder = started("holder", () -> outbox.hostCall(() -> rig.event("backlog")));
+    OutboxRig.await(inBacklog);
+    AtomicReference<Throwable> destroyThrew = new AtomicReference<>();
+    Thread destroy = started("destroy", () -> destroyThrew.set(catchThrowable(() -> outbox.signalCall(() -> rig.event("cleanup")))));
+    final boolean returnedDuringTheCall = joined(destroy);
+    backlogMayReturn.countDown();
+    final boolean holderReturned = joined(holder);
+
+    Throwable thrown = catchThrowable(() -> outbox.hostCall(() -> {
+      throw closeFailed;
+    }));
+
+    assertThat(returnedDuringTheCall && holderReturned)
+        .isTrue();
+    assertThat(destroyThrew.get())
+        .isNull();
+    assertThat(thrown)
+        .isSameAs(closeFailed);
+    assertThat(thrown.getSuppressed())
+        .isEmpty();
+    awaitUnattended();
+    assertThat(rig.unattended)
+        .containsExactly(refused);
+    assertThat(rig.delivered())
+        .containsExactly("backlog", "cleanup");
+  }
+
+  @Test
+  void failureOnLineDestroyLeftReachesTheDefaultUncaughtExceptionHandlerFromTheSessionsDeliveryThread()
+      throws InterruptedException {
+    IllegalStateException refused = new IllegalStateException("the consumer refused the cleanup line");
+    CountDownLatch inBacklog = new CountDownLatch(1);
+    CountDownLatch backlogMayReturn = new CountDownLatch(1);
+    List<String> handled = new CopyOnWriteArrayList<>();
+    CountDownLatch reached = new CountDownLatch(1);
+    final List<LiveThread> threadsBefore = WardenThreads.live();
+    SessionOutbox system = SessionOutbox.handedOver(line -> {
+      if (line.equals("backlog")) {
+        inBacklog.countDown();
+        OutboxRig.await(backlogMayReturn);
+      } else if (line.equals("cleanup")) {
+        throw refused;
+      }
+    }, SandboxTimeouts.defaults());
+    Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
+    Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {
+      handled.add(thread.getName() + ": " + failure.getMessage());
+      reached.countDown();
+    });
+    try {
+      AtomicReference<Throwable> holderThrew = new AtomicReference<>();
+      Thread holder = started("holder", () -> holderThrew.set(catchThrowable(() -> system.hostCall(() -> system.append(
+          LineClass.EVENT, "backlog")))));
+      OutboxRig.await(inBacklog);
+      AtomicReference<Throwable> destroyThrew = new AtomicReference<>();
+      Thread destroy = started("destroy", () -> destroyThrew.set(catchThrowable(() -> system.signalCall(() -> system.append(
+          LineClass.EVENT, "cleanup")))));
+      final boolean returnedDuringTheCall = joined(destroy);
+      backlogMayReturn.countDown();
+      final boolean holderReturned = joined(holder);
+
+      boolean handedToTheHandler = reached.await(OutboxRig.DEADLOCK.toSeconds(), TimeUnit.SECONDS);
+
+      assertThat(returnedDuringTheCall && holderReturned && handedToTheHandler)
+          .isTrue();
+      assertThat(destroyThrew.get())
+          .isNull();
+      assertThat(holderThrew.get())
+          .isNull();
+      assertThat(handled)
+          .containsExactly("warden-session-diagnostics: the consumer refused the cleanup line");
+    } finally {
+      system.torndown();
+      Thread.setDefaultUncaughtExceptionHandler(before);
+    }
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (WardenThreads.since(threadsBefore)
+        .contains("warden-session-diagnostics") && System.nanoTime() < deadline) {
+      Thread.sleep(20);
+    }
+    assertThat(WardenThreads.since(threadsBefore))
+        .doesNotContain("warden-session-diagnostics");
+  }
+
+  @Test
   void drainerHandlerThatClosesOnAnotherThreadReturns() throws InterruptedException {
     IllegalStateException refused = new IllegalStateException("the consumer refused the guard line");
     rig.failOn("guard line", refused);
@@ -846,7 +1060,7 @@ class SessionOutboxTest {
         .isEmpty();
   }
 
-  private ResidualThreads residual(IllegalStateException refused) throws InterruptedException {
+  private ResidualThreads residual(IllegalStateException refused, Consumer<Runnable> firstCall) throws InterruptedException {
     ResidualThreads residual = new ResidualThreads();
     CountDownLatch inA0 = new CountDownLatch(1);
     CountDownLatch releaseA0 = new CountDownLatch(1);
@@ -857,7 +1071,7 @@ class SessionOutboxTest {
       OutboxRig.await(residual.releaseFirst);
       throw refused;
     });
-    residual.first = started("a", () -> residual.firstThrew.set(catchThrowable(() -> outbox.hostCall(() -> {
+    residual.first = started("a", () -> residual.firstThrew.set(catchThrowable(() -> firstCall.accept(() -> {
       rig.event("a0");
       rig.event("a1");
     }))));

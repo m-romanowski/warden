@@ -5,15 +5,15 @@ import java.io.OutputStream;
 
 final class ReapedProcess extends Process {
 
-  private final long pid;
+  private final Process holder;
 
-  ReapedProcess(long pid) {
-    this.pid = pid;
+  ReapedProcess(Process holder) {
+    this.holder = holder;
   }
 
   @Override
   public long pid() {
-    return pid;
+    return holder.pid();
   }
 
   @Override
@@ -23,8 +23,7 @@ final class ReapedProcess extends Process {
 
   @Override
   public ProcessHandle toHandle() {
-    return ProcessHandle.of(pid)
-        .orElseThrow();
+    return holder.toHandle();
   }
 
   @Override

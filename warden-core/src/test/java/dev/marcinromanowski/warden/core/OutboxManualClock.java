@@ -37,6 +37,16 @@ final class OutboxManualClock implements OutboxClock {
     }
   }
 
+  void awaitWaitsAboveOrTheEndOf(int before, Thread thread) throws InterruptedException {
+    long deadline = System.nanoTime() + OutboxRig.DEADLOCK.toNanos();
+    while (waits.get() <= before && thread.isAlive()) {
+      if (System.nanoTime() > deadline) {
+        throw new IllegalStateException(thread.getName() + " neither waited on the outbox nor ended");
+      }
+      Thread.sleep(1);
+    }
+  }
+
   void advance(Duration by) {
     now += by.toNanos();
     outbox.nudge();

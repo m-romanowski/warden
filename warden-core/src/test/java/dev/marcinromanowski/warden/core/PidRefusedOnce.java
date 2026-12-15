@@ -4,7 +4,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-final class PidRefusedOnce extends Process {
+final class PidRefusedOnce extends ProcessDouble {
 
   private final Process process;
   private final RuntimeException refusal;

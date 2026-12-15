@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
-final class KillRefusedOnceProcess extends Process {
+final class KillRefusedOnceProcess extends ProcessDouble {
 
   private final RuntimeException refusal;
   private final Runnable onTheRefusedKill;

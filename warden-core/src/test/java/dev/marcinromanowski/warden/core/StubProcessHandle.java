@@ -14,16 +14,18 @@ final class StubProcessHandle implements ProcessHandle {
   volatile Optional<ProcessHandle> parent = Optional.empty();
   Runnable onDescendants = () -> {};
   Runnable onIsAlive = () -> {};
+  java.util.function.BooleanSupplier aliveAs;
   int pollsBeforeExit = Integer.MAX_VALUE;
   boolean forbidOnExit;
   int descendantReads;
   int graceful;
   int forced;
   long exitsAt = Long.MAX_VALUE;
+  long pid = 42;
 
   @Override
   public long pid() {
-    return 42;
+    return pid;
   }
 
   @Override
@@ -53,7 +55,8 @@ final class StubProcessHandle implements ProcessHandle {
     if (forbidOnExit) {
       throw new IllegalStateException("close must poll isAlive without an onExit reaper delay");
     }
-    return alive ? exited : CompletableFuture.completedFuture(this);
+    boolean running = aliveAs != null ? aliveAs.getAsBoolean() : alive;
+    return running ? exited : CompletableFuture.completedFuture(this);
   }
 
   @Override
@@ -78,6 +81,9 @@ final class StubProcessHandle implements ProcessHandle {
   @Override
   public boolean isAlive() {
     onIsAlive.run();
+    if (aliveAs != null) {
+      return aliveAs.getAsBoolean();
+    }
     if (System.nanoTime() >= exitsAt) {
       alive = false;
     }

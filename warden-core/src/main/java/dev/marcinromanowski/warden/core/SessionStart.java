@@ -32,26 +32,25 @@ final class SessionStart {
       begun = true;
     }
     Optional<BackendExit> abandoned = Optional.empty();
-    Throwable unread = null;
     try {
       Process process = start.get();
       if (!outcome.complete(process)) {
+        Throwable unread = null;
+        BackendExit exit;
         try {
-          abandoned = Optional.of(exits.apply(process));
+          exit = exits.apply(process);
         } catch (Throwable failure) {
           unread = failure;
-          throw failure;
+          exit = BwrapSandboxedProcessLauncher.retainedExitOf(process);
         }
-        ProcessTree.destroyTreeForcibly(abandoned.orElseThrow());
+        abandoned = Optional.of(exit);
+        ProcessTree.destroyTreeForcibly(exit);
+        LaunchCleanup.throwIfPresent(unread);
       }
     } catch (Throwable failure) {
       outcome.completeExceptionally(failure);
     } finally {
-      if (unread != null) {
-        ended.completeExceptionally(unread);
-      } else {
-        ended.complete(abandoned);
-      }
+      ended.complete(abandoned);
     }
   }
 

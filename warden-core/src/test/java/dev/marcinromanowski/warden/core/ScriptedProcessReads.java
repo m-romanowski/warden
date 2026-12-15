@@ -41,4 +41,9 @@ final class ScriptedProcessReads implements MacOsProcessAccess {
   public int signal(MacOsProcessSnapshot identity, int signal) {
     throw new IllegalStateException("these rows send no signal");
   }
+
+  @Override
+  public List<ProcessHandle> descendants(int pid) {
+    throw new IllegalStateException("these rows list no descendants");
+  }
 }

@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.stream.Stream;
@@ -49,7 +50,10 @@ final class HandleBackendExit implements BackendExit {
   @Override
   public Stream<ProcessHandle> descendants() {
     return handle.stream()
-        .filter(ProcessHandle::isAlive)
-        .flatMap(ProcessHandle::descendants);
+        .flatMap(started -> {
+          List<ProcessHandle> listed = started.descendants()
+              .toList();
+          return started.isAlive() ? listed.stream() : Stream.empty();
+        });
   }
 }

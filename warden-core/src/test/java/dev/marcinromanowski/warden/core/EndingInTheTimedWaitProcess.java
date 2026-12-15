@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-final class EndingInTheTimedWaitProcess extends Process {
+final class EndingInTheTimedWaitProcess extends ProcessDouble {
 
   private final AtomicBoolean alive = new AtomicBoolean(true);
   private final long pid;

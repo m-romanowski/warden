@@ -33,4 +33,9 @@ final class StubMacOsLaunchAccess implements MacOsProcessAccess {
   public int signal(MacOsProcessSnapshot identity, int signal) {
     throw new IllegalStateException("Launcher wiring must not send real signals");
   }
+
+  @Override
+  public List<ProcessHandle> descendants(int pid) {
+    throw new IllegalStateException("Launcher wiring must not list real descendants");
+  }
 }

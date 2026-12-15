@@ -20,8 +20,10 @@ final class OutboxRig {
   final List<Throwable> drainerHandled = new CopyOnWriteArrayList<>();
   final List<Throwable> defects = new CopyOnWriteArrayList<>();
   final List<Thread> drainers = new CopyOnWriteArrayList<>();
+  final List<Thread> failureThreads = new CopyOnWriteArrayList<>();
   final Map<String, Runnable> onLine = new ConcurrentHashMap<>();
   final Map<String, Runnable> onClaim = new ConcurrentHashMap<>();
+  final Map<String, Runnable> onReturn = new ConcurrentHashMap<>();
   volatile Consumer<Throwable> drainerHandler = drainerHandled::add;
   final SessionOutbox outbox;
 
@@ -42,8 +44,10 @@ final class OutboxRig {
         }
       }, "failure");
       thread.setDaemon(true);
+      failureThreads.add(thread);
       return thread;
     }, line -> onClaim.getOrDefault(line, () -> {})
+        .run(), line -> onReturn.getOrDefault(line, () -> {})
         .run(), defects::add));
     clock.outbox = outbox;
   }

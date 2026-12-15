@@ -177,6 +177,50 @@ class OsSandboxedProcessDeliveryTest {
         .containsSubsequence("the close's own line", "the forced destroy's own line");
   }
 
+  @Test
+  void destroyForciblyThatMeetsTheDrainerBetweenTwoLinesThrowsTheFailureOnItsOwnLine() throws Exception {
+    IllegalStateException refused = new IllegalStateException("the consumer refused the forced destroy's own line");
+    OutboxRig rig = new OutboxRig();
+    CountDownLatch betweenTheLines = new CountDownLatch(1);
+    CountDownLatch drainerMayGoOn = new CountDownLatch(1);
+    rig.onReturn.put("backlog 1", () -> {
+      betweenTheLines.countDown();
+      OutboxRig.await(drainerMayGoOn);
+    });
+    rig.failOn("the forced destroy's own line", refused);
+    Consumer<String> events = rig.outbox.sink(LineClass.EVENT);
+    OsSandboxedProcess process = unguarded(new ScriptedProcess(() -> true, Stream::empty,
+        () -> events.accept("the forced destroy's own line")), rig.outbox);
+    rig.outbox.handOver();
+    OutboxRig.started("guard", () -> {
+      rig.event("backlog 1");
+      rig.event("backlog 2");
+    })
+        .join(DEADLOCK);
+    OutboxRig.await(betweenTheLines);
+    try {
+      int waits = rig.clock.waits();
+      AtomicReference<Throwable> destroyThrew = new AtomicReference<>();
+      Thread destroy = OutboxRig.started("destroy", () -> destroyThrew.set(catchThrowable(process::destroyForcibly)));
+      rig.clock.awaitWaitsAboveOrTheEndOf(waits, destroy);
+      drainerMayGoOn.countDown();
+
+      assertThat(OutboxRig.joined(destroy))
+          .isTrue();
+      assertThat(destroyThrew.get())
+          .isSameAs(refused);
+      assertThat(rig.calls)
+          .containsSubsequence("enter backlog 1 on drainer", "enter backlog 2 on destroy",
+              "enter the forced destroy's own line on destroy");
+      assertThat(rig.drainerHandled)
+          .isEmpty();
+    } finally {
+      drainerMayGoOn.countDown();
+      OutboxRig.started("close", () -> catchThrowable(process::close))
+          .join(DEADLOCK);
+    }
+  }
+
   private OsSandboxedProcess unguarded(Process process, SessionOutbox outbox) throws IOException {
     Path profile = Files.createFile(scratch.toRealPath()
         .resolve("profile-" + System.nanoTime() + ".sb"));

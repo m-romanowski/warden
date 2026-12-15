@@ -140,7 +140,7 @@ class BwrapSandboxedProcessPidfdTest {
   }
 
   private static Process endingAt(long endsAt) {
-    return new Process() {
+    return new ProcessDouble() {
       @Override
       public OutputStream getOutputStream() {
         return OutputStream.nullOutputStream();

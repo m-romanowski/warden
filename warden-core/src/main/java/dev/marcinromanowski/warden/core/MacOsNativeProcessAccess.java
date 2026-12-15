@@ -266,6 +266,14 @@ final class MacOsNativeProcessAccess implements MacOsProcessAccess {
     }
   }
 
+  @Override
+  public List<ProcessHandle> descendants(int pid) {
+    return ProcessHandle.of(pid)
+        .stream()
+        .flatMap(ProcessHandle::descendants)
+        .toList();
+  }
+
   private static SandboxEstablishmentException refused(String message) {
     return new SandboxEstablishmentException(message);
   }

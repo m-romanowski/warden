@@ -1,14 +1,17 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.stream.Stream;
 
 final class PidfdBackendExit implements BackendExit {
 
   private static final int SIGTERM = 15;
   private static final int SIGKILL = 9;
   private static final int NO_WAIT = 0;
+  private static final int NO_SIGNAL = 0;
   private static final int POLLIN = 0x1;
   private static final int POLLHUP = 0x10;
 
@@ -66,7 +69,7 @@ final class PidfdBackendExit implements BackendExit {
     if (retained.isEmpty()) {
       return true;
     }
-    Optional<ProcessHandle> now = ProcessHandle.of(pid);
+    Optional<ProcessHandle> now = PidResolution.handleOf(pid);
     return now.isEmpty() || now.orElseThrow()
         .info()
         .startInstant()
@@ -102,6 +105,29 @@ final class PidfdBackendExit implements BackendExit {
     if (sent < 0 && -sent != Errno.ESRCH) {
       throw PidfdRefusedException.failed("pidfd_send_signal", -sent);
     }
+  }
+
+  @Override
+  public Stream<ProcessHandle> descendants() {
+    List<ProcessHandle> listed = PidResolution.handleOf(pid)
+        .stream()
+        .flatMap(ProcessHandle::descendants)
+        .toList();
+    return listed.isEmpty() || !heldUnderItsDescriptor() ? Stream.empty() : listed.stream();
+  }
+
+  private synchronized boolean heldUnderItsDescriptor() {
+    if (closed) {
+      return false;
+    }
+    int sent = PidfdState.sendSignalRetrying(binding, descriptor, NO_SIGNAL);
+    if (sent == 0) {
+      return true;
+    }
+    if (-sent == Errno.ESRCH) {
+      return false;
+    }
+    throw PidfdRefusedException.failed("pidfd_send_signal", -sent);
   }
 
   @Override

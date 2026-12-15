@@ -83,6 +83,17 @@ with the original token and sent no KILL. No natural recheck mismatches were obs
 measures a controlled stale-token case, not forced real PID reuse. Signal zero returns EINVAL
 through this interface and cannot replace a `kill(pid, 0)` probe.
 
+A later Tart row showed the stale version arising without any reuse. A failed start read its
+monitor at PID version 101347 and native unique ID 44176. The monitor then exec'd perl and read
+as version 101348 under the same unique ID, and every TERM and KILL sent to 101347 returned ESRCH
+while the monitor kept running. The unique ID outlives an exec and the version does not. So the
+exit read takes the PID and unique ID as the process and reads the version again for each signal.
+When that read is refused, it signals the version of the last read that answered with the same PID
+and unique ID. That token reaches no other process, because the kernel answers ESRCH for any other
+version, but it misses an image loaded after that read, so the exit read reports that signal's
+errno. A failed start whose monitor is still running after its cleanup reports that PID and
+unique ID.
+
 The prototype also exposed lifecycle requirements. Removing D or the marker files makes the
 allowed-path query return denial. Markers must remain available throughout cleanup. Opening
 and closing another descriptor for the manifest inode can release the process's POSIX locks,

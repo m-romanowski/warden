@@ -317,12 +317,18 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     SandboxProxyServer startedProxy = launch.proxy();
     SessionSocketDirectory createdDirectory = launch.socketDirectory();
     boolean[] stopped = {false};
+    Throwable[] stopFailure = {null};
     LaunchCleanup.releaseOnto(
         launchFailure,
         () -> {
-          Optional.ofNullable(startedProcess)
-              .ifPresent(started -> SessionProcessTermination.stop(started, request.timeouts()
-                  .gracefulShutdown()));
+          try {
+            Optional.ofNullable(startedProcess)
+                .ifPresent(started -> SessionProcessTermination.stop(started, request.timeouts()
+                    .gracefulShutdown()));
+          } catch (RuntimeException | Error failed) {
+            stopFailure[0] = failed;
+            throw failed;
+          }
           stopped[0] = true;
         },
         () -> Optional.ofNullable(writtenProfile)
@@ -330,6 +336,9 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     );
     if (stopped[0]) {
       releaseOnceStopped(launchFailure, Optional.ofNullable(startedProxy), Optional.ofNullable(createdDirectory), reservation);
+    } else if (stopFailure[0] != null) {
+      LaunchCleanup.releaseOnto(stopFailure[0], () -> Optional.ofNullable(createdDirectory)
+          .ifPresent(SessionSocketDirectory::close));
     }
   }
 

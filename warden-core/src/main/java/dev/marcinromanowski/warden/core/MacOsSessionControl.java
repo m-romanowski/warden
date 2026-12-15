@@ -146,8 +146,13 @@ final class MacOsSessionControl {
           },
           () -> {
             if (failedMonitor != null) {
+              SessionProcessTermination.stop(failedMonitor, CONTROL_TIMEOUT);
+            }
+          },
+          () -> {
+            if (failedMonitor != null) {
               try {
-                SessionProcessTermination.stop(failedMonitor, CONTROL_TIMEOUT);
+                requireEnded(failedMonitor);
               } finally {
                 failedMonitor.close();
               }
@@ -164,11 +169,23 @@ final class MacOsSessionControl {
     }
   }
 
+  private static void requireEnded(BackendExit monitor) {
+    if (monitor.ended()) {
+      return;
+    }
+    if (monitor instanceof HandleBackendExit) {
+      throw new SandboxEstablishmentException("could not confirm that macOS process monitor " + monitor.identity()
+          + " ended after the failed start's stop");
+    }
+    throw new SandboxEstablishmentException("macOS process monitor " + monitor.identity()
+        + " did not end after the failed start's stop");
+  }
+
   private static BackendExit exitOf(Process monitor, MonitorReads reads) {
     try {
       return reads.exitRead()
           .apply(monitor);
-    } catch (RuntimeException unread) {
+    } catch (RuntimeException | Error unread) {
       if (monitor instanceof TerminalBackendProcess backend) {
         return new HandleBackendExit(monitor.pid(), backend.retainedHandle());
       }

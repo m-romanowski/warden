@@ -1,8 +1,10 @@
 package dev.marcinromanowski.warden.core;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -221,9 +223,18 @@ final class SessionProcessTermination {
   private void recordFailure(Throwable thrown) {
     if (failure == null) {
       failure = thrown;
-    } else if (failure != thrown) {
+    } else if (!repeats(failure, thrown) && Arrays.stream(failure.getSuppressed())
+        .noneMatch(earlier -> repeats(earlier, thrown))) {
       failure.addSuppressed(thrown);
+    } else if (failure != thrown) {
+      Arrays.stream(thrown.getSuppressed())
+          .forEach(this::recordFailure);
     }
+  }
+
+  private static boolean repeats(Throwable earlier, Throwable thrown) {
+    return earlier == thrown
+        || (earlier.getClass() == thrown.getClass() && Objects.equals(earlier.getMessage(), thrown.getMessage()));
   }
 
   private List<ProcessHandle> descendants() {

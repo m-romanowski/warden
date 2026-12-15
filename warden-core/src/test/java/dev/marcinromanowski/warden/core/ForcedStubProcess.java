@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.util.Optional;
 import java.util.stream.Stream;
 
-final class ForcedStubProcess extends Process {
+final class ForcedStubProcess extends ProcessDouble {
 
   private final Optional<RuntimeException> destroyFailure;
   private final boolean aliveUntilKilled;

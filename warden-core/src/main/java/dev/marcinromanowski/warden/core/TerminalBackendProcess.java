@@ -14,7 +14,7 @@ final class TerminalBackendProcess extends Process {
   TerminalBackendProcess(Process delegate) {
     this.delegate = delegate;
     pid = delegate.pid();
-    handle = ProcessHandle.of(pid);
+    handle = PidResolution.handleOf(pid);
   }
 
   Optional<ProcessHandle> retainedHandle() {

@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -273,6 +274,87 @@ class MacOsMonitorProtocolTest {
           .unblock();
       started.get()
           .destroyForcibly();
+    }
+  }
+
+  @Test
+  void failedMonitorStartWhoseExitReadThrowsAnErrorStillStopsTheMonitor() throws Exception {
+    AtomicReference<Process> started = new AtomicReference<>();
+    AtomicReference<ConsumersBackend> backend = new AtomicReference<>();
+    List<Throwable> thrown = new CopyOnWriteArrayList<>();
+    Thread start = Thread.ofPlatform()
+        .daemon()
+        .start(() -> thrown.add(catchThrowable(() -> MacOsSessionControl.start(TestProcesses.builder(List.of("/bin/true")),
+            Files.createDirectories(temporary.resolve("ws-unread")), Duration.ofSeconds(3), prepared -> {
+              prepared.command(List.of("/bin/sleep", "60"));
+              started.set(TestProcesses.startBuilder(prepared));
+              backend.set(new ConsumersBackend(started.get()));
+              TerminalBackendProcess monitor = new TerminalBackendProcess(backend.get());
+              backend.get()
+                  .blockFromNowOn();
+              return monitor;
+            }, TerminalMode.NONE, _ -> {}, _ -> {
+              throw new LinkageError("the exit read could not be linked");
+            }))));
+    try {
+      assertThat(start.join(Duration.ofSeconds(20)))
+          .isTrue();
+      assertThat(thrown)
+          .singleElement()
+          .isInstanceOf(SandboxEstablishmentException.class);
+      assertThat(started.get()
+          .waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+      assertThat(backend.get()
+          .calls())
+          .isEmpty();
+    } finally {
+      backend.get()
+          .unblock();
+      started.get()
+          .destroyForcibly();
+    }
+  }
+
+  @Test
+  void failedMonitorStartWhoseExitReadIsRefusedAfterItsFirstAnswerStillSignalsTheMonitor() throws Exception {
+    CompletableFuture<Process> started = new CompletableFuture<>();
+    AtomicReference<RefusedAfterTheFirstRead> access = new AtomicReference<>();
+    List<Throwable> thrown = new CopyOnWriteArrayList<>();
+    Thread start = Thread.ofPlatform()
+        .daemon()
+        .start(() -> thrown.add(catchThrowable(() -> MacOsSessionControl.start(TestProcesses.builder(List.of("/bin/true")),
+            Files.createDirectories(temporary.resolve("ws-refused")), Duration.ofSeconds(3), prepared -> {
+              prepared.command(List.of("/bin/sleep", "60"));
+              started.complete(TestProcesses.startBuilder(prepared));
+              return started.join();
+            }, TerminalMode.NONE, _ -> {}, monitor -> {
+              access.set(new RefusedAfterTheFirstRead(new MacOsProcessSnapshot(Math.toIntExact(monitor.pid()), 501, 2, 100, 1),
+                  signal -> {
+                    if (signal == 9) {
+                      monitor.destroyForcibly();
+                    } else {
+                      monitor.destroy();
+                    }
+                  }));
+              return ProcInfoBackendExit.at(monitor.pid(), access.get());
+            }))));
+    try {
+      assertThat(started.get(10, TimeUnit.SECONDS)
+          .waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+      assertThat(access.get()
+          .sent())
+          .first()
+          .isEqualTo(new SentSignal(new MacOsProcessSnapshot(Math.toIntExact(started.join()
+              .pid()), 501, 2, 100, 1), 15));
+      assertThat(start.join(Duration.ofSeconds(40)))
+          .isTrue();
+      assertThat(thrown)
+          .singleElement()
+          .isInstanceOf(SandboxEstablishmentException.class);
+    } finally {
+      started.thenAccept(Process::destroyForcibly);
     }
   }
 

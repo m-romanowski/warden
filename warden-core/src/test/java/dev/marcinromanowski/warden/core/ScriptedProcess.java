@@ -8,7 +8,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
-final class ScriptedProcess extends Process {
+final class ScriptedProcess extends ProcessDouble {
 
   final AtomicInteger terminated = new AtomicInteger();
   final AtomicInteger killed = new AtomicInteger();
@@ -16,6 +16,7 @@ final class ScriptedProcess extends Process {
   private final Supplier<Stream<ProcessHandle>> descendants;
   private final BooleanSupplier aliveUntilKilled;
   private final Runnable onKill;
+  private volatile BooleanSupplier handleReads = this::isAlive;
 
   ScriptedProcess(boolean aliveAtFirst, Supplier<Stream<ProcessHandle>> descendants) {
     this(() -> aliveAtFirst, descendants);
@@ -29,6 +30,16 @@ final class ScriptedProcess extends Process {
     this.aliveUntilKilled = aliveUntilKilled;
     this.descendants = descendants;
     this.onKill = onKill;
+  }
+
+  ScriptedProcess handleReadsAlive(BooleanSupplier reads) {
+    handleReads = reads;
+    return this;
+  }
+
+  @Override
+  protected boolean handleAlive() {
+    return handleReads.getAsBoolean();
   }
 
   @Override
@@ -90,10 +101,5 @@ final class ScriptedProcess extends Process {
   public Stream<ProcessHandle> descendants() {
     walks.incrementAndGet();
     return descendants.get();
-  }
-
-  @Override
-  public ProcessHandle toHandle() {
-    throw new UnsupportedOperationException("no handle of a scripted process");
   }
 }

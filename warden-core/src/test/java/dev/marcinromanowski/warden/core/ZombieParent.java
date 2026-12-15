@@ -39,6 +39,10 @@ final class ZombieParent implements AutoCloseable {
     return child;
   }
 
+  Process childProcess() {
+    return new ProcessUnderAnotherPid(parent, child);
+  }
+
   @Override
   public void close() {
     parent.destroyForcibly();

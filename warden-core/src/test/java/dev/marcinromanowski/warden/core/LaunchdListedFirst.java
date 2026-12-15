@@ -47,4 +47,9 @@ final class LaunchdListedFirst implements MacOsProcessAccess {
   public int signal(MacOsProcessSnapshot identity, int signal) {
     return delegate.signal(identity, signal);
   }
+
+  @Override
+  public List<ProcessHandle> descendants(int pid) {
+    return delegate.descendants(pid);
+  }
 }

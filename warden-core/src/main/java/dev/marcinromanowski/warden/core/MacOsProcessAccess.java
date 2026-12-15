@@ -20,4 +20,6 @@ interface MacOsProcessAccess {
   int matchingPrefix(int pid, MacOsSessionSignature signature);
 
   int signal(MacOsProcessSnapshot identity, int signal);
+
+  List<ProcessHandle> descendants(int pid);
 }

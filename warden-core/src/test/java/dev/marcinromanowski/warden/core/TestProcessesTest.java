@@ -824,7 +824,7 @@ class TestProcessesTest {
       ServiceRoutes.sleep(Duration.ofMillis(300));
       children = holder.children()
           .toList();
-      Process reaped = new ReapedProcess(holder.pid());
+      Process reaped = new ReapedProcess(holder);
 
       TestProcesses.killProcessGroup(reaped);
 

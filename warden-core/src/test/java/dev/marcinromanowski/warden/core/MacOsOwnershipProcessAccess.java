@@ -68,4 +68,8 @@ final class MacOsOwnershipProcessAccess implements MacOsProcessAccess {
     return delegate.signal(identity, signal);
   }
 
+  @Override
+  public List<ProcessHandle> descendants(int pid) {
+    return delegate.descendants(pid);
+  }
 }

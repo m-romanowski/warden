@@ -881,7 +881,9 @@ and 77 when no step can decide, as from another pid namespace without a unit
 (`handUnloadFromaFreshPidNamespaceKeepsaLiveSessionWithAndWithoutaUnit`).
 [linux-apparmor-policy.md](linux-apparmor-policy.md) names the steps. So only `BwrapSession.close` unloads, the sweep and a failed launch included. A failed or abandoned launch that
 finds no carrier keeps the session while the process it started has not ended, because that process carries no label
-until it is bwrap and could become it after the unload. `BwrapSession.close` first finds the session's processes
+until it is bwrap and could become it after the unload. When no pidfd of that process could be opened, warden reads it
+through its `ProcessHandle`, which cannot tell an exited, unreaped process from a live one, so the kept line says that
+the process could not be confirmed ended. `BwrapSession.close` first finds the session's processes
 through `/proc`, kills the pid-namespace init first, and waits until no live task carries the id. The namespace is the
 proof: with its init gone the kernel takes the rest, so a fork chain has nothing left to outrun, and no claim rests on
 how fast a pass over `/proc` is. The label finds the init and checks the result.

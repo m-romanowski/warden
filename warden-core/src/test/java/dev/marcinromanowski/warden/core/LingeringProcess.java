@@ -4,7 +4,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.stream.Stream;
 
-final class LingeringProcess extends Process {
+final class LingeringProcess extends ProcessDouble {
 
   private final long endsAt;
 

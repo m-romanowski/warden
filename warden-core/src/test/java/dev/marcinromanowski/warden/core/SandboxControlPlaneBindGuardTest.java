@@ -682,29 +682,41 @@ class SandboxControlPlaneBindGuardTest {
       }
       return List.of();
     };
+    List<Thread> guardThreads = new CopyOnWriteArrayList<>();
+    GuardActs recorded = (name, body) -> {
+      Thread thread = SandboxThreads.namedDaemonThread(name, body);
+      guardThreads.add(thread);
+      return thread;
+    };
     SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       deliveredAt.add(System.nanoTime());
       blocked.countDown();
       awaitQuietly(release);
-    }, flapping, SHORT_POLL, Duration.ofSeconds(30));
+    }, flapping, SandboxTimeouts.defaults()
+        .withBindGuardPollInterval(SHORT_POLL)
+        .withBindGuardBlindLimit(Duration.ofSeconds(30)), new GuardSeams(GuardClock.SYSTEM, recorded));
     assertThat(blocked.await(5, TimeUnit.SECONDS))
         .isTrue();
-    Thread.sleep(300);
+    awaitAtLeast(asked, 3);
 
     guard.close();
     closedAt.set(System.nanoTime());
     final int askedByTheClose = asked.get();
     release.countDown();
-    Thread.sleep(500);
-    final int deliveredAfterTheRelease = deliveredAt.size();
-    Thread.sleep(500);
+    awaitAtLeast(deliveredAt, askedByTheClose);
+    for (Thread thread : guardThreads) {
+      thread.join(Duration.ofSeconds(10));
+    }
 
+    assertThat(guardThreads)
+        .isNotEmpty()
+        .noneMatch(Thread::isAlive);
     assertThat(deliveredAt.getFirst())
         .isLessThan(closedAt.get());
     assertThat(deliveredAt)
         .anyMatch(at -> at > closedAt.get());
     assertThat(deliveredAt)
-        .hasSize(deliveredAfterTheRelease);
+        .hasSize(askedByTheClose);
     assertThat(asked)
         .hasValue(askedByTheClose);
   }
@@ -1793,7 +1805,7 @@ class SandboxControlPlaneBindGuardTest {
 
   private static Process heldOffTheClosingThreadOnceDestroyed(Process real, AtomicLong destroyedAt, Thread closing,
       CountDownLatch closed) {
-    return new Process() {
+    return new ProcessDouble() {
       @Override
       public OutputStream getOutputStream() {
         return real.getOutputStream();
@@ -3065,6 +3077,20 @@ class SandboxControlPlaneBindGuardTest {
     } catch (InterruptedException _) {
       Thread.currentThread()
           .interrupt();
+    }
+  }
+
+  private static void awaitAtLeast(AtomicInteger counted, int count) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (counted.get() < count && System.nanoTime() < deadline) {
+      Thread.sleep(5);
+    }
+  }
+
+  private static void awaitAtLeast(List<?> counted, int count) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (counted.size() < count && System.nanoTime() < deadline) {
+      Thread.sleep(5);
     }
   }
 

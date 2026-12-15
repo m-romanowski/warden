@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -365,7 +366,7 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   @Test
   void failedLaunchKillsItsProcessThenScansThenUnloads(@TempDir Path scratch) throws IOException {
     List<String> order = new ArrayList<>();
-    Process started = new Process() {
+    Process started = new ProcessDouble() {
       @Override
       public OutputStream getOutputStream() {
         return OutputStream.nullOutputStream();
@@ -1291,6 +1292,79 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
+  void abandonedEmbeddedStartWhoseExitReadThrowsAnErrorIsKilledAndReleasesTheSession(@TempDir Path scratch) throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    try {
+      Throwable thrown = abandonedEmbeddedStart(scratch, backend, new RecordingPidfdBinding(), _ -> {
+        throw new LinkageError("the exit read could not be linked");
+      });
+      List<String> left = entriesOnceReleased(() -> true);
+
+      assertThat(thrown)
+          .isInstanceOf(SessionStartAbandonedException.class);
+      assertThat(started.waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+      assertThat(left)
+          .isEmpty();
+      assertThat(backend.calls())
+          .isEmpty();
+    } finally {
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
+  void abandonedStartWhoseOuterIsReadThroughItsHandleAndReadsAliveKeepsTheSessionSayingItsEndIsUnconfirmed(@TempDir Path scratch)
+      throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    List<String> reported = new CopyOnWriteArrayList<>();
+    try {
+      Throwable thrown = abandonedEmbeddedStart(scratch, backend, new RecordingPidfdBinding(),
+          outer -> new HandleBackendExit(outer.pid(), Optional.of(new UnstoppableProcess(outer.pid(), "bwrap"))), reported::add);
+      List<String> kept = keptReportsOnceMade(reported);
+      List<String> left = entries();
+
+      assertThat(thrown)
+          .isInstanceOf(SessionStartAbandonedException.class);
+      assertThat(left)
+          .hasSize(1);
+      assertThat(kept)
+          .containsExactly("kept sandbox session " + left.getFirst() + ": its profile stays loaded and its directory stays,"
+              + " because pid " + started.pid() + ", which warden started for it, could not be confirmed ended. A later open"
+              + " retries it.");
+      assertThat(backend.calls())
+          .isEmpty();
+    } finally {
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
+  void exitAfterTheStartReadsTheRetainedHandleWhenOpeningThePidfdThrowsAnError() throws Exception {
+    Process started = sleeping();
+    ConsumersBackend backend = new ConsumersBackend(started);
+    try {
+      BackendExit exit = BwrapSandboxedProcessLauncher.exitAfterTheStart(new TerminalBackendProcess(backend), () -> {
+        throw new LinkageError("the pidfd binding could not be linked");
+      });
+      backend.recordFromNowOn();
+      boolean endedBeforeTheKill = exit.ended();
+      exit.signal(BackendSignal.KILL);
+
+      assertThat(endedBeforeTheKill)
+          .isFalse();
+      assertThat(started.waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+      assertThat(backend.calls())
+          .isEmpty();
+    } finally {
+      started.destroyForcibly();
+    }
+  }
+
+  @Test
   void failedLaunchNeverCallsTheBackendsProcess(@TempDir Path scratch) throws Exception {
     Process started = sleeping();
     ConsumersBackend backend = new ConsumersBackend(started);
@@ -1355,6 +1429,16 @@ class BwrapSandboxedProcessLauncherReleaseTest {
   }
 
   private Throwable abandonedEmbeddedStart(Path scratch, ConsumersBackend backend, PidfdBinding pidfds) throws IOException {
+    return abandonedEmbeddedStart(scratch, backend, pidfds, outer -> BwrapSandboxedProcessLauncher.exitAfterTheStart(outer, () -> pidfds));
+  }
+
+  private Throwable abandonedEmbeddedStart(Path scratch, ConsumersBackend backend, PidfdBinding pidfds,
+      Function<Process, BackendExit> exits) throws IOException {
+    return abandonedEmbeddedStart(scratch, backend, pidfds, exits, _ -> {});
+  }
+
+  private Throwable abandonedEmbeddedStart(Path scratch, ConsumersBackend backend, PidfdBinding pidfds,
+      Function<Process, BackendExit> exits, Consumer<String> diagnostics) throws IOException {
     SessionProcessStarter starter = new SessionProcessStarter(Duration.ofMillis(300), serve -> SandboxThreads.namedDaemonThread(
         "starter-under-test", serve));
     CountDownLatch startMayEnd = new CountDownLatch(1);
@@ -1363,11 +1447,23 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       TerminalBackendProcess started = new TerminalBackendProcess(backend);
       backend.recordFromNowOn();
       return started;
-    }, outer -> BwrapSandboxedProcessLauncher.exitAfterTheStart(outer, () -> pidfds)))
+    }, exits))
         .openingBackendPidfdsThrough(pidfds);
-    Throwable thrown = launched(scratch, host, _ -> {});
+    Throwable thrown = launched(scratch, host, diagnostics);
     startMayEnd.countDown();
     return thrown;
+  }
+
+  private static List<String> keptReportsOnceMade(List<String> reported) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(20)
+        .toNanos();
+    while (reported.stream()
+        .noneMatch(line -> line.startsWith("kept sandbox session ")) && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(10));
+    }
+    return reported.stream()
+        .filter(line -> line.startsWith("kept sandbox session "))
+        .toList();
   }
 
   private List<String> entriesOnceReleased(BooleanSupplier alsoDone) throws IOException {

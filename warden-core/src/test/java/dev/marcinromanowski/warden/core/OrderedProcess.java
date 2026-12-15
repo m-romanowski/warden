@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
 
-final class OrderedProcess extends Process {
+final class OrderedProcess extends ProcessDouble {
 
   final AtomicBoolean killed = new AtomicBoolean();
   private final List<String> events;
@@ -86,11 +86,6 @@ final class OrderedProcess extends Process {
     Stream<ProcessHandle> walked = walk.apply(kill ? SignalOrder.KILL_WALK : listings.getAndIncrement());
     events.add(kill ? "WALKED kill" : "WALKED list");
     return walked;
-  }
-
-  @Override
-  public ProcessHandle toHandle() {
-    throw new UnsupportedOperationException("no handle of a scripted process");
   }
 
   private static boolean walkedForKill() {

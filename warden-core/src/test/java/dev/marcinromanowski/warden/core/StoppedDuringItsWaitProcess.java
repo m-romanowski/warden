@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
-final class StoppedDuringItsWaitProcess extends Process {
+final class StoppedDuringItsWaitProcess extends ProcessDouble {
 
   private final long[] now;
   private final long stopped;

@@ -136,4 +136,9 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   private void exec() {
     current = new MacOsProcessSnapshot(current.pid(), current.uid(), current.state(), current.uniqueId(), current.version() + 1);
   }
+
+  @Override
+  public List<ProcessHandle> descendants(int pid) {
+    throw new IllegalStateException("these rows list no descendants");
+  }
 }

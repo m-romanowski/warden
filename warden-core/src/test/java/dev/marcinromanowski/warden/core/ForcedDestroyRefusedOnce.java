@@ -4,7 +4,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-final class ForcedDestroyRefusedOnce extends Process {
+final class ForcedDestroyRefusedOnce extends ProcessDouble {
 
   private final Process process;
   private final Runnable firstForcedDestroy;

@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
-final class UndyingProcess extends Process {
+final class UndyingProcess extends ProcessDouble {
 
   private final RuntimeException killFailure;
 

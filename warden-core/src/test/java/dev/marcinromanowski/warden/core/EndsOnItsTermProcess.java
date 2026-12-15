@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.util.List;
 import java.util.stream.Stream;
 
-final class EndsOnItsTermProcess extends Process {
+final class EndsOnItsTermProcess extends ProcessDouble {
 
   private final List<ProcessHandle> descendants;
   private volatile boolean termed;

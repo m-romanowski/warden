@@ -39,6 +39,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -464,7 +466,7 @@ class OsSandboxedProcessLauncherReleaseTest {
   @Test
   void treeReleaseWalksTheDescendantsBeforeTheDirectProcessDies() {
     List<String> calls = new ArrayList<>();
-    Process process = new Process() {
+    Process process = new ProcessDouble() {
       @Override
       public OutputStream getOutputStream() {
         return OutputStream.nullOutputStream();
@@ -1079,6 +1081,72 @@ class OsSandboxedProcessLauncherReleaseTest {
             .toFile())
         .environment("FAKE_LARGE_VALUE", "FAKE-DECOY-NOT-REAL-aaaa".repeat(OsSandboxedProcessLauncher.MACOS_ARGUMENT_LIMIT / 24))
         .build();
+  }
+
+  @Test
+  void failureAfterTheStartWhoseStopThrowsStillEndsTheRunningPayloadThroughTheSessionCleanup(@TempDir Path scratchParameter)
+      throws IOException {
+    RunningSessionMember payload = new RunningSessionMember(false);
+    IllegalStateException stopFailure = new IllegalStateException("the started process refused its KILL");
+
+    Throwable thrown = failedAfterTheStart(scratchParameter.toRealPath(), payload, stopFailure);
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxLaunchInterruptedException.class)
+        .hasSuppressedException(stopFailure);
+    assertThat(payload.alive())
+        .isFalse();
+  }
+
+  @Test
+  void failureAfterTheStartWhoseStopThrowsCarriesTheSessionCleanupsFailureOnTheStopsFailure(@TempDir Path scratchParameter)
+      throws IOException {
+    RunningSessionMember payload = new RunningSessionMember(true);
+    IllegalStateException stopFailure = new IllegalStateException("the started process refused its KILL");
+    Set<Path> sharedBefore = entriesUnder(TestLaunchServices.sessionRoot());
+
+    Throwable thrown = failedAfterTheStart(scratchParameter.toRealPath(), payload, stopFailure);
+
+    assertThat(entriesUnder(TestLaunchServices.sessionRoot()))
+        .isEqualTo(sharedBefore);
+    assertThat(thrown.getSuppressed())
+        .containsExactly(stopFailure);
+    assertThat(stopFailure.getSuppressed())
+        .singleElement()
+        .satisfies(cleanup -> assertThat(cleanup)
+            .hasMessageContaining("pid=" + RunningSessionMember.MEMBER)
+            .hasMessageContaining("refused its KILL with errno=1"));
+    assertThat(payload.kills())
+        .isPositive();
+  }
+
+  private static Set<Path> entriesUnder(Path root) throws IOException {
+    try (Stream<Path> entries = Files.walk(root)) {
+      return entries.collect(Collectors.toSet());
+    }
+  }
+
+  private static Throwable failedAfterTheStart(Path scratch, RunningSessionMember payload, RuntimeException stopFailure)
+      throws IOException {
+    MacOsLaunchServices services = new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), () -> payload,
+        Optional.of(Files.createDirectory(scratch.resolve("sessions"))), UnaryOperator.identity());
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new StubSeatbeltLaunchHost((_, enrollRoot) -> {
+      enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
+      Thread.currentThread()
+          .interrupt();
+      return new ForcedStubProcess(Optional.of(stopFailure), true);
+    }, TestHostTools::netstat, services));
+    try {
+      return catchThrowable(() -> launcher.launch(SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+          .sandboxRoot(scratch)
+          .logFile(scratch.resolve("launch.log")
+              .toFile())
+          .timeouts(SandboxTimeouts.defaults()
+              .withGracefulShutdown(Duration.ofMillis(50)))
+          .build()));
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   private static SandboxLaunchRequest request(Path scratch) {

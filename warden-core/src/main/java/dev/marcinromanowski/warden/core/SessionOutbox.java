@@ -337,7 +337,7 @@ final class SessionOutbox {
         CallScope owner = head.attendance;
         boolean ownerAttends = owner != null && owner.thread() != me && open.contains(owner) && !stalled(owner.thread(), now);
         boolean mayHold = mayHold(me, head, now);
-        if (!mayHold && leavesHere(scope, me, head, holder != null && holder != me || ownerAttends)) {
+        if (!mayHold && leavesHere(scope, me, head, ownerAttends)) {
           continue;
         }
         if (!mayHold) {
@@ -348,7 +348,7 @@ final class SessionOutbox {
         waiters.remove(me);
         holder = me;
         boolean unfilled = head.slot() && head.text == null;
-        if (unfilled && leavesHere(scope, me, head, true)) {
+        if (unfilled && leavesHere(scope, me, head, ownerAttends)) {
           continue;
         }
         if (unfilled) {
@@ -359,7 +359,7 @@ final class SessionOutbox {
           holder = null;
           notifyAll();
         }
-        if (ownerAttends && leavesHere(scope, me, head, true)) {
+        if (ownerAttends && leavesHere(scope, me, head, ownerAttends)) {
           continue;
         }
         if (ownerAttends) {
@@ -378,8 +378,8 @@ final class SessionOutbox {
     }
   }
 
-  private boolean leavesHere(CallScope scope, Thread me, OutboxLine head, boolean heldByAnother) {
-    if (!scope.leavesOthersWork() || !heldByAnother || nextDeadline(head) != OutboxClock.NO_DEADLINE) {
+  private boolean leavesHere(CallScope scope, Thread me, OutboxLine head, boolean ownerAttends) {
+    if (!scope.leavesOthersWork() || !waitsOnOthersWork(me, head, ownerAttends)) {
       return false;
     }
     scope.leave();
@@ -394,6 +394,13 @@ final class SessionOutbox {
     }
     notifyAll();
     return true;
+  }
+
+  private boolean waitsOnOthersWork(Thread me, OutboxLine head, boolean ownerAttends) {
+    if (head.slot() && head.text == null || holder != null && holder != me && inCall(holder)) {
+      return true;
+    }
+    return ownerAttends && (inCall(head.attendance.thread()) || !head.attendance.delivering());
   }
 
   private boolean mayHold(Thread me, OutboxLine head, long now) {
@@ -428,6 +435,7 @@ final class SessionOutbox {
     inFlight.computeIfAbsent(me, _ -> new ArrayDeque<>())
         .addLast(head);
     unfinished.add(head);
+    notifyAll();
     return head;
   }
 
@@ -459,6 +467,8 @@ final class SessionOutbox {
       route(line, failure, delivering);
       notifyAll();
     }
+    seams.returned()
+        .accept(line.text);
   }
 
   private static void route(OutboxLine line, Throwable failure, CallScope delivering) {

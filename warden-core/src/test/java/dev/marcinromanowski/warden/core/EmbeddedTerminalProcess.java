@@ -4,7 +4,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.TimeUnit;
 
-final class EmbeddedTerminalProcess extends Process {
+final class EmbeddedTerminalProcess extends ProcessDouble {
   private final Process driver;
   private final ProcessHandle leader;
 

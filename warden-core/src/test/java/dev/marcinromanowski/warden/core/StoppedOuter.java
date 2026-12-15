@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
-final class StoppedOuter extends Process {
+final class StoppedOuter extends ProcessDouble {
 
   static final long PID = 990_002;
   static final int EXIT = 9;

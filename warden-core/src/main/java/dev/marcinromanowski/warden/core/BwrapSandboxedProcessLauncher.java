@@ -294,7 +294,14 @@ final class BwrapSandboxedProcessLauncher {
       return;
     }
     session.close(recorded, outer.filter(started -> !endsWithin(started, OUTER_END_BOUND))
-        .map(started -> "pid " + started.pid() + ", which warden started for it, has not ended"));
+        .map(BwrapSandboxedProcessLauncher::notEndedReason));
+  }
+
+  private static String notEndedReason(BackendExit started) {
+    if (started instanceof HandleBackendExit) {
+      return "pid " + started.pid() + ", which warden started for it, could not be confirmed ended";
+    }
+    return "pid " + started.pid() + ", which warden started for it, has not ended";
   }
 
   static BackendExit outerExitOf(Process outer) {
@@ -316,12 +323,19 @@ final class BwrapSandboxedProcessLauncher {
       return PidfdBackendExit.openIfRunning(outer.pid(), backend.retainedHandle(), pidfds.get())
           .<BackendExit>map(exit -> exit)
           .orElseGet(() -> HandleBackendExit.gone(outer.pid()));
-    } catch (RuntimeException refused) {
-      return new HandleBackendExit(outer.pid(), backend.retainedHandle());
+    } catch (RuntimeException | Error refused) {
+      return retainedExitOf(outer);
     }
   }
 
-  private static boolean endsWithin(BackendExit outer, Duration bound) {
+  static BackendExit retainedExitOf(Process outer) {
+    if (outer instanceof TerminalBackendProcess backend) {
+      return new HandleBackendExit(outer.pid(), backend.retainedHandle());
+    }
+    return BackendExit.of(outer);
+  }
+
+  static boolean endsWithin(BackendExit outer, Duration bound) {
     long deadline = System.nanoTime() + bound.toNanos();
     boolean interrupted = false;
     try {

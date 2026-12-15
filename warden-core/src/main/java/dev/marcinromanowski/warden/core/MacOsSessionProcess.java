@@ -39,7 +39,7 @@ final class MacOsSessionProcess extends Process {
     this.control = control;
     this.backend = backend;
     ProcessHandle started = delegate.toHandle();
-    this.payload = started.pid() == control.pid() ? started : ProcessHandle.of(control.pid())
+    this.payload = started.pid() == control.pid() ? started : PidResolution.handleOf(control.pid())
         .orElse(started);
     this.session = new MacOsSessionExit(this, control, backend, payload);
     this.groupSignal = control::signal;

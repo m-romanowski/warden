@@ -24,6 +24,10 @@ class StubProcess extends Process {
   Runnable onDestroy = () -> {};
   boolean interruptNext;
 
+  StubProcess() {
+    handle.aliveAs = () -> alive;
+  }
+
   @Override
   public OutputStream getOutputStream() {
     return new ByteArrayOutputStream();

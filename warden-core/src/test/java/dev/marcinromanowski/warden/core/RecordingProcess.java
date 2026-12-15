@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
-final class RecordingProcess extends Process {
+final class RecordingProcess extends ProcessDouble {
 
   private final List<String> events;
   private final AtomicBoolean killed = new AtomicBoolean();

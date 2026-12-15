@@ -11,17 +11,17 @@ interface BackendExit {
 
   long pid();
 
+  default String identity() {
+    return "pid=" + pid();
+  }
+
   boolean ended();
 
   void signal(BackendSignal signal);
 
   OptionalInt exitStatus();
 
-  default Stream<ProcessHandle> descendants() {
-    return ProcessHandle.of(pid())
-        .stream()
-        .flatMap(ProcessHandle::descendants);
-  }
+  Stream<ProcessHandle> descendants();
 
   default boolean awaitEnded(Duration bound) throws InterruptedException {
     long deadline = System.nanoTime() + bound.toNanos();
