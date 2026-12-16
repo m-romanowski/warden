@@ -18,7 +18,9 @@ final class TestLaunchServices {
 
   static MacOsLaunchServices stubbed() {
     return new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), StubMacOsLaunchAccess::new, Optional.of(sessionRoot()),
-        UnaryOperator.identity());
+        UnaryOperator.identity())
+        .portKeepers(TestPortKeepers::scripted)
+        .registry(new MacOsSessionRegistry(new ShutdownHooks(_ -> {}, _ -> {})));
   }
 
   static synchronized Path sessionRoot() {

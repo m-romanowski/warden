@@ -97,7 +97,7 @@ class MacOsSessionCredentialChangeEnforcementTest {
       MacOsProcessSnapshot root = kernel.identity(Math.toIntExact(process.pid()));
       var listing = new LaunchdListedFirst(kernel);
 
-      MacOsSessionReapResult result = new MacOsSessionReaper(listing,
+      MacOsReapOutcome outcome = new MacOsSessionReaper(listing,
           new MacOsSessionRoot(root.pid(), root.uid(), root.uniqueId(), kernel.bootSession()),
           MacOsOwnershipFixtures.signature(temporary.resolve(MacOsOwnershipFixtures.PROFILE), directory.get()),
           Duration.ofSeconds(3))
@@ -105,8 +105,10 @@ class MacOsSessionCredentialChangeEnforcementTest {
 
       assertThat(listing.launchdReads)
           .isPositive();
-      assertThat(result.killed())
-          .isPositive();
+      assertThat(outcome)
+          .isInstanceOfSatisfying(ReapEnded.class, ended -> assertThat(ended.counts()
+              .killed())
+              .isPositive());
       assertThat(process.waitFor(Duration.ofSeconds(5)))
           .isTrue();
       assertThat(MacOsSessionCloseMain.gone(kernel, root))

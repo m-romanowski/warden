@@ -1,24 +1,23 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 final class MacOsSessionStore {
   private MacOsSessionStore() {}
 
-  static void sweep(Path parent, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory, Duration budget,
-      Consumer<String> diagnostics) {
-    sweep(parent, acl, kernelFactory, budget, diagnostics, () -> {});
+  static void sweep(Path parent, MacOsLaunchServices services, SandboxTimeouts timeouts, Consumer<String> diagnostics) {
+    sweep(parent, services, timeouts, diagnostics, () -> {});
   }
 
-  static void sweep(Path parent, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory, Duration budget,
-      Consumer<String> diagnostics, Runnable afterEachRecord) {
+  static void sweep(Path parent, MacOsLaunchServices services, SandboxTimeouts timeouts, Consumer<String> diagnostics,
+      Runnable afterEachRecord) {
     List<Path> candidates;
     try (var entries = Files.list(parent)) {
       candidates = entries.filter(MacOsSessionStore::candidate)
@@ -29,7 +28,7 @@ final class MacOsSessionStore {
       return;
     }
     for (Path directory : candidates) {
-      reclaim(directory, acl, kernelFactory, budget, diagnostics);
+      reclaim(directory, services, timeouts, diagnostics);
       afterEachRecord.run();
     }
   }
@@ -41,32 +40,25 @@ final class MacOsSessionStore {
         && Files.isRegularFile(directory.resolve(MacOsSessionMetadata.FILE_NAME), LinkOption.NOFOLLOW_LINKS);
   }
 
-  private static void reclaim(Path directory, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory, Duration budget,
+  private static void reclaim(Path directory, MacOsLaunchServices services, SandboxTimeouts timeouts,
       Consumer<String> diagnostics) {
     try {
-      LauncherSessionDirectory.verify(directory, acl);
-      reclaimVerified(directory, acl, kernelFactory, budget, diagnostics);
+      LauncherSessionDirectory.verify(directory, services.directoryAcl());
+      reclaimVerified(directory, services, timeouts, diagnostics);
     } catch (IOException | RuntimeException failure) {
       diagnostics.accept("Cannot reclaim macOS session " + directory.getFileName() + ": " + failure);
     }
   }
 
-  private static void reclaimVerified(Path directory, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory,
-      Duration budget, Consumer<String> diagnostics) throws IOException {
-    var acquired = MacOsSessionLease.acquire(directory);
-    if (acquired.isEmpty()) {
+  private static void reclaimVerified(Path directory, MacOsLaunchServices services, SandboxTimeouts timeouts,
+      Consumer<String> diagnostics) throws IOException {
+    Optional<MacOsSessionOwner> recovered = MacOsSessionOwner.recover(directory, services.directoryAcl(),
+        services.kernelFactory(), timeouts.gracefulShutdown(), diagnostics);
+    if (recovered.isEmpty()) {
       return;
     }
-    MacOsSessionLease lease = acquired.orElseThrow();
-    try {
-      MacOsSessionMetadata metadata = LaunchInterrupts.apartFromInterrupts(() -> MacOsSessionMetadata.read(directory, lease, acl));
-      MacOsSessionOwner owner = MacOsSessionOwner.recover(metadata, lease, kernelFactory, budget, diagnostics);
-      SessionSocketDirectory.recover(directory, owner)
-          .close();
-      diagnostics.accept("Reclaimed abandoned macOS session " + directory.getFileName());
-    } catch (IOException | RuntimeException | Error failure) {
-      ResourceCleanup.afterFailure(failure, lease::close);
-      throw failure;
-    }
+    MacOsSessionTeardown.recovered(recovered.orElseThrow(), directory, timeouts, services, diagnostics)
+        .runRecovered();
+    diagnostics.accept("Reclaimed abandoned macOS session " + directory.getFileName());
   }
 }

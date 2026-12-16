@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
@@ -9,24 +10,28 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class MacOsSessionOwner {
+  private static final Duration REAP_FLOOR = Duration.ofSeconds(3);
   private final Supplier<MacOsProcessAccess> kernelFactory;
   private final Duration budget;
   private final Consumer<String> diagnostics;
   private MacOsProcessAccess kernel;
   private MacOsSessionMetadata metadata;
   private MacOsSessionLease lease;
-  private boolean removed;
+  private boolean enrollmentClosed;
 
   private MacOsSessionOwner(MacOsSessionMetadata metadata, MacOsSessionLease lease,
       Supplier<MacOsProcessAccess> kernelFactory, Duration budget, Consumer<String> diagnostics) {
     this.metadata = metadata;
     this.lease = lease;
     this.kernelFactory = kernelFactory;
-    this.budget = budget.compareTo(Duration.ofSeconds(3)) < 0 ? Duration.ofSeconds(3) : budget;
+    this.budget = budget.compareTo(REAP_FLOOR) < 0 ? REAP_FLOOR : budget;
     this.diagnostics = diagnostics;
   }
 
@@ -60,13 +65,24 @@ final class MacOsSessionOwner {
 
   private static void releaseFailedCreation(MacOsSessionLease held, Throwable failure) {
     if (held != null) {
-      ResourceCleanup.afterFailure(failure, held::close);
+      ResourceCleanup.afterFailure(failure, held::release);
     }
   }
 
-  static MacOsSessionOwner recover(MacOsSessionMetadata metadata, MacOsSessionLease lease,
-      Supplier<MacOsProcessAccess> kernelFactory, Duration budget, Consumer<String> diagnostics) {
-    return new MacOsSessionOwner(metadata, lease, kernelFactory, budget, diagnostics);
+  static Optional<MacOsSessionOwner> recover(Path directory, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory,
+      Duration budget, Consumer<String> diagnostics) throws IOException {
+    Optional<MacOsSessionLease> acquired = MacOsSessionLease.acquire(directory);
+    if (acquired.isEmpty()) {
+      return Optional.empty();
+    }
+    MacOsSessionLease lease = acquired.orElseThrow();
+    try {
+      MacOsSessionMetadata metadata = LaunchInterrupts.apartFromInterrupts(() -> MacOsSessionMetadata.read(directory, lease, acl));
+      return Optional.of(new MacOsSessionOwner(metadata, lease, kernelFactory, budget, diagnostics));
+    } catch (IOException | RuntimeException | Error failure) {
+      ResourceCleanup.afterFailure(failure, lease::release);
+      throw failure;
+    }
   }
 
   synchronized String clauses() {
@@ -83,8 +99,8 @@ final class MacOsSessionOwner {
     persist();
   }
 
-  synchronized void withKeeper(MacOsKeeperRecord keeper) {
-    metadata = metadata.withKeeper(keeper);
+  synchronized void withPortKeeper(MacOsPortKeeperRecord keeper) {
+    metadata = metadata.withPortKeeper(keeper);
     persist();
   }
 
@@ -93,6 +109,9 @@ final class MacOsSessionOwner {
   }
 
   synchronized void enroll(long pid) {
+    if (enrollmentClosed) {
+      throw new SandboxEstablishmentException("macOS session enrollment is closed, its end was already confirmed");
+    }
     if (metadata.root()
         .isPresent()) {
       throw new SandboxEstablishmentException("macOS monitor reported duplicate root enrollment");
@@ -116,37 +135,69 @@ final class MacOsSessionOwner {
     }
   }
 
-  synchronized void forceOwnedProcesses() {
-    if (removed || metadata.retired() || metadata.root()
+  synchronized MacOsReapOutcome reapConfirmed(long deadlineNanos) {
+    enrollmentClosed = true;
+    if (metadata.retired() || metadata.root()
         .isEmpty()) {
+      return new ReapEnded(SandboxEndScanOutcome.notRun(), new MacOsSessionReapResult(0, 0, 0));
+    }
+    MacOsProcessAccess access;
+    try {
+      access = kernel();
+    } catch (RuntimeException unopened) {
+      return new ReapUnreadable(SandboxEndScanOutcome.unreadable("Cannot open the macOS process table: " + unopened.getMessage(),
+          unopened), List.of(), unopened);
+    }
+    Optional<Throwable> markers = markersChanged();
+    if (markers.isPresent()) {
+      return new ReapUnreadable(SandboxEndScanOutcome.notRun(), List.of(), markers.orElseThrow());
+    }
+    MacOsReapOutcome outcome = new MacOsSessionReaper(access, metadata.root()
+        .orElseThrow(), metadata.signature(), reapBudget(deadlineNanos))
+        .run();
+    if (!(outcome instanceof ReapEnded ended)) {
+      return outcome;
+    }
+    markers = markersChanged();
+    if (markers.isPresent()) {
+      return new ReapUnreadable(SandboxEndScanOutcome.notRun(), List.of(), markers.orElseThrow());
+    }
+    diagnostics.accept("macOS session cleanup scans=" + ended.counts()
+        .scans() + " killed=" + ended.counts()
+        .killed() + " identity-mismatches=" + ended.counts()
+        .mismatches());
+    return outcome;
+  }
+
+  static void retire(EndConfirmed proof) {
+    Objects.requireNonNull(proof, "proof")
+        .target()
+        .owner()
+        .retireOwn();
+  }
+
+  private synchronized void retireOwn() {
+    if (metadata.retired()) {
       return;
     }
-    retainLease();
+    MacOsSessionMetadata retired = metadata.asRetired();
+    persisting(retired);
+    metadata = retired;
+  }
+
+  private Optional<Throwable> markersChanged() {
     try {
       metadata.verifyMarkers();
-      MacOsSessionReapResult result = new MacOsSessionReaper(kernel(), metadata.root()
-          .orElseThrow(), metadata.signature(), budget)
-          .run();
-      metadata.verifyMarkers();
-      diagnostics.accept("macOS session cleanup scans=" + result.scans() + " killed=" + result.killed()
-          + " identity-mismatches=" + result.mismatches());
-    } catch (IOException failure) {
-      throw new UncheckedIOException("Cannot verify macOS session signature files", failure);
+      return Optional.empty();
+    } catch (IOException | RuntimeException failure) {
+      return Optional.of(failure);
     }
   }
 
-  synchronized boolean beforeDirectoryRemoval() {
-    if (removed) {
-      return false;
-    }
-    retainLease();
-    if (!metadata.retired()) {
-      forceOwnedProcesses();
-      metadata = metadata.asRetired();
-    }
-    persist();
-    deleteProfile();
-    return true;
+  private Duration reapBudget(long deadlineNanos) {
+    long left = deadlineNanos - System.nanoTime();
+    Duration bound = left < budget.toNanos() ? Duration.ofNanos(Math.max(left, 0)) : budget;
+    return bound.compareTo(REAP_FLOOR) < 0 ? REAP_FLOOR : bound;
   }
 
   synchronized boolean ownershipFile(Path path) {
@@ -166,16 +217,30 @@ final class MacOsSessionOwner {
     }
   }
 
-  synchronized void directoryRemoved() {
-    removed = true;
+  static void releaseLease(MacOsSessionTeardown.AllStepsHeld proof) {
+    Objects.requireNonNull(proof, "proof")
+        .target()
+        .owner()
+        .releaseOwnLease();
   }
 
-  synchronized void release() {
+  static void releaseRecovered(MacOsSessionTeardown.GaveUp proof) {
+    Objects.requireNonNull(proof, "proof")
+        .target()
+        .owner()
+        .releaseOwnLease();
+  }
+
+  private synchronized void releaseOwnLease() {
     MacOsSessionLease held = lease;
     lease = null;
     if (held != null) {
-      held.close();
+      held.release();
     }
+  }
+
+  synchronized void removeProfile() {
+    deleteProfile();
   }
 
   private MacOsProcessAccess kernel() {
@@ -185,24 +250,14 @@ final class MacOsSessionOwner {
     return kernel;
   }
 
-  private void retainLease() {
-    if (lease != null && lease.channel()
-        .isOpen()) {
-      return;
-    }
-    release();
-    try {
-      lease = MacOsSessionLease.acquire(metadata.directory())
-          .orElseThrow(() -> new SandboxEstablishmentException("macOS session ownership lock is busy"));
-    } catch (IOException failure) {
-      throw new UncheckedIOException("Cannot reacquire macOS session ownership lock", failure);
-    }
+  private void persist() {
+    persisting(metadata);
   }
 
-  private void persist() {
+  private void persisting(MacOsSessionMetadata written) {
     try {
       LaunchInterrupts.apartFromInterrupts(() -> {
-        metadata.write(lease);
+        written.write(lease);
         return null;
       });
     } catch (IOException failure) {

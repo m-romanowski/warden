@@ -41,6 +41,8 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -125,6 +127,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void childIgnoringTermDoesNotOutliveCloseAndTheForceWaitsOnlyTheGracefulTime(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     Duration graceful = Duration.ofSeconds(1);
     Process direct = TestProcesses.start(List.of("/bin/sh", "-c", CHILD_IGNORING_TERM));
     long child = firstLinePid(direct);
@@ -142,6 +145,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void treeThatObeysTermEndsTheCloseWithoutSpendingTheGracefulTime(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     Duration graceful = Duration.ofSeconds(60);
     Process direct = TestProcesses.start(List.of("/bin/sh", "-c", CHILD_OBEYING_TERM));
     long child = firstLinePid(direct);
@@ -159,6 +163,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void treeGivenItsGracefulTimeFinishesWhatItDoesOnTheRequest(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     Path finished = scratch.toRealPath()
         .resolve("finished");
     Process direct = TestProcesses.start(List.of("/bin/sh", "-c",
@@ -186,6 +191,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void forcedDestroyEndsTheChildrenAsWellAsTheDirectProcess(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     Process direct = TestProcesses.start(List.of("/bin/sh", "-c", CHILD_IGNORING_TERM));
     long child = firstLinePid(direct);
     SandboxedProcess launched = launched(launcher, direct, Duration.ofSeconds(1));
@@ -201,6 +207,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void failedWalkInCloseStillStopsTheDirectProcessAndRunsEveryStepCarryingTheFailureOnce(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     ScriptedProcess direct = new ScriptedProcess(true, SandboxedProcessTreeTest::failingWalk);
     SandboxedProcess launched = launched(launcher, direct, Duration.ofMillis(100));
 
@@ -208,22 +215,17 @@ class SandboxedProcessTreeTest {
 
     assertThat(direct.terminated.get() + direct.killed.get())
         .isPositive();
-    if (launcher == SandboxedLauncherKind.MAC) {
-      assertThat(thrown)
-          .isSameAs(WALK_FAILURE)
-          .hasNoSuppressedExceptions();
-    } else {
-      assertThat(thrown)
-          .isNull();
-      assertThat(delivered)
-          .filteredOn(line -> line.startsWith("the TERM round"))
-          .singleElement()
-          .asString()
-          .contains(WALK_FAILURE.getMessage());
-    }
+    assertThat(thrown)
+        .isNull();
+    assertThat(delivered)
+        .filteredOn(line -> line.startsWith(launcher == SandboxedLauncherKind.MAC ? "the stop of macOS session" : "the TERM round"))
+        .singleElement()
+        .asString()
+        .contains(WALK_FAILURE.getMessage());
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void failedWalkInDestroyOnMacStillAsksTheDirectProcessToStop() throws Exception {
     ScriptedProcess direct = new ScriptedProcess(true, SandboxedProcessTreeTest::failingWalk);
     SandboxedProcess launched = launched(SandboxedLauncherKind.MAC, direct, Duration.ofMillis(100));
@@ -255,6 +257,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void failedWalkInForcedDestroyStillKillsTheDirectProcess(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     ScriptedProcess direct = new ScriptedProcess(true, SandboxedProcessTreeTest::failingWalk);
     SandboxedProcess launched = launched(launcher, direct, Duration.ofMillis(100));
 
@@ -269,6 +272,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void oneHandleThatThrowsLeavesTheOtherHandlesAndTheDirectProcessReached(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     IllegalStateException refusal = new IllegalStateException("that signal failed");
     List<String> reached = new ArrayList<>();
     ProcessHandle refusing = handle("first", reached, refusal);
@@ -289,6 +293,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void failedTermInDestroyOnMacIsThrownByThatDestroy() throws Exception {
     IllegalStateException refusal = new IllegalStateException("that signal failed");
     ProcessHandle refusing = handle("first", new ArrayList<>(), refusal);
@@ -300,6 +305,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void forcedDestroyDuringTheClosesListingOnMacIsFollowedByNoTermFromThatListing() throws Exception {
     SignalOrder order = new SignalOrder();
     ProcessHandle payload = order.handle("payload", () -> !order.events.contains("KILL payload"));
@@ -327,6 +333,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void destroyOnMacDuringForcedKillSendsNoTerm() throws Exception {
     SignalOrder order = new SignalOrder();
     ProcessHandle payload = order.handle("payload", () -> true);
@@ -353,6 +360,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void destroyOnMacDuringTheClosesKillSendsNoTerm() throws Exception {
     SignalOrder order = new SignalOrder();
     ProcessHandle payload = order.handle("payload", () -> !order.events.contains("KILL payload"));
@@ -379,6 +387,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void destroyOnMacDuringTheClosesGracefulWaitStillSendsItsTerm() throws Exception {
     SignalOrder order = new SignalOrder();
     ProcessHandle payload = order.handle("payload", () -> !order.events.contains("KILL payload"));
@@ -398,6 +407,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void secondDestroyOnMacSendsItsOwnTermRound() throws Exception {
     SignalOrder order = new SignalOrder();
     ProcessHandle payload = order.handle("payload", () -> true);
@@ -413,6 +423,7 @@ class SandboxedProcessTreeTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void closeOnMacAfterForcedDestroySendsNoTerm() throws Exception {
     SignalOrder order = new SignalOrder();
     ProcessHandle payload = order.handle("payload", () -> true);
@@ -500,6 +511,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void interruptArrivingAnywhereInTheCloseIsKept(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     List<Long> lostAtMicros = new ArrayList<>();
     for (int run = 0; run < 1500; run++) {
       SandboxedProcess launched = launched(launcher, new ScriptedProcess(false, Stream::empty), Duration.ofMillis(100));
@@ -536,6 +548,7 @@ class SandboxedProcessTreeTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void processNoLongerAliveWalksNothing(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     ScriptedProcess direct = new ScriptedProcess(false, SandboxedProcessTreeTest::failingWalk);
     SandboxedProcess launched = launched(launcher, direct, Duration.ofMillis(100));
 
@@ -2195,7 +2208,9 @@ class SandboxedProcessTreeTest {
       SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
           "test", message -> {});
       Path profile = Files.createFile(root.resolve("profile-" + System.nanoTime() + ".sb"));
-      return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), message -> {}, timeouts,
+      return TestSessions.open(direct,
+          TestReservations.unbudgeted(proxy), profile, Optional.empty(),
+          SessionOutbox.handedOver(delivered::add, timeouts), timeouts,
           TestHostTools.netstatQueries(timeouts));
     }
     boolean scripted = direct instanceof ScriptedProcess || direct instanceof OrderedProcess;

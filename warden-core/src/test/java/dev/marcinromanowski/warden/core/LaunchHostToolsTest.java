@@ -252,6 +252,7 @@ class LaunchHostToolsTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void macOsSetOnMacOsReachesTheStart() {
     StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(() -> {
       throw new IllegalStateException("started");
@@ -308,7 +309,8 @@ class LaunchHostToolsTest {
   }
 
   @Test
-  void macOsLaunchStartsTheWalkedTargetsOfToolsGivenThroughLinks() {
+  @EnabledOnOs(OS.MAC)
+  void macOsLaunchStartsTheWalkedTargetsOfToolsGivenThroughLinks() throws IOException {
     ScriptedHostToolFacts facts = macOsFloor()
         .link("/usr/bin/sandbox-exec-link", 0, "sandbox-exec")
         .link("/usr/sbin/netstat-link", 0, "netstat");
@@ -352,13 +354,14 @@ class LaunchHostToolsTest {
       }
     };
     OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(throughLinks, host, facts);
+    int controlPlane = SandboxedPayloadRows.freePort();
 
     Throwable failed = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(SandboxLaunchRequest.command(
             "/bin/true")
         .sandboxRoot(scratch)
         .logFile(scratch.resolve("launch.log")
             .toFile())
-        .controlPlaneHint(java.net.URI.create("http://127.0.0.1:4566"))
+        .controlPlaneHint(java.net.URI.create("http://127.0.0.1:" + controlPlane))
         .build())
         .close()));
 
@@ -495,6 +498,7 @@ class LaunchHostToolsTest {
   }
 
   @Test
+  @EnabledOnOs(OS.MAC)
   void profileGoesAsTextWhileItFitsAndNoFileIsWritten() {
     List<List<String>> commands = new CopyOnWriteArrayList<>();
     OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(TestHostTools.macOs(),

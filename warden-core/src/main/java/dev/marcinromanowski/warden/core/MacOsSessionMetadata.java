@@ -2,7 +2,6 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -20,7 +19,7 @@ import java.util.regex.Pattern;
 
 record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Optional<Path> profile,
     Optional<MacOsSessionRoot> root, boolean retired, int version, Optional<String> nonce, Optional<MacOsSessionPorts> ports,
-    Optional<MacOsSessionBounds> bounds, Optional<MacOsKeeperRecord> keeper) {
+    Optional<MacOsSessionBounds> bounds, Optional<MacOsPortKeeperRecord> portKeeper) {
   static final String FILE_NAME = "m-owner-v1";
   static final String CONTROL_DIRECTORY = "m-control";
   static final int RECORD_BYTES = 16_384;
@@ -35,7 +34,7 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
   private static final Pattern PORTS = Pattern.compile("ports (?:pending|P ([1-9][0-9]{0,4}) L (none|[1-9][0-9]{0,4}))");
   private static final Pattern REAP = Pattern.compile("reap (0|[1-9][0-9]{0,17})");
   private static final Pattern BOUNDS = Pattern.compile("bounds (0|[1-9][0-9]{0,17}) (0|[1-9][0-9]{0,17})");
-  private static final Pattern KEEPER = Pattern.compile("keeper (?:-|([1-9][0-9]{0,9}) (0|[1-9][0-9]{0,9}) ([1-9][0-9]{0,19})"
+  private static final Pattern PORT_KEEPER = Pattern.compile("port-keeper (?:-|([1-9][0-9]{0,9}) (0|[1-9][0-9]{0,9}) ([1-9][0-9]{0,19})"
       + " (0|[1-9][0-9]{0,9}) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))");
 
   static MacOsSessionMetadata create(Path directory, DirectoryAcl acl, MacOsSessionBounds bounds) throws IOException {
@@ -73,16 +72,16 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
         .toString())) {
       throw refused("Session profile must stay in its verified parent");
     }
-    return new MacOsSessionMetadata(directory, signature, Optional.of(path), root, retired, version, nonce, ports, bounds, keeper);
+    return new MacOsSessionMetadata(directory, signature, Optional.of(path), root, retired, version, nonce, ports, bounds, portKeeper);
   }
 
   MacOsSessionMetadata withRoot(MacOsSessionRoot value) {
     return new MacOsSessionMetadata(directory, signature, profile, Optional.of(value), retired, version, nonce, ports, bounds,
-        keeper);
+        portKeeper);
   }
 
   MacOsSessionMetadata asRetired() {
-    return new MacOsSessionMetadata(directory, signature, profile, root, true, version, nonce, ports, bounds, keeper);
+    return new MacOsSessionMetadata(directory, signature, profile, root, true, version, nonce, ports, bounds, portKeeper);
   }
 
   MacOsSessionMetadata withPorts(MacOsSessionPorts value) {
@@ -90,12 +89,12 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
       throw new IllegalStateException("the ports of macOS session " + directory.getFileName() + " are already recorded");
     }
     return new MacOsSessionMetadata(directory, signature, profile, root, retired, version, nonce, Optional.of(value), bounds,
-        keeper);
+        portKeeper);
   }
 
-  MacOsSessionMetadata withKeeper(MacOsKeeperRecord value) {
-    if (version == 1 || keeper.isPresent()) {
-      throw new IllegalStateException("the keeper of macOS session " + directory.getFileName() + " is already recorded");
+  MacOsSessionMetadata withPortKeeper(MacOsPortKeeperRecord value) {
+    if (version == 1 || portKeeper.isPresent()) {
+      throw new IllegalStateException("the port keeper of macOS session " + directory.getFileName() + " is already recorded");
     }
     return new MacOsSessionMetadata(directory, signature, profile, root, retired, version, nonce, ports, bounds,
         Optional.of(value));
@@ -106,14 +105,8 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
       writeVersion1(lease);
       return;
     }
-    ByteBuffer data = ByteBuffer.wrap(image());
-    long offset = 0;
-    while (data.hasRemaining()) {
-      offset += lease.channel()
-          .write(data, offset);
-    }
-    lease.channel()
-        .force(true);
+    lease.writeFully(image(), 0);
+    lease.force();
   }
 
   byte[] image() {
@@ -145,9 +138,9 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
         .append(known.hookClose()
             .toMillis())
         .append('\n')
-        .append(keeper.map(held -> "keeper " + held.pid() + " " + Integer.toUnsignedString(held.uid()) + " "
+        .append(portKeeper.map(held -> "port-keeper " + held.pid() + " " + Integer.toUnsignedString(held.uid()) + " "
                 + Long.toUnsignedString(held.uniqueId()) + " " + Integer.toUnsignedString(held.pidVersion()) + " " + held.bootSession())
-            .orElse("keeper -"))
+            .orElse("port-keeper -"))
         .append('\n');
     appendMarkers(text);
     text.append(END)
@@ -170,17 +163,10 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
         .append(rootRecord())
         .append('\n');
     appendMarkers(text);
-    ByteBuffer data = StandardCharsets.UTF_8.encode(text.toString());
-    lease.channel()
-        .position(0);
-    lease.channel()
-        .truncate(0);
-    while (data.hasRemaining()) {
-      lease.channel()
-          .write(data);
-    }
-    lease.channel()
-        .force(true);
+    lease.truncate(0);
+    lease.writeFully(text.toString()
+        .getBytes(StandardCharsets.UTF_8), 0);
+    lease.force();
   }
 
   private String profileLine() {
@@ -208,20 +194,14 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
   }
 
   static MacOsSessionMetadata read(Path directory, MacOsSessionLease lease, DirectoryAcl acl) throws IOException {
-    MacOsSessionFile.verifyAttributes(lease.path(), false);
-    long size = lease.channel()
-        .size();
+    lease.verify(false);
+    long size = lease.size();
     if (size < 1 || size > MAX_BYTES) {
       throw refused("Invalid macOS session metadata size");
     }
-    ByteBuffer data = ByteBuffer.allocate(Math.toIntExact(size));
-    while (data.hasRemaining()) {
-      if (lease.channel()
-          .read(data, data.position()) < 0) {
-        throw refused("Truncated macOS session metadata");
-      }
-    }
-    return decode(directory, data.array(), acl);
+    byte[] data = new byte[Math.toIntExact(size)];
+    lease.readFully(data, 0);
+    return decode(directory, data, acl);
   }
 
   static MacOsSessionMetadata decode(Path directory, byte[] bytes, DirectoryAcl acl) throws IOException {
@@ -267,7 +247,7 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
     MacOsSessionMetadata metadata = new MacOsSessionMetadata(directory, markers(directory, lines.subList(HEADER_LINES_2,
         lines.size() - 1)), Optional.empty(), decodeRoot(lines.get(3)), lines.get(1)
         .equals("retired"), 2, Optional.of(nonce), decodePorts(lines.get(5)), Optional.of(decodeBounds(lines.get(6),
-        lines.get(7))), decodeKeeper(lines.get(8)));
+        lines.get(7))), decodePortKeeper(lines.get(8)));
     return withProfileOf(metadata, lines.get(2), acl);
   }
 
@@ -344,22 +324,22 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
         bounds.group(1))), Duration.ofMillis(Long.parseLong(bounds.group(2))));
   }
 
-  private static Optional<MacOsKeeperRecord> decodeKeeper(String line) {
-    Matcher keeper = matched(KEEPER, line, "keeper");
-    if (keeper.group(1) == null) {
+  private static Optional<MacOsPortKeeperRecord> decodePortKeeper(String line) {
+    Matcher portKeeper = matched(PORT_KEEPER, line, "port keeper");
+    if (portKeeper.group(1) == null) {
       return Optional.empty();
     }
     try {
-      long pid = Long.parseLong(keeper.group(1));
-      long uid = Long.parseLong(keeper.group(2));
-      long pidVersion = Long.parseLong(keeper.group(4));
+      long pid = Long.parseLong(portKeeper.group(1));
+      long uid = Long.parseLong(portKeeper.group(2));
+      long pidVersion = Long.parseLong(portKeeper.group(4));
       if (pid > Integer.MAX_VALUE || uid > 0xFFFF_FFFFL || pidVersion > 0xFFFF_FFFFL) {
-        throw refused("Invalid macOS session keeper record");
+        throw refused("Invalid macOS session port keeper record");
       }
-      return Optional.of(new MacOsKeeperRecord((int) pid, (int) uid, Long.parseUnsignedLong(keeper.group(3)), (int) pidVersion,
-          UUID.fromString(keeper.group(5))));
+      return Optional.of(new MacOsPortKeeperRecord((int) pid, (int) uid, Long.parseUnsignedLong(portKeeper.group(3)), (int) pidVersion,
+          UUID.fromString(portKeeper.group(5))));
     } catch (NumberFormatException outOfRange) {
-      throw new SandboxEstablishmentException("Invalid macOS session keeper record", outOfRange);
+      throw new SandboxEstablishmentException("Invalid macOS session port keeper record", outOfRange);
     }
   }
 

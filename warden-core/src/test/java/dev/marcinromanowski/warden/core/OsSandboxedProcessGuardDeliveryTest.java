@@ -111,8 +111,8 @@ class OsSandboxedProcessGuardDeliveryTest {
         .resolve("profile-" + System.nanoTime() + ".sb"));
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
-    return OsSandboxedProcess.inSession(process, TestReservations.unbudgeted(proxy), new SeatbeltSessionFiles(profile,
-        Optional.empty()), Optional.of(URI.create("http://127.0.0.1:" + PORT)), outbox, TIMEOUTS, () -> listeners);
+    return TestSessions.open(process, TestReservations.unbudgeted(proxy), profile, Optional.of(URI.create("http://127.0.0.1:"
+        + PORT)), outbox, TIMEOUTS, () -> listeners);
   }
 
   private static int indexOfStart(List<String> delivered, String start) {

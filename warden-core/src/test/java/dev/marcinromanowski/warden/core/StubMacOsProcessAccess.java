@@ -32,17 +32,28 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   int replacementAtRead;
   int rootReplacementAtRead;
   boolean currentWithoutSameUserCheck;
+  RuntimeException bootFailure;
+  RuntimeException listingFailure;
+  RuntimeException signalFailure;
+  int listings;
   private int currentReads;
   long now;
 
   @Override
   public UUID bootSession() {
+    if (bootFailure != null) {
+      throw bootFailure;
+    }
     return boot;
   }
 
   @Override
   public List<Integer> ownUserProcesses() {
     now += 1_000_000;
+    listings++;
+    if (listingFailure != null) {
+      throw listingFailure;
+    }
     return Stream.concat(listedAhead.keySet()
         .stream(), current == null ? Stream.empty() : Stream.of(current.pid()))
         .toList();
@@ -106,6 +117,9 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
 
   @Override
   public int signal(MacOsProcessSnapshot identity, int signal) {
+    if (signalFailure != null) {
+      throw signalFailure;
+    }
     signals.add(signal);
     signalIdentities.add(identity);
     if (interruptOnKill) {

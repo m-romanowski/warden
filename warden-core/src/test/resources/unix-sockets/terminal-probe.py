@@ -89,6 +89,7 @@ if mode=='interrupt':
     signal.signal(signal.SIGINT,lambda *args:(record('INT'),sys.exit(130)))
 signal.signal(signal.SIGWINCH,lambda *args:record('WINCH',size=list(os.get_terminal_size(fd))))
 signal.signal(signal.SIGCONT,lambda *args:record('CONT',fg=os.tcgetpgrp(fd)))
+if mode=='exit-while-closing':signal.signal(signal.SIGTERM,signal.SIG_IGN)
 while True:
     try:
         if mode in ('interrupt','quit','suspend'):tty.setcbreak(fd)

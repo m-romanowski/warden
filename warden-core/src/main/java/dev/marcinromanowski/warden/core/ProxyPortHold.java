@@ -30,9 +30,10 @@ final class ProxyPortHold implements AutoCloseable {
 
   private final List<ServerConnector> listening;
   private final List<SocketChannel> bound;
-  private final List<HeldAddress> addresses;
-  private final List<HeldAddress> wildcards;
-  private final List<HeldDescriptor> listenerCopy;
+  private List<HeldAddress> addresses;
+  private List<HeldAddress> wildcards;
+  private List<HeldDescriptor> listenerCopy;
+  private boolean adopted;
 
   private ProxyPortHold(List<ServerConnector> listening, ProxyPortHolds holds) {
     this.listening = List.copyOf(listening);
@@ -144,7 +145,7 @@ final class ProxyPortHold implements AutoCloseable {
     return listening;
   }
 
-  int held() {
+  synchronized int held() {
     return bound.size() + addresses.size() + wildcards.size() + listenerCopy.size();
   }
 
@@ -152,20 +153,23 @@ final class ProxyPortHold implements AutoCloseable {
     return bound;
   }
 
-  List<HeldAddress> heldAddresses() {
-    return addresses;
-  }
-
-  List<HeldDescriptor> listenerCopy() {
-    return listenerCopy;
-  }
-
-  List<HeldAddress> heldWildcards() {
-    return wildcards;
+  synchronized SessionHolds adopt() {
+    if (adopted) {
+      throw new IllegalStateException("The proxy's port holds were already adopted by a session");
+    }
+    if (!bound.isEmpty()) {
+      throw new IllegalStateException("The proxy's port holds include JDK channels, which a session cannot adopt");
+    }
+    adopted = true;
+    final SessionHolds holds = new SessionHolds(addresses, wildcards, listenerCopy);
+    addresses = List.of();
+    wildcards = List.of();
+    listenerCopy = List.of();
+    return holds;
   }
 
   @Override
-  public void close() {
+  public synchronized void close() {
     closeAll(bound);
     closeAll(addresses);
     closeAll(wildcards);

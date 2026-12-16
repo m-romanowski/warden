@@ -20,8 +20,11 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+@EnabledOnOs(OS.MAC)
 class OsSandboxedProcessSignalRaceTest {
 
   private static final int RACES = 3000;
@@ -84,8 +87,10 @@ class OsSandboxedProcessSignalRaceTest {
         }
         return Stream.of(payload);
       });
-      OsSandboxedProcess process = new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"),
-          Optional.of(URI.create("http://127.0.0.1:4444")), message -> {}, timeouts, () -> boundOutsideLoopback);
+      OsSandboxedProcess process = TestSessions.open(direct,
+          TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"), Optional.of(URI.create("http://127.0.0.1:4444")),
+          SessionOutbox.handedOver(message -> {}, timeouts), timeouts,
+          () -> boundOutsideLoopback);
       assertThat(acting.await(5, TimeUnit.SECONDS))
           .isTrue();
 
@@ -174,8 +179,9 @@ class OsSandboxedProcessSignalRaceTest {
   private OsSandboxedProcess process(Process direct) {
     SandboxTimeouts timeouts = SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofMillis(200));
-    return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"), Optional.empty(),
-        message -> {}, timeouts,
+    return TestSessions.open(direct,
+        TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"), Optional.empty(),
+        SessionOutbox.handedOver(message -> {}, timeouts), timeouts,
         TestHostTools.netstatQueries(timeouts));
   }
 

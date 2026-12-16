@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.TerminalMode;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -20,6 +22,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 @EnabledOnOs(OS.MAC)
 class MacOsMonitorHostTest {
+  private static final int INHERITED = 37;
+
   @TempDir
   Path temporary;
 
@@ -47,6 +51,89 @@ class MacOsMonitorHostTest {
     } finally {
       SessionProcessTermination.stop(process, Duration.ofMillis(20));
     }
+  }
+
+  @Test
+  void theMonitorClosesEveryDescriptorAboveTwoItInheritedBeforeThePayloadStarts() throws Exception {
+    String passesDescriptor = "open(my $source, '<', '/dev/null') or die $!; POSIX::dup2(fileno($source), " + INHERITED
+        + ") == " + INHERITED + " or die $!; exec {$ARGV[0]} @ARGV; die $!;";
+    Path gate = temporary.resolve("gate");
+    Path output = temporary.resolve("inherited.log");
+    var builder = TestProcesses.builder(probe(gate))
+        .redirectErrorStream(true)
+        .redirectOutput(output.toFile());
+    AtomicReference<Process> monitor = new AtomicReference<>();
+    Process process = MacOsSessionControl.start(builder, Files.createDirectory(temporary.resolve("ws-inherited")),
+        Duration.ofSeconds(3), prepared -> {
+          var command = new java.util.ArrayList<>(List.of("/usr/bin/perl", "-MPOSIX", "-e", passesDescriptor, "--"));
+          command.addAll(prepared.command());
+          prepared.command(command);
+          Process started = TestProcesses.startBuilder(prepared);
+          monitor.set(started);
+          return started;
+        });
+    String payloadSaw;
+    String monitorHolds;
+    try {
+      payloadSaw = awaitWritten(output);
+      monitorHolds = descriptorOf(monitor.get(), INHERITED);
+      Files.createFile(gate);
+      assertThat(process.waitFor(Duration.ofSeconds(3)))
+          .isTrue();
+    } finally {
+      SessionProcessTermination.stop(process, Duration.ofMillis(20));
+    }
+    Path controlGate = temporary.resolve("control-gate");
+    Path controlOutput = temporary.resolve("control.log");
+    List<String> direct = new java.util.ArrayList<>(List.of("/usr/bin/perl", "-MPOSIX", "-e", passesDescriptor, "--"));
+    direct.addAll(probe(controlGate));
+    Process control = TestProcesses.startLogging(direct, controlOutput);
+    String controlSaw;
+    String controlHolds;
+    try {
+      controlSaw = awaitWritten(controlOutput);
+      controlHolds = descriptorOf(control, INHERITED);
+    } finally {
+      Files.createFile(controlGate);
+      control.waitFor(3, TimeUnit.SECONDS);
+    }
+
+    assertThat(controlSaw)
+        .isEqualTo("OPEN");
+    assertThat(payloadSaw)
+        .isEqualTo("CLOSED");
+    assertThat(monitorHolds)
+        .isEmpty();
+    assertThat(controlHolds)
+        .isEqualTo("f" + INHERITED);
+  }
+
+  private static List<String> probe(Path gate) {
+    return List.of("/usr/bin/perl", "-e", "print(open(my $held, '<&=', " + INHERITED + ") ? 'OPEN' : 'CLOSED');"
+        + " close(STDOUT); select(undef, undef, undef, 0.02) until -e $ARGV[0];", gate.toString());
+  }
+
+  private static String awaitWritten(Path output) throws IOException {
+    long deadline = System.nanoTime() + Duration.ofSeconds(3)
+        .toNanos();
+    while (!Files.exists(output) || Files.size(output) == 0) {
+      assertThat(System.nanoTime() - deadline)
+          .isNegative();
+      Thread.onSpinWait();
+    }
+    return Files.readString(output);
+  }
+
+  private static String descriptorOf(Process process, int descriptor) throws IOException {
+    assertThat(process.pid())
+        .isGreaterThan(1);
+    return TestProcesses.run(List.of("/usr/sbin/lsof", "-a", "-p", Long.toString(process.pid()), "-d", Integer.toString(descriptor),
+            "-F", "f"))
+        .output()
+        .lines()
+        .filter(line -> line.startsWith("f"))
+        .findFirst()
+        .orElse("");
   }
 
   @Test
@@ -196,8 +283,10 @@ class MacOsMonitorHostTest {
   }
 
   @Test
-  void deadMonitorsLeavePublicWaitAndExitStatusReadable() throws Exception {
+  void deadMonitorsLeavePublicWaitAndExitStatusReadableAndTheCloseReportsTheStopAsaLine() throws Exception {
     AtomicReference<Process> monitor = new AtomicReference<>();
+    List<String> lines = new CopyOnWriteArrayList<>();
+    final List<LiveThread> before = WardenThreads.live();
     Process process = MacOsSessionControl.start(TestProcesses.builder(List.of("/bin/sleep", "30")),
         Files.createDirectories(temporary.resolve("ws-host")), Duration.ofSeconds(3), builder -> {
           Process started = TestProcesses.startBuilder(builder);
@@ -207,9 +296,14 @@ class MacOsMonitorHostTest {
     Path profile = Files.createFile(temporary.resolve("profile.sb"));
     SessionSocketDirectory directory = SessionSocketDirectory.create(temporary.toRealPath(), _ -> {});
     SandboxProxyServer proxy = SessionSocketTestSupport.proxy(temporary.toString(), _ -> {});
-    var sandbox = SessionSocketTestSupport.sandboxed(process, proxy, profile, directory, SandboxTimeouts.defaults()
-            .withGracefulShutdown(Duration.ofMillis(20)));
+    SandboxTimeouts timeouts = SandboxTimeouts.defaults()
+        .withGracefulShutdown(Duration.ofMillis(20));
+    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, timeouts);
+    OsSandboxedProcess sandbox = TestSessions.inDirectory(directory.path(), process, TestReservations.unbudgeted(proxy), profile,
+        outbox, timeouts, TestHostTools.netstatQueries(timeouts));
+    RecordFlockProbe lease = null;
     try {
+      lease = RecordFlockProbe.on(directory.path());
       monitor.get()
           .destroyForcibly();
       assertThat(monitor.get()
@@ -226,13 +320,29 @@ class MacOsMonitorHostTest {
           .isTrue();
       assertThat(sandbox.exitCode())
           .isEmpty();
-      assertThatThrownBy(sandbox::close)
-          .hasMessageContaining("monitor");
+      final String duringTheSession = lease.ownerLock();
+      sandbox.close();
+      assertThat(lines)
+          .filteredOn(line -> line.startsWith("the stop of macOS session "))
+          .singleElement()
+          .satisfies(line -> assertThat(line)
+              .contains("failed, and its end was confirmed", "monitor"));
       assertThat(profile)
           .doesNotExist();
       assertThat(directory.path())
           .doesNotExist();
+      assertThat(duringTheSession)
+          .isEqualTo("held");
+      assertThat(lease.ownerLock())
+          .isEqualTo("free");
+      assertThat(outbox.awaitDrained(Duration.ofSeconds(10)))
+          .isTrue();
+      assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
+          .isEmpty();
     } finally {
+      if (lease != null) {
+        lease.close();
+      }
       process.destroyForcibly();
       try {
         sandbox.close();

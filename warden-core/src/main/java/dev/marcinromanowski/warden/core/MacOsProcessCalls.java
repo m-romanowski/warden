@@ -40,7 +40,55 @@ final class MacOsProcessCalls {
       .orElseThrow(), FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
           ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
 
+  static final MethodHandle FD_INFO = LINKER.downcallHandle(proc("proc_pidfdinfo"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+          ValueLayout.ADDRESS, ValueLayout.JAVA_INT), Linker.Option.captureCallState("errno"));
+  static final MethodHandle SYSCTL_NAMED = LINKER.downcallHandle(system("sysctl"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+          ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG), Linker.Option.captureCallState("errno"));
+  static final MethodHandle SPAWN_ATTR_INIT = LINKER.downcallHandle(system("posix_spawnattr_init"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN_ATTR_DESTROY = LINKER.downcallHandle(system("posix_spawnattr_destroy"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN_ATTR_FLAGS = LINKER.downcallHandle(system("posix_spawnattr_setflags"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_SHORT));
+  static final MethodHandle SPAWN_ATTR_MASK = LINKER.downcallHandle(system("posix_spawnattr_setsigmask"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN_ATTR_DEFAULTS = LINKER.downcallHandle(system("posix_spawnattr_setsigdefault"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN_ACTIONS_INIT = LINKER.downcallHandle(system("posix_spawn_file_actions_init"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN_ACTIONS_DESTROY = LINKER.downcallHandle(system("posix_spawn_file_actions_destroy"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN_ACTIONS_OPEN = LINKER.downcallHandle(system("posix_spawn_file_actions_addopen"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+          ValueLayout.JAVA_INT, ValueLayout.JAVA_SHORT));
+  static final MethodHandle SPAWN_ACTIONS_INHERIT = LINKER.downcallHandle(system("posix_spawn_file_actions_addinherit_np"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+  static final MethodHandle SPAWN_ACTIONS_CHDIR = LINKER.downcallHandle(system("posix_spawn_file_actions_addchdir"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+  static final MethodHandle SPAWN = LINKER.downcallHandle(system("posix_spawn"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+          ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+  static final MethodHandle WAIT_PID = LINKER.downcallHandle(system("waitpid"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+      Linker.Option.captureCallState("errno"));
+  static final MethodHandle KQUEUE = LINKER.downcallHandle(system("kqueue"), FunctionDescriptor.of(ValueLayout.JAVA_INT),
+      Linker.Option.captureCallState("errno"));
+  static final MethodHandle KEVENT64 = LINKER.downcallHandle(system("kevent64"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+          ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
+      Linker.Option.captureCallState("errno"));
+  static final MethodHandle CLOSE = LINKER.downcallHandle(system("close"),
+      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT), Linker.Option.captureCallState("errno"));
+
   private MacOsProcessCalls() {}
+
+  private static MemorySegment system(String name) {
+    return LINKER.defaultLookup()
+        .find(name)
+        .orElseThrow();
+  }
 
   private static MemorySegment proc(String name) {
     return PROC.find(name)

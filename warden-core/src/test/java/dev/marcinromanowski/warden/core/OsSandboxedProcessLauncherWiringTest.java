@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -171,11 +172,8 @@ class OsSandboxedProcessLauncherWiringTest {
     Path parent = Files.createDirectory(temporary.resolve("launcher"))
         .toRealPath();
     SessionSocketDirectory abandoned = LauncherSessionDirectory.create(parent, new StubDirectoryAcl());
-    MacOsSessionOwner owner = MacOsSessionOwner.create(abandoned.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
-        SandboxTimeouts.defaults()
-            .withGracefulShutdown(Duration.ofSeconds(1)), _ -> {});
-    owner.enroll(42);
-    owner.release();
+    TestSessions.abandoned(abandoned.path(), SandboxTimeouts.defaults()
+        .withGracefulShutdown(Duration.ofSeconds(1)), Optional.empty(), true);
     List<String> diagnostics = new CopyOnWriteArrayList<>();
     OsSandboxedProcessLauncher launcher = MacOsLaunchers.of(diagnostics::add, parent, UnaryOperator.identity(),
         (_, _, _) -> {}, (_, _, _, _, enroll) -> {

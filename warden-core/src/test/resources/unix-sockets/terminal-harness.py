@@ -38,9 +38,10 @@ def settled_modes():
     return modes
 def shell_at_prompt(count):
     return os.tcgetpgrp(master)==pid and output.count(b'WARDEN_PROMPT> ')>=count and not termios.tcgetattr(master)[3]&termios.ICANON
+keeper_modes=('exit-no-close','exit-while-closing','term-no-close');budget=30 if mode=='exit-while-closing' else 8
 output=bytearray();start=time.monotonic();sent=False;resized=False;continued=False;killed=False;status=None;launched=False;resume_sent=False;finish_sent=False
 try:
-    while time.monotonic()-start<8:
+    while time.monotonic()-start<budget:
         readers,_,_=select.select([master],[],[],.01)
         if readers:
             try:
@@ -100,6 +101,13 @@ try:
             os.write(master,b'\x1a' if mode=='vim-suspend' else b'\x1b:q!\r');sent=True
         if mode=='less' and (root/'payload.pid').exists() and time.monotonic()-start>.8 and not sent:
             os.write(master,b'q');sent=True
+        if mode in keeper_modes and (root/'keeper-nonce').exists() and not (root/'keeper-alive').exists():
+            keeper=int((root/'keeper-nonce').read_text().split()[1])
+            if keeper<=1:raise SystemExit('keeper pid %d'%keeper)
+            try:os.kill(keeper,0);keeper_alive=True
+            except ProcessLookupError:keeper_alive=False
+            publish('keeper-alive',json.dumps(keeper_alive))
+        if mode in keeper_modes and not (root/'keeper-alive').exists():continue
         if 'READY' in events and not sent:
             if mode in ('close','kill','escape','nested','nested-after-exit') and not (root/'descendant.pid').exists():continue
             if mode in ('guard','fork-limit','tostop-limit','external-limit','output-limit','shell-steer'):pass
@@ -112,7 +120,7 @@ try:
             elif mode in ('close','nested','nested-after-exit'):(root/'close').touch()
             elif mode in ('kill','escape','rejoin-kill','shell-first-kill'):
                 os.kill(int((root/'jvm.pid').read_text()),signal.SIGKILL);killed=True
-            elif mode=='exit-no-close':(root/'exit-jvm').touch()
+            elif mode in ('exit-no-close','exit-while-closing'):(root/'exit-jvm').touch()
             elif mode=='term-no-close':os.kill(int((root/'jvm.pid').read_text()),signal.SIGTERM)
             elif mode!='background' and not (embedded_outer and mode in ('self-tstp','self-stop')):os.write(master,b'q')
             sent=True
@@ -197,7 +205,7 @@ try:
             os.write(master,f'stty -g > {after}; exit\r'.encode());finish_sent=True
         waited,code=os.waitpid(pid,os.WNOHANG)
         if waited:status=code;break
-    while status is None and time.monotonic()-start<8:
+    while status is None and time.monotonic()-start<budget:
         waited,code=os.waitpid(pid,os.WNOHANG)
         if waited:status=code
         else:time.sleep(.001)
@@ -211,7 +219,7 @@ try:
         if not any(living.values()) or mode=='escape' or time.monotonic()>=until:break
         time.sleep(.01)
     (root/'survivors').write_text(json.dumps(living))
-    print(json.dumps(dict(mode=mode,self_stop=self_stop_observed,status=status,sent=sent,resized=resized,continued=continued,killed=killed,living=living,payload_log=(root/'terminal.log').read_text() if (root/'terminal.log').exists() else '',events=(root/'events').read_text() if (root/'events').exists() else '',output=output.decode(errors='replace'))))
+    print(json.dumps(dict(mode=mode,elapsed=round(time.monotonic()-start,3),self_stop=self_stop_observed,status=status,sent=sent,resized=resized,continued=continued,killed=killed,living=living,payload_log=(root/'terminal.log').read_text() if (root/'terminal.log').exists() else '',events=(root/'events').read_text() if (root/'events').exists() else '',output=output.decode(errors='replace'))))
     if status is None:raise RuntimeError('Terminal harness timed out')
 finally:
     for name in ('payload.pid','descendant.pid','jvm.pid'):

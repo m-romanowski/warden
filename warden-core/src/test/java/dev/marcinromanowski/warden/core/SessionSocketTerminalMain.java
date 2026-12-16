@@ -4,6 +4,7 @@ import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.api.TerminalMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,6 +14,10 @@ import java.util.List;
 import java.util.Map;
 
 final class SessionSocketTerminalMain {
+  static final String EXIT_WHILE_CLOSING = "exit-while-closing";
+  static final List<String> KEEPER_MODES = List.of("exit-no-close", EXIT_WHILE_CLOSING, "term-no-close");
+  private static final Duration CLOSE_HEAD_START = Duration.ofSeconds(1);
+
   private SessionSocketTerminalMain() {}
 
   public static void main(String[] arguments) throws Exception {
@@ -29,7 +34,7 @@ final class SessionSocketTerminalMain {
         .allowOwnPtyReadingUsersTerminals(Boolean.getBoolean("warden.test.payloadPty"))
         .terminalMode(headless ? TerminalMode.NONE : TerminalMode.INHERIT)
         .timeouts(dev.marcinromanowski.warden.api.SandboxTimeouts.defaults()
-            .withGracefulShutdown(Duration.ofMillis(200)))
+            .withGracefulShutdown(mode.equals(EXIT_WHILE_CLOSING) ? Duration.ofSeconds(60) : Duration.ofMillis(200)))
         .sandboxRoot(root)
         .workingDirectory(root.toFile())
         .environment(Map.of("TERM", "xterm"))
@@ -185,7 +190,13 @@ final class SessionSocketTerminalMain {
         if (!process.isAlive()) {
           Thread.sleep(10);
         }
+        if (KEEPER_MODES.contains(mode) && !Files.exists(root.resolve("keeper-nonce"))) {
+          writeTheKeeperNonce(root);
+        }
         if (Files.exists(root.resolve("exit-jvm"))) {
+          if (mode.equals(EXIT_WHILE_CLOSING)) {
+            closeOnAnotherThread(process, root);
+          }
           System.exit(0);
         }
         if (Files.deleteIfExists(root.resolve("force"))) {
@@ -219,6 +230,40 @@ final class SessionSocketTerminalMain {
         Thread.sleep(5);
       }
     }
+  }
+
+  private static void closeOnAnotherThread(SandboxedProcess process, Path root) throws Exception {
+    Thread closing = Thread.ofPlatform()
+        .start(() -> {
+          try {
+            process.close();
+          } catch (RuntimeException failure) {
+            try {
+              Files.writeString(root.resolve("close-failure"), failure.toString());
+            } catch (java.io.IOException unwritten) {
+              throw new java.io.UncheckedIOException(unwritten);
+            }
+          }
+        });
+    Thread.sleep(CLOSE_HEAD_START);
+    Files.writeString(root.resolve("close-running-at-exit"), Boolean.toString(closing.isAlive()));
+  }
+
+  private static void writeTheKeeperNonce(Path root) throws java.io.IOException {
+    Path named = root.resolve("session-directory");
+    if (!Files.exists(named)) {
+      return;
+    }
+    Path directory = Path.of(Files.readString(named)
+        .strip());
+    MacOsSessionMetadata record = MacOsSessionMetadata.decode(directory, Files.readAllBytes(directory.resolve(
+        MacOsSessionMetadata.FILE_NAME)), new MacOsDirectoryAcl());
+    Path next = root.resolve("keeper-nonce.next");
+    Files.writeString(next, record.nonce()
+        .orElseThrow() + " " + record.portKeeper()
+        .orElseThrow()
+        .pid());
+    Files.move(next, root.resolve("keeper-nonce"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
   }
 
   private static void writePid(Path root, String name, long pid) throws java.io.IOException {

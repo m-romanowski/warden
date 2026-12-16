@@ -140,14 +140,22 @@ constructing the record directly must supply it. `SandboxTimeouts.withControlPla
 it at this version, on either platform.
 
 The API adds four types. `SandboxCleanupIncompleteException` names, as a set of `SandboxResource`, what a close whose
-end is confirmed could not release, and only a Linux close throws it at this version. `SandboxControlPlanePortHeldException`
-and `SandboxShuttingDownException` extend `SandboxEstablishmentException`, and no launch throws either at this version.
-`SandboxEndUnconfirmedReason` adds `MEMBERS_NOT_ENDED` and `MEMBERS_UNDECIDED`, which no close reports at this version,
-so an exhaustive switch over it no longer compiles. `SandboxEndUnconfirmedException` is still thrown by a Linux close
-only. Its message names the "session root pid" where it named the "pid-namespace init", and ends with the pids left,
-at most sixteen of them. Its new `pids()` returns every one. Its serialized form changed, so a stream written by an
-earlier version is refused when it is read. A macOS close throws neither exception, and a macOS close whose stop throws
-still leaves the proxy, its holds and a bind guard running.
+end is confirmed could not release. `SandboxControlPlanePortHeldException` and `SandboxShuttingDownException` extend
+`SandboxEstablishmentException`. A hinted macOS launch throws `SandboxControlPlanePortHeldException` (below), and a
+macOS launch throws `SandboxShuttingDownException` when it reaches its payload start once warden's shutdown hook has
+started closing sessions, or when the JVM refuses warden's shutdown hook (below). `SandboxEndUnconfirmedReason` adds
+`MEMBERS_NOT_ENDED`, which a macOS close reports, so an exhaustive switch over it no longer compiles.
+`SandboxEndUnconfirmedException`'s message names the "session root pid" where it named the "pid-namespace init", and
+ends with the pids left, at most sixteen of them. Its new `pids()` returns every one. Its serialized form changed, so a
+stream written by an earlier version is refused when it is read.
+
+A macOS close now throws both exceptions. It throws `SandboxEndUnconfirmedException` with `MEMBERS_NOT_ENDED` when its
+last scan left processes it could not show ended, and then keeps the proxy, its port holds, the session directory and
+the session's lock until a later close confirms the end. It throws `SandboxCleanupIncompleteException` when the end is
+confirmed and a release failed. A macOS stop that threw, with the end confirmed, is a diagnostics line. On macOS
+`destroyForcibly` throws `SandboxEndUnconfirmedException` when it cannot confirm the end, where the reaper's own
+exception escaped before. A macOS close that ends unfinished keeps the session's delivery thread, a virtual thread,
+until a later close releases the session, and that thread delivers the later close's lines.
 
 On Linux a close whose end is confirmed and whose release left a resource behind now throws
 `SandboxCleanupIncompleteException`, naming the resources, in place of the raw release failure, which it carries as
@@ -163,6 +171,27 @@ delivers the lines they share.
 must supply it. `SandboxTimeouts.withDiagnosticsStall` sets it. On macOS it bounds how long one call of the diagnostics
 consumer may run before another thread that waits to deliver a line takes over, so a stalled consumer call holds back
 no other call's lines. It counts only time inside consumer calls. Linux does not read it.
+
+`SandboxTimeouts` has three more components, `portKeeperRelease` (2 s by default, between 50 ms and 10 min),
+`portKeeperReleasePoll` (50 ms, between 5 ms and 500 ms) and `portKeeperStart` (10 s, between 1 s and 10 min), each
+with its `with` method and its `DEFAULT_`, `MINIMUM_` and `MAXIMUM_` constants. Callers constructing the record directly
+must supply them. On macOS `portKeeperRelease` is counted into the derived `controlPlanePortWait`.
+
+`SandboxTimeouts` has a nineteenth component, `shutdownWait` (10 s by default, between 1 s and 2 min), with
+`withShutdownWait` and its `DEFAULT_`, `MINIMUM_` and `MAXIMUM_` constants. Callers constructing the record directly
+must supply it. On macOS warden's shutdown hook returns within the largest `shutdownWait` among the sessions open when
+it starts closing them, so it holds a JVM exit with an open session for at most that long. What is still running then
+ends with the JVM, and the next launch on the same session root reclaims it. A launch that reaches its payload start
+once warden's shutdown hook has started closing sessions, or whose JVM refuses warden's shutdown hook, throws
+`SandboxShuttingDownException` and starts no payload, with the cleanup failures of the refused launch suppressed onto
+it. `shutdownWait` also feeds the derived `controlPlanePortWait`. Linux does not read it.
+
+Every macOS launch now starts a port keeper, a `/usr/bin/perl` process outside the sandbox that holds the proxy's port
+and, for a hinted launch, the control-plane port, after the JVM dies, until the next launch's sweep of the same session
+root releases it. A hinted launch holds the control-plane port on fe80::1 on lo0 for the session's life. It refuses with
+`SandboxControlPlanePortHeldException`, naming the holder it found, when that port is in use on fe80::1 on lo0, on
+127.0.0.1 or on ::1, a TIME_WAIT excepted. It refuses with `SandboxEstablishmentException` when the port cannot be bound
+on fe80::1 on lo0 for any other reason, on a host without that address and for port 9, where macOS answered EACCES.
 
 On macOS the diagnostics consumer is called only from the host's own calls on the session (launch, `close`,
 `destroyForcibly`, `destroy`), or from one delivery thread per session while no such call runs. The launch delivers

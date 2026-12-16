@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.NetworkRule;
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -15,8 +16,11 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.jetty.server.Server;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+@EnabledOnOs(OS.MAC)
 class OsSandboxedProcessProfileTest {
 
   private static final List<NetworkRule> EVERY_HOST = List.of(NetworkRule.allowHost("*", "every host"));
@@ -49,8 +53,10 @@ class OsSandboxedProcessProfileTest {
     OsSandboxedProcess process = process(directory, stopsBadly, profile);
 
     assertThatThrownBy(process::close)
-        .isInstanceOf(IllegalStateException.class)
-        .hasRootCauseMessage("the server did not stop cleanly");
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.getSuppressed())
+            .singleElement()
+            .satisfies(suppressed -> assertThat(suppressed)
+                .hasRootCauseMessage("the server did not stop cleanly")));
     assertThat(profile)
         .doesNotExist();
   }
@@ -61,8 +67,9 @@ class OsSandboxedProcessProfileTest {
             .withProxyConnections(1));
     ProxyReservation reservation = new ProxyReservation(
         new ProxyBudgetLedger(() -> new HostCeilings(Long.MAX_VALUE, OptionalLong.empty())), 0, 0, 0);
-    return new OsSandboxedProcess(TestProcesses.start(WAITS), new ReservedProxy(proxy, reservation), profile, Optional.empty(),
-        NoOp::ignore,
-        SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
+    return TestSessions.open(TestProcesses.start(WAITS),
+        new ReservedProxy(proxy, reservation), profile, Optional.empty(),
+        SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
+        TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 }

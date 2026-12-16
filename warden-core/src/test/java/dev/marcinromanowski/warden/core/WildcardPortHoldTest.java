@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import java.io.IOException;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
@@ -35,7 +34,8 @@ class WildcardPortHoldTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"127.0.0.1", "::1"})
-  void holdsBothWildcardsBoundWithoutListeningBesideItsListenerItsCopyAndEveryOtherHold(String primary) throws IOException {
+  void holdsBothWildcardsBoundWithoutListeningBesideItsListenerItsCopyAndEveryOtherHold(String primary, @TempDir Path sessions)
+      throws IOException {
     List<String> sockets;
     List<String> options = new ArrayList<>();
     int held;
@@ -46,15 +46,22 @@ class WildcardPortHoldTest {
           .getFirst()
           .getLocalPort();
       sockets = OwnTcpSockets.at(port);
-      for (HeldAddress wildcard : hold.heldWildcards()) {
-        options.add(wildcard.address()
-            .getHostAddress() + " " + optionsOf(wildcard));
-      }
       held = hold.held();
-      copies = hold.listenerCopy()
-          .size();
+      SessionHolds holds = hold.adopt();
+      List<HoldSnapshot> snapshot = holds.snapshot();
+      for (HoldSnapshot wildcard : snapshot) {
+        if (wildcard.kind() == HoldKind.WILDCARD) {
+          options.add(wildcard.address()
+              .orElseThrow()
+              .getHostAddress() + " " + optionsOf(wildcard));
+        }
+      }
+      copies = (int) snapshot.stream()
+          .filter(each -> each.kind() == HoldKind.LISTENER_COPY)
+          .count();
       hold.listening()
           .forEach(ServerConnector::close);
+      TestEndProofs.closeHolds(sessions, holds);
     }
     System.out.println("WILDCARD-HOLD primary=" + primary + " held=" + held + " sockets=" + sockets + " options=" + options);
 
@@ -218,15 +225,13 @@ class WildcardPortHoldTest {
     return pendingPort;
   }
 
-  private static String optionsOf(HeldAddress wildcard) {
+  private static String optionsOf(HoldSnapshot wildcard) {
     StringBuilder options = new StringBuilder();
-    for (HoldSocketOption option : HoldSocketOption.values()) {
-      if (option == HoldSocketOption.IPV6_V6ONLY && !(wildcard.address() instanceof Inet6Address)) {
-        continue;
-      }
+    for (var option : wildcard.options()
+        .entrySet()) {
       options.append(options.isEmpty() ? "" : " ")
-          .append(option)
-          .append(wildcard.read(option) != 0 ? "=on" : "=off");
+          .append(option.getKey())
+          .append(option.getValue() ? "=on" : "=off");
     }
     return options.toString();
   }

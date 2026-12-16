@@ -24,7 +24,24 @@ class ControlPlanePortWaitTest {
     assertThat(ControlPlanePortWait.forcedClose(defaults))
         .isEqualTo(Duration.ofSeconds(29 + 6));
     assertThat(ControlPlanePortWait.hookClose(defaults))
-        .isEqualTo(Duration.ofSeconds(39 + 6));
+        .isEqualTo(Duration.ofSeconds(10))
+        .isEqualTo(defaults.shutdownWait());
+  }
+
+  @Test
+  void everyCloseBoundCountsThePortKeeperReleaseTheCallerSets() {
+    SandboxTimeouts longest = SandboxTimeouts.defaults()
+        .withPortKeeperRelease(SandboxTimeouts.MAXIMUM_PORT_KEEPER_RELEASE);
+    Duration added = SandboxTimeouts.MAXIMUM_PORT_KEEPER_RELEASE.minus(SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE);
+
+    assertThat(ControlPlanePortWait.gracefulClose(longest))
+        .isEqualTo(Duration.ofSeconds(34 + 6)
+            .plus(added));
+    assertThat(ControlPlanePortWait.forcedClose(longest))
+        .isEqualTo(Duration.ofSeconds(29 + 6)
+            .plus(added));
+    assertThat(ControlPlanePortWait.hookClose(longest))
+        .isEqualTo(SandboxTimeouts.DEFAULT_SHUTDOWN_WAIT);
   }
 
   @Test
@@ -45,13 +62,23 @@ class ControlPlanePortWaitTest {
   }
 
   @Test
-  void hookCloseCapsItsWaitsWhateverTheCallerSets() {
+  void hookCloseIsTheShutdownWaitWhateverTheOtherTimeouts() {
     SandboxTimeouts longest = SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofHours(1))
-        .withBindGuardCloseWait(Duration.ofHours(1));
+        .withBindGuardCloseWait(Duration.ofHours(1))
+        .withShutdownWait(Duration.ofSeconds(3));
 
     assertThat(ControlPlanePortWait.hookClose(longest))
-        .isEqualTo(Duration.ofSeconds(49 + 6));
+        .isEqualTo(Duration.ofSeconds(3));
+  }
+
+  @Test
+  void derivedWaitFollowsaShutdownWaitLongerThanTheGracefulCloseWithItsMargin() {
+    SandboxTimeouts hooked = SandboxTimeouts.defaults()
+        .withShutdownWait(SandboxTimeouts.MAXIMUM_SHUTDOWN_WAIT);
+
+    assertThat(ControlPlanePortWait.effective(hooked))
+        .isEqualTo(SandboxTimeouts.MAXIMUM_SHUTDOWN_WAIT.plusSeconds(2));
   }
 
   @Test

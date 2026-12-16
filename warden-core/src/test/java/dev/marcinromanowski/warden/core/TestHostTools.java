@@ -91,7 +91,7 @@ final class TestHostTools {
 
   static OsSandboxedProcessLauncher macOsLauncherHoldingOnlyLoopback(MacOsHostTools tools, SeatbeltLaunchHost host, HostToolFacts facts) {
     return OsSandboxedProcessLauncher.launchingThrough(tools, _ -> {}, SeatbeltServiceGrants.DECIDED, host, facts,
-        new ProxyLaunchSettings(InetAddress.getLoopbackAddress(), ProxyBudgetLedger.ofThisLoader(), List::of, WildcardHolds.none(),
-            new SandboxSocketAddressResolver()));
+        new ProxyLaunchSettings(InetAddress.getLoopbackAddress(), ProxyBudgetLedger.ofThisLoader(), List::of,
+            WildcardHolds.forThisPlatform(), new SandboxSocketAddressResolver()));
   }
 }

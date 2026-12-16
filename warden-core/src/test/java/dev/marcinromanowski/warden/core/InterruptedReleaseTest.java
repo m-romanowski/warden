@@ -130,6 +130,7 @@ class InterruptedReleaseTest {
   @ParameterizedTest
   @EnumSource(SandboxedLauncherKind.class)
   void closeOnAnInterruptedThreadCompletesItsReleaseAndKeepsTheStatus(SandboxedLauncherKind launcher) throws Exception {
+    launcher.requireItsOs();
     Process direct = sleeping();
     SandboxedProcess launched = launched(launcher, direct);
     Thread.currentThread()
@@ -217,8 +218,9 @@ class InterruptedReleaseTest {
           "test", reported::add);
       Path profile = Files.createFile(scratch.toRealPath()
           .resolve("profile-" + System.nanoTime() + ".sb"));
-      return new OsSandboxedProcess(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), reported::add,
-          SandboxTimeouts.defaults(),
+      return TestSessions.open(direct,
+          TestReservations.unbudgeted(proxy), profile, Optional.empty(),
+          SessionOutbox.handedOver(reported::add, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
           TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
     }
     return TestHostTools.trustedLauncher(reported::add,

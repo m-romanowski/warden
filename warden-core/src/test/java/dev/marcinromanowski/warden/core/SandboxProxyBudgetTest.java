@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sun.management.UnixOperatingSystemMXBean;
 import dev.marcinromanowski.warden.api.NetworkRule;
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLimits;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcessLauncher;
 import java.io.IOException;
@@ -235,6 +237,7 @@ class SandboxProxyBudgetTest {
 
   @Test
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  @EnabledOnOs(OS.MAC)
   void releasesTheReservationOnceWhenTheProcessClosesTwice(@TempDir Path directory) throws Exception {
     ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
     ProxyReservation reservation = ledger.reserve(SMALL_BOUND, SandboxLimits.DEFAULT_PROXY_THREADS, ProxyFixedShare.MAC_OS, 0);
@@ -251,6 +254,7 @@ class SandboxProxyBudgetTest {
 
   @Test
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  @EnabledOnOs(OS.MAC)
   void keepsTheReservationWhenTheProxyFailsToStop(@TempDir Path directory) throws Exception {
     ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
     ProxyReservation reservation = ledger.reserve(SMALL_BOUND, SandboxLimits.DEFAULT_PROXY_THREADS, ProxyFixedShare.MAC_OS, 0);
@@ -264,13 +268,15 @@ class SandboxProxyBudgetTest {
     OsSandboxedProcess process = process(directory, stopsBadly, reservation, Optional.empty());
 
     assertThatThrownBy(process::close)
-        .isInstanceOf(IllegalStateException.class);
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+            .containsExactly(SandboxResource.PROXY));
     assertThat(ledger.reservedDescriptors())
         .isPositive();
   }
 
   @Test
   @Timeout(value = 120, unit = TimeUnit.SECONDS)
+  @EnabledOnOs(OS.MAC)
   void holdsNoMoreDescriptorsThanItReservedAtItsPeak(@TempDir Path directory) throws Exception {
     UnixOperatingSystemMXBean jvm = (UnixOperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     AtomicInteger checks = new AtomicInteger();
@@ -283,14 +289,16 @@ class SandboxProxyBudgetTest {
       }
     };
     try (CapOrigin origin = CapOrigin.answering(); Held clients = new Held()) {
+      SessionOutbox outbox = SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults());
+      MacOsSessionTeardown session = TestSessions.prepared(TestLaunchServices.stubbed(), TestReservations.unbudgeted(), outbox,
+          SandboxTimeouts.defaults());
       long base = jvm.getOpenFileDescriptorCount();
       SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
           ProxyAssembly.of(origin.resolver(), SandboxProxyServer.newServer())
               .withProxyConnections(SMALL_BOUND)
               .withAfterCheck(holdingThePastConnection));
-      OsSandboxedProcess process = new OsSandboxedProcess(TestProcesses.startWritingTo(WAITS, directory.resolve("payload.log")
-          .toFile()), TestReservations.unbudgeted(proxy), Files.createTempFile(directory, "profile", ".sb"), Optional.empty(),
-              NoOp::ignore,
+      OsSandboxedProcess process = TestSessions.openPrepared(session, TestProcesses.startWritingTo(WAITS, directory.resolve("payload.log")
+          .toFile()), proxy, Files.createTempFile(directory, "profile", ".sb"), Optional.empty(), outbox,
           SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
       InetSocketAddress listener = new InetSocketAddress(InetAddress.getLoopbackAddress(), proxy.port());
       try {
@@ -345,9 +353,9 @@ class SandboxProxyBudgetTest {
     SandboxProxyServer proxy = ProxyConnector.TCP.start(directory, EVERY_HOST, Optional.empty(), NoOp::ignore,
         ProxyAssembly.of(NowhereResolver.resolver(), server)
             .withProxyConnections(SMALL_BOUND));
-    return new OsSandboxedProcess(TestProcesses.start(WAITS), new ReservedProxy(proxy, reservation), Files.createTempFile(directory,
-        "profile", ".sb"), controlPlane,
-        NoOp::ignore, SandboxTimeouts.defaults(),
+    return TestSessions.open(TestProcesses.start(WAITS),
+        new ReservedProxy(proxy, reservation), Files.createTempFile(directory, "profile", ".sb"), controlPlane,
+        SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
         TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 

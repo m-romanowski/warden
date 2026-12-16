@@ -21,9 +21,8 @@ final class SessionSocketTestSupport {
 
   static OsSandboxedProcess sandboxed(Process process, SandboxProxyServer proxy, Path profile, SessionSocketDirectory directory,
       SandboxTimeouts timeouts) {
-    return OsSandboxedProcess.inSession(process, TestReservations.unbudgeted(proxy), new SeatbeltSessionFiles(profile,
-        Optional.of(directory)), Optional.empty(), SessionOutbox.handedOver(_ -> {}, timeouts), timeouts,
-        TestHostTools.netstatQueries(timeouts));
+    return TestSessions.inDirectory(directory.path(), process, TestReservations.unbudgeted(proxy), profile,
+        SessionOutbox.handedOver(_ -> {}, timeouts), timeouts, TestHostTools.netstatQueries(timeouts));
   }
 
   static SandboxProxyServer proxy(String hint, Consumer<String> diagnostics) {

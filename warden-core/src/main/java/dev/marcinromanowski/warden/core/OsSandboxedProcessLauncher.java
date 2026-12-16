@@ -10,7 +10,6 @@ import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.api.SandboxedProcessLauncher;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -177,6 +176,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
   }
 
   private SandboxedProcess launchOnMacOs(SandboxLaunchRequest request, MacOsHostTools macOsTools) {
+    MacOsSessionTeardown.refuseLaunchWhileClosing();
     if (request.ownPtyReadingUsersTerminalsAllowed()) {
       throw new SandboxEstablishmentException(
           "macOS refuses allowOwnPtyReadingUsersTerminals: no safe terminal-isolation model is available");
@@ -202,34 +202,43 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       SeatbeltFilePlace ownFiles, ProxyReservation reservation, SessionOutbox outbox, CallScope scope) {
     Consumer<String> events = outbox.sink(LineClass.EVENT);
     StartedSlot started = outbox.startedSlot();
-    SandboxProxyServer proxy = null;
-    SessionSocketDirectory socketDirectory = null;
-    Path profilePath = null;
+    MacOsSessionTeardown teardown = MacOsSessionTeardown.launching(outbox, request.timeouts(), reservation, services);
     Process process = null;
-    OsSandboxedProcess sandboxedProcess = null;
+    OsSandboxedProcess sandboxedProcess;
     try {
       LaunchInterrupts.refuseIfInterrupted("before warden made the session's directory");
-      socketDirectory = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.create(services.sessionRoot()
+      SessionSocketDirectory socketDirectory = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.create(services
+              .sessionRoot()
               .orElse(temporary), services.directoryAcl(),
-          parent -> MacOsSessionStore.sweep(parent, services.directoryAcl(), services.kernelFactory(), request.timeouts()
-              .gracefulShutdown(), events, () -> deliverWhileLaunching(outbox, scope))));
-      SessionSocketDirectory created = socketDirectory;
-      MacOsSessionOwner owner = LaunchInterrupts.setAside(() -> MacOsSessionOwner.create(created.path(), services.directoryAcl(),
-          services.kernelFactory(), request.timeouts(), events));
-      socketDirectory.own(owner);
+          parent -> MacOsSessionStore.sweep(parent, services, request.timeouts(), events, () -> deliverWhileLaunching(outbox,
+              scope))));
+      teardown.madeDirectory(socketDirectory.path());
+      MacOsSessionOwner owner = LaunchInterrupts.setAside(() -> MacOsSessionOwner.create(socketDirectory.path(),
+          services.directoryAcl(), services.kernelFactory(), request.timeouts(), events));
+      teardown.owned(owner);
       LaunchInterrupts.refuseIfInterrupted("while warden made the session's directory");
-      proxy = startProxy(request, outbox.proxySinks());
-      reservation.trueUp(proxy.heldAddresses());
+      Optional<Integer> controlPlane = controlPlanePort(request);
+      if (controlPlane.isPresent()) {
+        teardown.markTheControlPlane(proxySettings.wildcards()
+            .linkedBinding(), controlPlane.get());
+      }
+      SandboxProxyServer proxy = startProxy(request, outbox.proxySinks());
+      teardown.servedBy(proxy);
+      teardown.adopted(proxy.adoptHolds());
+      reservation.trueUp(teardown.heldDescriptors());
+      LaunchInterrupts.refuseIfInterrupted("before warden started the session's port keeper");
+      teardown.spawnThePortKeeper();
       deliverWhileLaunching(outbox, scope);
-      LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
+      LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy and port keeper");
       String profile = services.profileTransform()
           .apply(profile(request, proxy.port(), ownFiles, socketDirectory.path())) + "\n" + owner.clauses();
       SeatbeltCommand seatbelt = SeatbeltCommand.byText(checked.sandboxExec(), profile);
       String proxyUrl = childProxyUrl(proxy);
       if (argumentBytes(monitoredProcessBuilder(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path()))
           > MACOS_ARGUMENT_LIMIT - ARGUMENT_MARGIN) {
-        profilePath = new SeatbeltProfileFile(temporary, ownFiles)
+        Path profilePath = new SeatbeltProfileFile(temporary, ownFiles)
             .write(profile, host);
+        teardown.profileAt(profilePath);
         seatbelt = SeatbeltCommand.byFile(checked.sandboxExec(), profilePath);
       }
       LaunchInterrupts.refuseIfInterrupted("before warden checked the session's profile");
@@ -237,17 +246,18 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
           .verify(seatbelt, socketDirectory.path(), request.timeouts()
               .macOsProfileCheck());
       LaunchInterrupts.refuseIfInterrupted("while warden checked the session's profile");
+      teardown.enterTheHostStart();
       process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path(),
           MonitorEnrollment.of(pid -> {
             owner.enroll(pid);
             started.reserve(pid);
           }, events));
+      teardown.started(process);
       LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("once sandbox-exec started");
       owner.requireEnrolled();
       sandboxedProcess = OsSandboxedProcess.inSession(
           process,
-          new ReservedProxy(proxy, reservation),
-          new SeatbeltSessionFiles(profilePath, Optional.of(socketDirectory)),
+          teardown,
           request.controlPlaneHint(),
           outbox,
           request.timeouts(),
@@ -256,8 +266,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       started.fill(process.pid());
       LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("before warden handed the payload over");
     } catch (Throwable launchFailure) {
-      releaseTheFailedLaunch(launchFailure, request, reservation, events, new StartedLaunch(proxy, socketDirectory, profilePath,
-          process, sandboxedProcess));
+      teardown.failedLaunch(launchFailure);
       started.fill(process == null ? -1 : process.pid());
       services.afterTheFailedFill()
           .accept(started);
@@ -267,6 +276,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       LaunchCleanup.throwIfPresent(primary);
       throw launchFailure;
     }
+    teardown.handOver();
     outbox.handOver();
     DeliveredFailures delivered = outbox.deliverAt(scope);
     outbox.handOverUnattended(delivered.unattended(), null);
@@ -306,60 +316,6 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     LaunchCleanup.throwIfPresent(delivered.primaryOver(null));
   }
 
-  private void releaseTheFailedLaunch(Throwable launchFailure, SandboxLaunchRequest request, ProxyReservation reservation,
-      Consumer<String> events, StartedLaunch launch) {
-    if (launch.sandboxedProcess() != null) {
-      LaunchCleanup.releaseOnto(launchFailure, launch.sandboxedProcess()::releaseOnce);
-      return;
-    }
-    Path writtenProfile = launch.profilePath();
-    Process startedProcess = launch.process();
-    SandboxProxyServer startedProxy = launch.proxy();
-    SessionSocketDirectory createdDirectory = launch.socketDirectory();
-    boolean[] stopped = {false};
-    Throwable[] stopFailure = {null};
-    LaunchCleanup.releaseOnto(
-        launchFailure,
-        () -> {
-          try {
-            Optional.ofNullable(startedProcess)
-                .ifPresent(started -> SessionProcessTermination.stop(started, request.timeouts()
-                    .gracefulShutdown()));
-          } catch (RuntimeException | Error failed) {
-            stopFailure[0] = failed;
-            throw failed;
-          }
-          stopped[0] = true;
-        },
-        () -> Optional.ofNullable(writtenProfile)
-            .ifPresent(written -> deleteProfileQuietly(written, events))
-    );
-    if (stopped[0]) {
-      releaseOnceStopped(launchFailure, Optional.ofNullable(startedProxy), Optional.ofNullable(createdDirectory), reservation);
-    } else if (stopFailure[0] != null) {
-      LaunchCleanup.releaseOnto(stopFailure[0], () -> Optional.ofNullable(createdDirectory)
-          .ifPresent(SessionSocketDirectory::close));
-    }
-  }
-
-  private static void releaseOnceStopped(Throwable launchFailure, Optional<SandboxProxyServer> proxy,
-      Optional<SessionSocketDirectory> directory, ProxyReservation reservation) {
-    boolean[] proxyStopped = {proxy.isEmpty()};
-    LaunchCleanup.releaseOnto(launchFailure,
-        () -> proxy.ifPresent(started -> {
-          started.close();
-          proxyStopped[0] = true;
-        }),
-        () -> directory.ifPresent(SessionSocketDirectory::close),
-        () -> closeWhenStopped(proxyStopped[0], reservation));
-  }
-
-  private static void closeWhenStopped(boolean proxyStopped, ProxyReservation reservation) {
-    if (proxyStopped) {
-      reservation.close();
-    }
-  }
-
   static long argumentBytes(ProcessBuilder builder) {
     long bytes = 0;
     for (String argument : builder.command()) {
@@ -397,10 +353,14 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
   }
 
   String profile(SandboxLaunchRequest request, int proxyPort, SeatbeltFilePlace ownFiles, Path socketDirectory) {
-    Optional<Integer> listenPort = request.controlPlaneHint()
+    return SeatbeltProfileGenerator.generate(request, proxyPort, controlPlanePort(request), serviceGrants, ownFiles,
+        socketDirectory);
+  }
+
+  private static Optional<Integer> controlPlanePort(SandboxLaunchRequest request) {
+    return request.controlPlaneHint()
         .map(URI::getPort)
         .filter(port -> port > 0);
-    return SeatbeltProfileGenerator.generate(request, proxyPort, listenPort, serviceGrants, ownFiles, socketDirectory);
   }
 
   static Process startProcess(
@@ -457,13 +417,5 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
 
   String childProxyUrl(SandboxProxyServer proxy) {
     return SandboxProxyEnvironment.proxyUrl(proxySettings.loopback(), proxy.port());
-  }
-
-  private static void deleteProfileQuietly(Path profilePath, Consumer<String> events) {
-    try {
-      SeatbeltProfileFile.remove(profilePath);
-    } catch (UncheckedIOException e) {
-      events.accept("failed to delete sandbox profile file " + profilePath + ": " + e.getCause());
-    }
   }
 }

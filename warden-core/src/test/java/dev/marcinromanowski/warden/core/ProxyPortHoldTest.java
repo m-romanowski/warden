@@ -32,6 +32,7 @@ import org.eclipse.jetty.server.ServerConnector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -65,6 +66,7 @@ class ProxyPortHoldTest {
   }
 
   @Test
+  @EnabledOnOs(OS.LINUX)
   void holdsEveryOtherLoopbackAddressBoundWithoutListeningAndWithoutReuse() throws IOException {
     InetAddress primary = InetAddress.getLoopbackAddress();
     List<InetAddress> held = new ArrayList<>();
@@ -89,22 +91,6 @@ class ProxyPortHoldTest {
           connected.add(local.toString());
         }
       }
-      int port = hold.listening()
-          .getFirst()
-          .getLocalPort();
-      for (HeldAddress address : hold.heldAddresses()) {
-        InetSocketAddress local = new InetSocketAddress(address.address(), port);
-        held.add(address.address());
-        if (address.read(HoldSocketOption.SO_REUSEADDR) != 0 || address.read(HoldSocketOption.SO_REUSEPORT) != 0) {
-          reusable.add(local.toString());
-        }
-        if (bindsReusing(local)) {
-          boundAgain.add(local.toString());
-        }
-        if (connects(local.getAddress(), port)) {
-          connected.add(local.toString());
-        }
-      }
       hold.listening()
           .forEach(ServerConnector::close);
     }
@@ -117,6 +103,64 @@ class ProxyPortHoldTest {
         .isEmpty();
     assertThat(connected)
         .isEmpty();
+  }
+
+  @Test
+  @EnabledOnOs(OS.MAC)
+  void adoptedHoldsKeepEveryOtherLoopbackAddressBoundWithoutListeningAndWithoutReuse(@TempDir Path sessions) throws IOException {
+    InetAddress primary = InetAddress.getLoopbackAddress();
+    List<InetAddress> held = new ArrayList<>();
+    List<String> reusable = new ArrayList<>();
+    List<String> boundAgain = new ArrayList<>();
+    List<String> connected = new ArrayList<>();
+    try (
+        ProxyPortHold hold = ProxyPortHold.open(
+            SandboxProxyServer.newServer(), primary, SandboxProxyServer.connectionFactory(), IDLE_TIMEOUT_MILLIS
+        )
+    ) {
+      int port = hold.listening()
+          .getFirst()
+          .getLocalPort();
+      SessionHolds holds = hold.adopt();
+      try {
+        for (HoldSnapshot address : addressesOf(holds)) {
+          InetSocketAddress local = new InetSocketAddress(address.address()
+              .orElseThrow(), port);
+          held.add(local.getAddress());
+          if (address.options()
+              .get(HoldSocketOption.SO_REUSEADDR) || address.options()
+              .get(HoldSocketOption.SO_REUSEPORT)) {
+            reusable.add(local.toString());
+          }
+          if (bindsReusing(local)) {
+            boundAgain.add(local.toString());
+          }
+          if (connects(local.getAddress(), port)) {
+            connected.add(local.toString());
+          }
+        }
+      } finally {
+        hold.listening()
+            .forEach(ServerConnector::close);
+        TestEndProofs.closeHolds(sessions, holds);
+      }
+    }
+
+    assertThat(held)
+        .containsAll(ProxyPortHold.otherLoopbackAddresses(primary));
+    assertThat(reusable)
+        .isEmpty();
+    assertThat(boundAgain)
+        .isEmpty();
+    assertThat(connected)
+        .isEmpty();
+  }
+
+  private static List<HoldSnapshot> addressesOf(SessionHolds holds) {
+    return holds.snapshot()
+        .stream()
+        .filter(snapshot -> snapshot.kind() == HoldKind.ADDRESS)
+        .toList();
   }
 
   @Test
@@ -207,7 +251,7 @@ class ProxyPortHoldTest {
 
   @Test
   @EnabledOnOs(OS.MAC)
-  void keepsTheListenersPortAfterJettyClosesItUntilTheHoldCloses() {
+  void keepsTheListenersPortAfterJettyClosesItUntilTheHoldCloses(@TempDir Path sessions) {
     InetAddress primary = InetAddress.ofLiteral("127.0.0.1");
     boolean takenWhileHeld;
     int port;
@@ -217,10 +261,13 @@ class ProxyPortHoldTest {
           .getLocalPort();
       held.listening()
           .forEach(ServerConnector::close);
+      SessionHolds holds = held.adopt();
 
-      assertThat(held.listenerCopy())
+      assertThat(holds.snapshot())
+          .filteredOn(snapshot -> snapshot.kind() == HoldKind.LISTENER_COPY)
           .hasSize(1);
       takenWhileHeld = !binds(primary, port, true);
+      TestEndProofs.closeHolds(sessions, holds);
     }
 
     assertThat(takenWhileHeld)

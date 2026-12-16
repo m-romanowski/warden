@@ -11,15 +11,15 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.util.Objects;
 import java.util.function.Consumer;
 
-final class SessionSocketDirectory implements AutoCloseable {
+final class SessionSocketDirectory {
 
   static final String ENVIRONMENT_NAME = "WARDEN_SOCKET_DIR";
   private static final SecureRandom NAMES = new SecureRandom();
 
   private final Path path;
-  private MacOsSessionOwner owner;
 
   private SessionSocketDirectory(Path path) {
     this.path = path;
@@ -64,36 +64,20 @@ final class SessionSocketDirectory implements AutoCloseable {
 
   private static void removeFailedDirectory(SessionSocketDirectory directory, Path created, Throwable primary) {
     if (directory != null) {
-      LaunchCleanup.releaseOnto(primary, directory::close);
+      LaunchCleanup.releaseOnto(primary, () -> deleteUnowned(directory.path()));
       return;
     }
     if (created != null) {
-      LaunchCleanup.releaseOnto(primary, () -> new SessionSocketDirectory(created)
-          .close());
+      LaunchCleanup.releaseOnto(primary, () -> deleteUnowned(created));
     }
+  }
+
+  private static void deleteUnowned(Path path) {
+    deleteTree(path, null);
   }
 
   Path path() {
     return path;
-  }
-
-  synchronized void own(MacOsSessionOwner value) {
-    if (owner != null) {
-      throw new IllegalStateException("Session directory already has an owner");
-    }
-    owner = Preconditions.nonNull(value, "owner");
-  }
-
-  static SessionSocketDirectory recover(Path path, MacOsSessionOwner owner) {
-    SessionSocketDirectory directory = new SessionSocketDirectory(path);
-    directory.own(owner);
-    return directory;
-  }
-
-  synchronized void forceOwnedProcesses() {
-    if (owner != null) {
-      owner.forceOwnedProcesses();
-    }
   }
 
   static String clauses(Path directory) {
@@ -146,21 +130,13 @@ final class SessionSocketDirectory implements AutoCloseable {
     return grant + locks + monitorReadGuard;
   }
 
-  @Override
-  public synchronized void close() {
-    if (owner == null) {
-      deleteDirectory();
-      return;
-    }
-    ResourceCleanup.runAll(() -> {
-      if (owner.beforeDirectoryRemoval()) {
-        deleteDirectory();
-        owner.directoryRemoved();
-      }
-    }, owner::release);
+  static void delete(MacOsSessionTeardown.PortsReleased proof) {
+    MacOsSessionTarget target = Objects.requireNonNull(proof, "proof")
+        .target();
+    deleteTree(target.directory(), target.owner());
   }
 
-  private void deleteDirectory() {
+  private static void deleteTree(Path path, MacOsSessionOwner owner) {
     if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       return;
     }
@@ -190,5 +166,4 @@ final class SessionSocketDirectory implements AutoCloseable {
       throw new UncheckedIOException("Failed to delete session socket directory " + path, failure);
     }
   }
-
 }

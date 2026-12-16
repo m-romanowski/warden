@@ -24,9 +24,23 @@ final class MacOsLaunchers {
   static OsSandboxedProcessLauncher of(Consumer<String> diagnostics, Path sessionRoot, UnaryOperator<String> profileTransform,
       SeatbeltProfileCheck profileCheck, MacOsProcessStarter processStarter, DirectoryAcl directoryAcl,
       Supplier<MacOsProcessAccess> kernelFactory) {
+    return throughServices(diagnostics, processStarter, new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory,
+        Optional.of(sessionRoot), profileTransform)
+        .portKeepers(TestPortKeepers::scripted));
+  }
+
+  static OsSandboxedProcessLauncher withPayloadEnds(Consumer<String> diagnostics, Path sessionRoot,
+      UnaryOperator<MacOsPayloadEnd> payloadEnds) {
+    return throughServices(diagnostics, OsSandboxedProcessLauncher::startProcess, new MacOsLaunchServices(SeatbeltProfileValidator::verify,
+        new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, Optional.of(sessionRoot), UnaryOperator.identity())
+        .portKeepers(TestPortKeepers::scripted)
+        .payloadEnds(payloadEnds));
+  }
+
+  static OsSandboxedProcessLauncher throughServices(Consumer<String> diagnostics, MacOsProcessStarter processStarter,
+      MacOsLaunchServices services) {
     return OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), diagnostics, SeatbeltServiceGrants.DECIDED,
         new UsersTemporaryDirectoryHost(new KernelSeatbeltLaunchHost(processStarter)), TestHostTools.TRUSTED_FACTS,
-        ProxyLaunchSettings.ofThisMachine(), new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, Optional.of(sessionRoot),
-            profileTransform));
+        ProxyLaunchSettings.ofThisMachine(), services);
   }
 }

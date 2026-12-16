@@ -16,8 +16,10 @@ final class SessionDirectoryNativeAccessMain {
     Path root = Path.of(args[0])
         .toRealPath();
     AtomicBoolean swept = new AtomicBoolean();
-    try (SessionSocketDirectory ignored = LauncherSessionDirectory.create(root, new StubDirectoryAcl(), _ -> swept.set(true))) {
+    try {
+      SessionSocketDirectory made = LauncherSessionDirectory.create(root, new StubDirectoryAcl(), _ -> swept.set(true));
       System.out.println("made");
+      Files.delete(made.path());
     } catch (SandboxEstablishmentException refused) {
       System.out.println("refused " + refused.getMessage());
     }

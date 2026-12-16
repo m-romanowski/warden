@@ -4,16 +4,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+@EnabledOnOs(OS.MAC)
 class MacOsSessionStoreTest {
+
+  private static final SandboxTimeouts TIMEOUTS = SandboxTimeouts.defaults()
+      .withGracefulShutdown(Duration.ofSeconds(1));
 
   @TempDir
   private Path temporary;
@@ -22,7 +33,6 @@ class MacOsSessionStoreTest {
   void theSecondOpenInTheSameJvmCannotReleaseTheActiveSessionsPosixLock() throws Exception {
     SessionSocketDirectory directory = directory();
     MacOsSessionOwner owner = owner(directory);
-    directory.own(owner);
     try {
       assertThat(MacOsSessionLease.acquire(directory.path()))
           .isEmpty();
@@ -30,7 +40,7 @@ class MacOsSessionStoreTest {
       assertThat(directory.path().resolve(MacOsSessionMetadata.FILE_NAME))
           .exists();
     } finally {
-      directory.close();
+      TestSessions.release(owner);
     }
     assertThat(directory.path())
         .doesNotExist();
@@ -48,7 +58,6 @@ class MacOsSessionStoreTest {
     } finally {
       kept = Thread.interrupted();
     }
-    directory.own(owner);
     try {
       assertThat(kept)
           .isTrue();
@@ -58,7 +67,7 @@ class MacOsSessionStoreTest {
       assertThat(MacOsSessionLease.acquire(directory.path()))
           .isEmpty();
     } finally {
-      directory.close();
+      TestSessions.release(owner);
     }
   }
 
@@ -74,10 +83,10 @@ class MacOsSessionStoreTest {
     }
     AtomicInteger opens = new AtomicInteger();
 
-    MacOsSessionStore.sweep(directory.getParent(), new StubDirectoryAcl(), () -> {
+    sweep(directory.getParent(), () -> {
       opens.incrementAndGet();
       throw new IllegalStateException("No untrusted exec was acknowledged");
-    }, Duration.ofSeconds(1), _ -> {});
+    }, _ -> {});
 
     assertThat(opens)
         .hasValue(0);
@@ -118,11 +127,10 @@ class MacOsSessionStoreTest {
         .containsExactly(9);
     assertThat(directory.resolve(MacOsSessionMetadata.FILE_NAME))
         .exists();
-    try (var acquired = MacOsSessionLease.acquire(directory)
-        .orElseThrow()) {
-      assertThat(MacOsSessionMetadata.read(directory, acquired, new StubDirectoryAcl()).retired())
-          .isFalse();
-    }
+    boolean retired = underLease(directory, acquired -> MacOsSessionMetadata.read(directory, acquired, new StubDirectoryAcl())
+        .retired());
+    assertThat(retired)
+        .isFalse();
     kernel.killError = 0;
     sweep(kernel, diagnostics);
     assertThat(directory)
@@ -133,13 +141,10 @@ class MacOsSessionStoreTest {
   void anInvalidMarkerRefusesSignalsAndKeepsEvidenceForDiagnostics() throws Exception {
     final Path directory = abandon(true);
     Path marker;
-    try (var acquired = MacOsSessionLease.acquire(directory)
-        .orElseThrow()) {
-      marker = MacOsSessionMetadata.read(directory, acquired, new StubDirectoryAcl())
-          .signature()
-          .paths()
-          .getFirst();
-    }
+    marker = underLease(directory, acquired -> MacOsSessionMetadata.read(directory, acquired, new StubDirectoryAcl())
+        .signature()
+        .paths()
+        .getFirst());
     Files.writeString(marker, "changed");
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
     List<String> diagnostics = new ArrayList<>();
@@ -173,19 +178,19 @@ class MacOsSessionStoreTest {
   @Test
   void thePartiallyRemovedRetiredSessionNeedsNoNativeBackendOrMissingMarkers() throws Exception {
     final Path directory = abandon(true);
-    try (var acquired = MacOsSessionLease.acquire(directory)
-        .orElseThrow()) {
+    underLease(directory, acquired -> {
       MacOsSessionMetadata metadata = MacOsSessionMetadata.read(directory, acquired, new StubDirectoryAcl());
       metadata.asRetired()
           .write(acquired);
       Files.delete(metadata.signature()
           .paths()
           .getFirst());
-    }
+      return null;
+    });
 
-    MacOsSessionStore.sweep(directory.getParent(), new StubDirectoryAcl(), () -> {
+    sweep(directory.getParent(), () -> {
       throw new IllegalStateException("Retired session has already finished process cleanup");
-    }, Duration.ofSeconds(1), _ -> {});
+    }, _ -> {});
 
     assertThat(directory)
         .doesNotExist();
@@ -213,7 +218,7 @@ class MacOsSessionStoreTest {
   }
 
   @Test
-  void anOwnershipHardLinkIsRefusedBeforeTheFileIsOpened() throws Exception {
+  void anOwnershipHardLinkIsRefusedByTheLockedDescriptorsStatus() throws Exception {
     final Path directory = abandon(false);
     Path file = directory.resolve(MacOsSessionMetadata.FILE_NAME);
     Files.createLink(temporary.resolve("second-name"), file);
@@ -221,11 +226,11 @@ class MacOsSessionStoreTest {
     assertThatThrownBy(() -> MacOsSessionLease.acquire(directory))
         .hasMessageContaining("private regular file");
     Files.delete(temporary.resolve("second-name"));
-    try (var acquired = MacOsSessionLease.acquire(directory)
-        .orElseThrow()) {
-      assertThat(acquired.channel().isOpen())
-          .isTrue();
-    }
+    MacOsSessionLease acquired = MacOsSessionLease.acquire(directory)
+        .orElseThrow();
+    assertThat(acquired.held())
+        .isTrue();
+    acquired.release();
   }
 
   @Test
@@ -243,21 +248,13 @@ class MacOsSessionStoreTest {
   }
 
   private Path abandon(boolean enroll) throws Exception {
-    SessionSocketDirectory directory = directory();
-    MacOsSessionOwner owner = owner(directory);
-    try {
-      Path profile = Files.createTempFile(directory.path()
-          .getParent(), "warden-sandbox-profile-", ".sb",
-          java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString(
-              "rw-------")));
-      owner.profileWritten(profile);
-      if (enroll) {
-        owner.enroll(42);
-      }
-      return directory.path();
-    } finally {
-      owner.release();
-    }
+    Path directory = directory()
+        .path();
+    Path profile = Files.createTempFile(directory.getParent(), "warden-sandbox-profile-", ".sb",
+        java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString(
+            "rw-------")));
+    TestSessions.abandoned(directory, TIMEOUTS, Optional.of(profile), enroll);
+    return directory;
   }
 
   private SessionSocketDirectory directory() {
@@ -265,14 +262,26 @@ class MacOsSessionStoreTest {
   }
 
   private static MacOsSessionOwner owner(SessionSocketDirectory directory) {
-    return MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
-        SandboxTimeouts.defaults()
-            .withGracefulShutdown(Duration.ofSeconds(1)), _ -> {});
+    return MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
   }
 
   private void sweep(StubMacOsProcessAccess kernel, List<String> diagnostics) {
-    MacOsSessionStore.sweep(temporary.resolve(LauncherSessionDirectory.NAME), new StubDirectoryAcl(), () -> kernel,
-        Duration.ofSeconds(1), diagnostics::add);
+    sweep(temporary.resolve(LauncherSessionDirectory.NAME), () -> kernel, diagnostics::add);
   }
 
+  private static void sweep(Path parent, Supplier<MacOsProcessAccess> kernelFactory, Consumer<String> diagnostics) {
+    MacOsSessionStore.sweep(parent, new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), kernelFactory,
+        Optional.of(parent), UnaryOperator.identity())
+        .portKeepers(TestPortKeepers::scripted), TIMEOUTS, diagnostics);
+  }
+
+  private static <T> T underLease(Path directory, LeaseWork<T> work) throws IOException {
+    MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
+        .orElseThrow();
+    try {
+      return work.apply(lease);
+    } finally {
+      lease.release();
+    }
+  }
 }

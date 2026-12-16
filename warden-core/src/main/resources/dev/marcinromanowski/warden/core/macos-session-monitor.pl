@@ -5,6 +5,15 @@ BEGIN {
 use POSIX ();
 use Time::HiRes ();
 
+opendir(my $inherited_listing, '/dev/fd') or die "Cannot list inherited descriptors: $!";
+my @inherited = map { /\A([0-9]+)\z/ ? ($1) : () } readdir($inherited_listing);
+my $listing_descriptor = fileno($inherited_listing);
+closedir($inherited_listing);
+for my $descriptor (@inherited) {
+  next if $descriptor <= 2 || $descriptor == $listing_descriptor;
+  POSIX::close($descriptor);
+}
+
 my $environment_count = shift(@ARGV);
 my @environment_values = splice(@ARGV, 0, $environment_count);
 my ($endpoint, $terminal_mode, $startup_millis, $environment_names, $presence) = splice(@ARGV, 0, 5);

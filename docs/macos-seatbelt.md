@@ -1247,8 +1247,21 @@ this gives the payload nothing new.
 > `SessionSocketTerminalEnforcementTest#launchWhoseGroupHasNoLeaderTakesTheForegroundBackFromThePayloadsGroupAtTheRestore`
 > (UNKNOWN counts as running).
 
-A registered JVM shutdown hook requests monitor cleanup before normal
-JVM exit or SIGTERM completes. SIGKILL cannot run that hook.
+When the JVM begins a normal exit or exits on SIGTERM, warden's shutdown hook starts closing the
+open sessions. It returns within the largest `SandboxTimeouts.shutdownWait` among the sessions open
+when it starts closing them (10 s by default). What is still running then ends with the JVM, and the
+next launch on the same session root reclaims it. Everything else is best effort. A session whose
+close did not release its ports keeps its port keeper holding them, the proxy's port and, for a
+hinted launch, the control-plane port, until the next launch's sweep of that session root. A launch
+that reaches its payload start once warden's shutdown hook has started closing sessions, or whose
+JVM refuses warden's shutdown hook, throws `SandboxShuttingDownException` and starts no payload,
+with the cleanup failures of the refused launch suppressed onto it. INHERIT and EMBEDDED launches
+also keep their terminal hook, which restores the terminal modes. SIGKILL runs neither hook.
+
+The JVM opens the monitor's two FIFOs close-on-exec, and the monitor closes every descriptor above
+2 it inherited before it creates them. With an EMBEDDED starter that passes its own descriptors on
+to what it starts, no process of a second session holds the first session's FIFOs, and the first
+session's monitor ends once the JVM is killed.
 
 A hangup of the user's terminal reaches the monitor through its sentinel, which stays in the
 launcher's group, the group the shell sends SIGHUP to. The monitor then kills the payload's group,

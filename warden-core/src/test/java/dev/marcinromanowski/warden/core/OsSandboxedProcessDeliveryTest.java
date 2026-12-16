@@ -226,8 +226,8 @@ class OsSandboxedProcessDeliveryTest {
         .resolve("profile-" + System.nanoTime() + ".sb"));
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
-    return OsSandboxedProcess.inSession(process, TestReservations.unbudgeted(proxy), new SeatbeltSessionFiles(profile,
-        Optional.empty()), Optional.empty(), outbox, QUICK, () -> _ -> List.of());
+    return TestSessions.open(process, TestReservations.unbudgeted(proxy), profile, Optional.empty(), outbox, QUICK,
+        () -> _ -> List.of());
   }
 
   @Test

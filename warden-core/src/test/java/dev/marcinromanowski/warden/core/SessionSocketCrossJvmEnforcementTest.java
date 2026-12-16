@@ -1280,7 +1280,7 @@ class SessionSocketCrossJvmEnforcementTest {
     Path parent = scratch(root, "names");
     java.util.TreeMap<Integer, Integer> lengths = new java.util.TreeMap<>();
     for (int index = 0; index < 400; index++) {
-      try (SessionSocketDirectory directory = SessionSocketTestSupport.directory(parent)) {
+      try (ClosingDirectory directory = new ClosingDirectory(SessionSocketTestSupport.directory(parent))) {
         lengths.merge(directory.path()
             .getFileName()
             .toString()

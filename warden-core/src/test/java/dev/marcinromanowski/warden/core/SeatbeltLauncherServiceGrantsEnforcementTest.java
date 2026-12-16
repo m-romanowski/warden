@@ -119,7 +119,7 @@ class SeatbeltLauncherServiceGrantsEnforcementTest {
 
   @Test
   void publicLauncherWritesTheDecidedProfileWithTheControlPlanePort(@TempDir Path scratchParameter) throws IOException {
-    int port = 4096;
+    int port = SandboxedPayloadRows.freePort();
     LaunchedLookups launched = launchLookups(
         SeatbeltServiceGrants.DECIDED,
         scratchParameter.toRealPath(),

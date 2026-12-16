@@ -18,14 +18,17 @@ final class MacOsSessionSweepMain {
     int leaf = Integer.parseInt(state.get(1));
     MacOsProcessAccess kernel = MacOsNativeProcessAccess.open();
     MacOsProcessSnapshot before;
-    try (var lease = MacOsSessionLease.acquire(directory)
-        .orElseThrow()) {
+    MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
+        .orElseThrow();
+    try {
       MacOsSessionMetadata metadata = MacOsSessionMetadata.read(directory, lease, new MacOsDirectoryAcl());
       var observed = new MacOsSessionMembership(kernel, metadata.root()
           .orElseThrow(), metadata.signature())
           .observe(leaf);
       MacOsOwnershipFixtures.require(observed.match() == MacOsSessionMatch.DESCENDANT, "Abandoned leaf does not match");
       before = observed.identity();
+    } finally {
+      lease.release();
     }
     MacOsOwnershipFixtures.require(before.uniqueId() == Long.parseLong(state.get(2)), "Sweep leaf identity changed");
     Path secondRoot = Files.createDirectory(root.resolve("recovery-session"));

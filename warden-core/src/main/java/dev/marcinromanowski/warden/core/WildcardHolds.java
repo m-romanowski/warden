@@ -55,6 +55,15 @@ final class WildcardHolds {
     }
   }
 
+  synchronized HoldSocketBinding linkedBinding() {
+    link();
+    if (binding == null) {
+      throw new SandboxEstablishmentException("warden marks a hinted control-plane port through its native port holds, which this"
+          + " launcher does not use");
+    }
+    return binding;
+  }
+
   boolean holdsEveryAddress() {
     return everyHold;
   }

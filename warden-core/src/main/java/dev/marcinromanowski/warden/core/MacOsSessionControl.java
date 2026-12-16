@@ -4,9 +4,7 @@ import dev.marcinromanowski.warden.api.EmbeddedTerminalState;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.TerminalMode;
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -25,8 +23,8 @@ import java.util.function.LongConsumer;
 
 final class MacOsSessionControl {
   private static final Duration CONTROL_TIMEOUT = Duration.ofSeconds(10);
-  private final RandomAccessFile input;
-  private final RandomAccessFile output;
+  private final MonitorPipe input;
+  private final MonitorPipe output;
   private final CompletableFuture<Void> connected = new CompletableFuture<>();
   private final CompletableFuture<String> ready = new CompletableFuture<>();
   private final CompletableFuture<Integer> exit = new CompletableFuture<>();
@@ -48,15 +46,14 @@ final class MacOsSessionControl {
   private Thread shutdownHook;
   private final java.util.concurrent.atomic.AtomicBoolean pipesClosed = new java.util.concurrent.atomic.AtomicBoolean();
 
-  private MacOsSessionControl(RandomAccessFile input, RandomAccessFile output, LongConsumer enrollRoot, Duration replyTimeout) {
+  private MacOsSessionControl(MonitorPipe input, MonitorPipe output, LongConsumer enrollRoot, Duration replyTimeout) {
     this.enrollRoot = enrollRoot;
     this.notices = MonitorEnrollment.noticesOf(enrollRoot);
     this.replyTimeout = replyTimeout;
     this.input = input;
     this.output = output;
-    Thread.ofVirtual()
-        .name("warden-macos-monitor")
-        .start(this::readState);
+    SandboxThreads.namedDaemonThread("warden-macos-monitor", this::readState)
+        .start();
   }
 
   static Process start(ProcessBuilder builder, Path directory, Duration timeout, MacOsMonitorStarter starter) throws IOException {
@@ -103,9 +100,9 @@ final class MacOsSessionControl {
         }
         pauseBeforeHandover(deadline);
       }
-      RandomAccessFile commandPipe = openPipe(commands);
+      MonitorPipe commandPipe = openPipe(commands);
       try {
-        RandomAccessFile statePipe = openPipe(states);
+        MonitorPipe statePipe = openPipe(states);
         control = new MacOsSessionControl(statePipe, commandPipe, enrollRoot, reads.replyTimeout());
       } catch (IOException | RuntimeException | Error failure) {
         commandPipe.close();
@@ -239,13 +236,13 @@ final class MacOsSessionControl {
     }
   }
 
-  private static RandomAccessFile openPipe(Path path) throws IOException {
+  private static MonitorPipe openPipe(Path path) throws IOException {
     int mode = ((Number) Files.getAttribute(path, "unix:mode"))
         .intValue();
     if ((mode & 0170000) != 0010000 || (mode & 0777) != 0600) {
       throw new SandboxEstablishmentException("macOS process monitor requires an owner-only FIFO");
     }
-    return new RandomAccessFile(path.toFile(), "rw");
+    return MonitorPipe.open(path);
   }
 
   private static String startupOutput(ProcessBuilder builder) {
@@ -473,11 +470,10 @@ final class MacOsSessionControl {
 
   private void readState() {
     try {
-      FileInputStream source = new FileInputStream(input.getFD());
       StringBuilder line = new StringBuilder();
       byte[] buffer = new byte[4096];
       while (!readingStopped && !closed.isDone()) {
-        int count = source.read(buffer);
+        int count = input.read(buffer);
         if (count < 0) {
           break;
         }
@@ -617,22 +613,15 @@ final class MacOsSessionControl {
         shutdownHook = null;
       }
     }
-    ResourceCleanup.runAll(this::wakeReader, () -> closePipe(input), () -> closePipe(output));
+    ResourceCleanup.runAll(this::wakeReader, input::close, output::close);
   }
 
   private void wakeReader() {
     try {
-      input.write('\n');
+      input.write(new byte[] {'\n'});
     } catch (IOException failure) {
       throw new SandboxEstablishmentException("macOS session control wakeup refused", failure);
     }
   }
 
-  private static void closePipe(RandomAccessFile pipe) {
-    try {
-      pipe.close();
-    } catch (IOException failure) {
-      throw new SandboxEstablishmentException("macOS session control close refused", failure);
-    }
-  }
 }

@@ -67,7 +67,7 @@ class SessionSocketDirectoryClausesTest {
       assertThat(Files.getPosixFilePermissions(directory.path()))
           .isEqualTo(PosixFilePermissions.fromString("rwx------"));
     } finally {
-      directory.close();
+      TestSessions.deleteOwnerless(directory.path());
     }
   }
 
@@ -84,7 +84,7 @@ class SessionSocketDirectoryClausesTest {
           .getParent())
           .isEqualTo(canonical);
     } finally {
-      directory.close();
+      TestSessions.deleteOwnerless(directory.path());
     }
   }
 
@@ -111,8 +111,8 @@ class SessionSocketDirectoryClausesTest {
     Files.writeString(directory.path()
         .resolve("sub/deeper/file"), "x");
 
-    directory.close();
-    directory.close();
+    TestSessions.deleteOwnerless(directory.path());
+    TestSessions.deleteOwnerless(directory.path());
 
     assertThat(directory.path())
         .doesNotExist();

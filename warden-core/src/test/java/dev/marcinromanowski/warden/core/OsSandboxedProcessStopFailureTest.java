@@ -3,8 +3,11 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLimits;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.net.BindException;
@@ -42,7 +45,7 @@ class OsSandboxedProcessStopFailureTest {
   private final ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
 
   @Test
-  void closeWhoseStopOfaLivePayloadThrowsKeepsTheProxysHoldsAndItsReservation() throws IOException {
+  void closeWhoseStopOfaLivePayloadThrowsIsUnconfirmedAndKeepsTheProxysHoldsAndItsReservation() throws IOException {
     IllegalStateException killFailure = new IllegalStateException("the kill was refused");
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
@@ -52,7 +55,8 @@ class OsSandboxedProcessStopFailureTest {
       Throwable thrown = catchThrowable(process::close);
 
       assertThat(thrown)
-          .isSameAs(killFailure);
+          .isInstanceOf(SandboxEndUnconfirmedException.class)
+          .hasSuppressedException(killFailure);
       assertThat(freeAddresses(proxy.port()))
           .isEmpty();
       assertThat(ledger.reservedDescriptors())
@@ -66,16 +70,21 @@ class OsSandboxedProcessStopFailureTest {
   @Test
   void closeWhoseStopThrowsAfterTheDirectChildEndedKeepsTheHoldsWhileaDescendantLives() throws IOException {
     IllegalStateException killFailure = new IllegalStateException("the descendant's kill was refused");
-    EndsOnItsTermProcess child = new EndsOnItsTermProcess(List.of(new KillRefusedDescendant(killFailure)));
+    KillRefusedDescendant descendant = new KillRefusedDescendant(killFailure);
+    EndsOnItsTermProcess child = new EndsOnItsTermProcess(List.of(descendant));
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
     try {
-      OsSandboxedProcess process = process(child, proxy, reservation);
+      OsSandboxedProcess process = TestSessions.open(TestLaunchServices.stubbed()
+              .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, descendant::isAlive)), child,
+          new ReservedProxy(proxy, reservation), null, Optional.empty(), SessionOutbox.handedOver(NoOp::ignore, QUICK), QUICK,
+          TestHostTools.netstatQueries(QUICK));
 
       Throwable thrown = catchThrowable(process::close);
 
       assertThat(thrown)
-          .isSameAs(killFailure);
+          .isInstanceOf(SandboxEndUnconfirmedException.class)
+          .hasSuppressedException(killFailure);
       assertThat(child.isAlive())
           .isFalse();
       assertThat(freeAddresses(proxy.port()))
@@ -89,7 +98,7 @@ class OsSandboxedProcessStopFailureTest {
   }
 
   @Test
-  void closeWhoseServerStopThrowsKeepsTheHoldsAndTheReservation() throws IOException {
+  void closeWhoseServerStopThrowsWithTheEndConfirmedNamesTheProxyReleasesTheHoldsAndKeepsTheReservation() throws IOException {
     AtomicBoolean stopFailed = new AtomicBoolean();
     Server stopsBadlyOnce = new Server() {
       @Override
@@ -109,9 +118,14 @@ class OsSandboxedProcessStopFailureTest {
       Throwable thrown = catchThrowable(process::close);
 
       assertThat(thrown)
-          .hasRootCauseMessage("the server did not stop cleanly");
+          .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+              .containsExactly(SandboxResource.PROXY));
+      assertThat(thrown.getSuppressed())
+          .singleElement()
+          .satisfies(suppressed -> assertThat(suppressed)
+              .hasRootCauseMessage("the server did not stop cleanly"));
       assertThat(freeAddresses(proxy.port()))
-          .isEmpty();
+          .containsExactlyElementsOf(HELD_ADDRESSES);
       assertThat(ledger.reservedDescriptors())
           .isPositive();
     } finally {
@@ -129,15 +143,279 @@ class OsSandboxedProcessStopFailureTest {
         Optional.of(URI.create("http://127.0.0.1:9/")), () -> counting(queries));
     try {
       Throwable thrown = catchThrowable(process::close);
-      int atTheThrow = queries.get();
+      final int atTheThrow = queries.get();
       sleep(GUARD_WATCH);
 
       assertThat(thrown)
-          .hasMessage("the kill was refused");
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(thrown.getSuppressed())
+          .extracting(Throwable::getMessage)
+          .containsExactly("the kill was refused");
       assertThat(queries.get())
           .isGreaterThan(atTheThrow);
     } finally {
       process.controlPlaneBindGuard()
+          .ifPresent(SandboxControlPlaneBindGuard::close);
+      proxy.close();
+      reservation.close();
+    }
+  }
+
+  @Test
+  void unconfirmedEndKeepsTheRestartedGuardAndTheConfirmedRerunClosesIt() throws InterruptedException {
+    AtomicInteger queries = new AtomicInteger();
+    AtomicBoolean running = new AtomicBoolean(true);
+    SandboxProxyServer proxy = startProxy();
+    ProxyReservation reservation = reserve();
+    final List<LiveThread> before = WardenThreads.live();
+    MacOsLaunchServices services = TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, running::get));
+    TeardownTestSession session = guarded(services, new UndyingProcess(new IllegalStateException("the kill was refused")), proxy,
+        reservation, new CopyOnWriteArrayList<>(), queries);
+    RecordFlockProbe lease = null;
+    try {
+      lease = RecordFlockProbe.on(session.directory());
+      final String duringTheSession = lease.ownerLock();
+      final Throwable unconfirmed = catchThrowable(session.process()::close);
+      final Optional<SandboxControlPlaneBindGuard> restarted = session.process()
+          .controlPlaneBindGuard();
+      final int beforeTheWatch = queries.get();
+      sleep(GUARD_WATCH);
+      final int afterTheWatch = queries.get();
+      running.set(false);
+      session.process()
+          .close();
+      final int atTheRerun = queries.get();
+      sleep(GUARD_WATCH);
+
+      assertThat(unconfirmed)
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(restarted)
+          .isPresent();
+      assertThat(afterTheWatch)
+          .isGreaterThan(beforeTheWatch);
+      assertThat(queries.get())
+          .isEqualTo(atTheRerun);
+      assertThat(duringTheSession)
+          .isEqualTo("held");
+      assertThat(lease.ownerLock())
+          .isEqualTo("free");
+      assertThat(session.outbox()
+          .awaitDrained(Duration.ofSeconds(10)))
+          .isTrue();
+      assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
+          .isEmpty();
+    } finally {
+      if (lease != null) {
+        lease.close();
+      }
+      catchThrowable(session.process()::close);
+      session.process()
+          .controlPlaneBindGuard()
+          .ifPresent(SandboxControlPlaneBindGuard::close);
+      proxy.close();
+      reservation.close();
+    }
+  }
+
+  @Test
+  void stopThatThrowsOnceWithTheEndConfirmedClosesTheRestartedGuardReleasesTheLeaseAndTearsDownTheOutbox()
+      throws InterruptedException {
+    AtomicInteger queries = new AtomicInteger();
+    List<String> lines = new CopyOnWriteArrayList<>();
+    SandboxProxyServer proxy = startProxy();
+    ProxyReservation reservation = reserve();
+    final List<LiveThread> before = WardenThreads.live();
+    TeardownTestSession session = guarded(TestLaunchServices.stubbed(), new KillRefusedOnceProcess(
+        new IllegalStateException("the kill was refused"), () -> {}), proxy, reservation, lines, queries);
+    RecordFlockProbe lease = null;
+    try {
+      lease = RecordFlockProbe.on(session.directory());
+      final Optional<SandboxControlPlaneBindGuard> launchGuard = session.process()
+          .controlPlaneBindGuard();
+      final String duringTheSession = lease.ownerLock();
+      sleep(GUARD_WATCH);
+      final int beforeTheClose = queries.get();
+
+      session.process()
+          .close();
+      final Optional<SandboxControlPlaneBindGuard> restarted = session.process()
+          .controlPlaneBindGuard();
+      final int atTheClose = queries.get();
+      sleep(GUARD_WATCH);
+
+      assertThat(lines)
+          .filteredOn(line -> line.startsWith("the stop of macOS session"))
+          .singleElement()
+          .asString()
+          .contains("failed, and its end was confirmed", "the kill was refused");
+      assertThat(launchGuard)
+          .isPresent();
+      assertThat(beforeTheClose)
+          .isPositive();
+      assertThat(restarted)
+          .isPresent()
+          .isNotEqualTo(launchGuard);
+      assertThat(queries.get())
+          .isEqualTo(atTheClose);
+      assertThat(duringTheSession)
+          .isEqualTo("held");
+      assertThat(lease.ownerLock())
+          .isEqualTo("free");
+      assertThat(session.outbox()
+          .awaitDrained(Duration.ofSeconds(10)))
+          .isTrue();
+      assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
+          .isEmpty();
+    } finally {
+      if (lease != null) {
+        lease.close();
+      }
+      catchThrowable(session.process()::close);
+      session.process()
+          .controlPlaneBindGuard()
+          .ifPresent(SandboxControlPlaneBindGuard::close);
+      proxy.close();
+      reservation.close();
+    }
+  }
+
+  @Test
+  void unconfirmedRerunWhoseStopSucceedsKeepsTheRestartedGuardAndTheConfirmingCloseClosesIt() throws InterruptedException {
+    AtomicInteger queries = new AtomicInteger();
+    AtomicBoolean running = new AtomicBoolean(true);
+    SandboxProxyServer proxy = startProxy();
+    ProxyReservation reservation = reserve();
+    final List<LiveThread> before = WardenThreads.live();
+    MacOsLaunchServices services = TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, running::get));
+    KillRefusedOnceProcess payload = new KillRefusedOnceProcess(new IllegalStateException("the kill was refused"), () -> {});
+    TeardownTestSession session = guarded(services, payload, proxy, reservation, new CopyOnWriteArrayList<>(), queries);
+    RecordFlockProbe lease = null;
+    try {
+      lease = RecordFlockProbe.on(session.directory());
+      final String duringTheSession = lease.ownerLock();
+      final Throwable first = catchThrowable(session.process()::close);
+      final Optional<SandboxControlPlaneBindGuard> restarted = session.process()
+          .controlPlaneBindGuard();
+      final int afterTheFirstClose = queries.get();
+      sleep(GUARD_WATCH);
+      final int beforeTheSecondClose = queries.get();
+      final Throwable second = catchThrowable(session.process()::close);
+      final int afterTheSecondClose = queries.get();
+      sleep(GUARD_WATCH);
+      final int afterTheSecondWatch = queries.get();
+      running.set(false);
+      session.process()
+          .close();
+      final int afterTheThirdClose = queries.get();
+      sleep(GUARD_WATCH);
+
+      assertThat(first)
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(first.getSuppressed())
+          .extracting(Throwable::getMessage)
+          .containsExactly("the kill was refused");
+      assertThat(beforeTheSecondClose)
+          .isGreaterThan(afterTheFirstClose);
+      assertThat(second)
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(second.getSuppressed())
+          .isEmpty();
+      assertThat(session.process()
+          .isAlive())
+          .isFalse();
+      assertThat(session.process()
+          .controlPlaneBindGuard())
+          .isEqualTo(restarted);
+      assertThat(afterTheSecondWatch)
+          .isGreaterThan(afterTheSecondClose);
+      assertThat(queries.get())
+          .isEqualTo(afterTheThirdClose);
+      assertThat(duringTheSession)
+          .isEqualTo("held");
+      assertThat(lease.ownerLock())
+          .isEqualTo("free");
+      assertThat(session.outbox()
+          .awaitDrained(Duration.ofSeconds(10)))
+          .isTrue();
+      assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
+          .isEmpty();
+    } finally {
+      if (lease != null) {
+        lease.close();
+      }
+      catchThrowable(session.process()::close);
+      session.process()
+          .controlPlaneBindGuard()
+          .ifPresent(SandboxControlPlaneBindGuard::close);
+      proxy.close();
+      reservation.close();
+    }
+  }
+
+  @Test
+  void failedStopAfterThePendingGuardStoppedRunningStartsaNewGuardAndTheConfirmingCloseClosesIt() throws InterruptedException {
+    AtomicInteger queries = new AtomicInteger();
+    AtomicBoolean running = new AtomicBoolean(true);
+    SandboxProxyServer proxy = startProxy();
+    ProxyReservation reservation = reserve();
+    final List<LiveThread> before = WardenThreads.live();
+    MacOsLaunchServices services = TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, running::get));
+    TeardownTestSession session = guarded(services, new UndyingProcess(new IllegalStateException("the kill was refused")), proxy,
+        reservation, new CopyOnWriteArrayList<>(), queries);
+    RecordFlockProbe lease = null;
+    try {
+      lease = RecordFlockProbe.on(session.directory());
+      final Throwable first = catchThrowable(session.process()::close);
+      final Optional<SandboxControlPlaneBindGuard> stopped = session.process()
+          .controlPlaneBindGuard();
+      stopped.ifPresent(SandboxControlPlaneBindGuard::close);
+      final int afterItStopped = queries.get();
+      sleep(GUARD_WATCH);
+      final int beforeTheSecondClose = queries.get();
+      final Throwable second = catchThrowable(session.process()::close);
+      final Optional<SandboxControlPlaneBindGuard> replacement = session.process()
+          .controlPlaneBindGuard();
+      final int afterTheSecondClose = queries.get();
+      sleep(GUARD_WATCH);
+      final int afterTheSecondWatch = queries.get();
+      running.set(false);
+      session.process()
+          .close();
+      final int afterTheThirdClose = queries.get();
+      sleep(GUARD_WATCH);
+
+      assertThat(first)
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(stopped)
+          .isPresent();
+      assertThat(beforeTheSecondClose)
+          .isEqualTo(afterItStopped);
+      assertThat(second)
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(replacement)
+          .isPresent()
+          .isNotEqualTo(stopped);
+      assertThat(afterTheSecondWatch)
+          .isGreaterThan(afterTheSecondClose);
+      assertThat(queries.get())
+          .isEqualTo(afterTheThirdClose);
+      assertThat(lease.ownerLock())
+          .isEqualTo("free");
+      assertThat(session.outbox()
+          .awaitDrained(Duration.ofSeconds(10)))
+          .isTrue();
+      assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
+          .isEmpty();
+    } finally {
+      if (lease != null) {
+        lease.close();
+      }
+      catchThrowable(session.process()::close);
+      session.process()
+          .controlPlaneBindGuard()
           .ifPresent(SandboxControlPlaneBindGuard::close);
       proxy.close();
       reservation.close();
@@ -175,13 +453,18 @@ class OsSandboxedProcessStopFailureTest {
     PortListeners openedInTheStopWindow = port -> listening.get() ? List.of(new PortListener(address)) : List.of();
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
-    OsSandboxedProcess process = new OsSandboxedProcess(payload, new ReservedProxy(proxy, reservation), null,
-        Optional.of(URI.create("http://127.0.0.1:9/")), lines::add, QUICK, () -> openedInTheStopWindow);
+    OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
+        new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
+        SessionOutbox.handedOver(lines::add, QUICK), QUICK,
+        () -> openedInTheStopWindow);
     try {
       Throwable thrown = catchThrowable(process::close);
 
       assertThat(thrown)
-          .hasMessage("the kill was refused");
+          .isInstanceOf(SandboxEndUnconfirmedException.class);
+      assertThat(thrown.getSuppressed())
+          .extracting(Throwable::getMessage)
+          .containsExactly("the kill was refused");
       assertThat(listening.get())
           .isTrue();
       return endsWithin(payload, ENDED_BY_THE_GUARD);
@@ -272,7 +555,7 @@ class OsSandboxedProcessStopFailureTest {
   private Throwable launchWhoseHandOverFails(Path scratch, Supplier<Process> started, List<String> lines) throws IOException {
     StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(started, timeouts -> {
       throw new IllegalStateException("the guard cannot ask who listens");
-    });
+    }, TestPayloadEnds.servicesUnconfirmedWhileRunning());
     OsSandboxedProcessLauncher launcher = OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), lines::add,
         SeatbeltServiceGrants.DECIDED, host, TestHostTools.TRUSTED_FACTS, new ProxyLaunchSettings(InetAddress.getLoopbackAddress(), ledger,
             ProxyPortHold::offLoopbackAddresses));
@@ -280,9 +563,17 @@ class OsSandboxedProcessStopFailureTest {
         .sandboxRoot(scratch.toRealPath())
         .logFile(scratch.resolve("launch.log")
             .toFile())
-        .controlPlaneHint(URI.create("http://127.0.0.1:9/"))
+        .controlPlaneHint(URI.create("http://127.0.0.1:" + freePort() + "/"))
         .build();
     return catchThrowable(() -> launcher.launch(request));
+  }
+
+  private static int freePort() throws IOException {
+    try (ServerSocketChannel probe = ServerSocketChannel.open()) {
+      probe.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+      InetSocketAddress bound = (InetSocketAddress) probe.getLocalAddress();
+      return bound.getPort();
+    }
   }
 
   private OsSandboxedProcess process(Process process, SandboxProxyServer proxy, ProxyReservation reservation) {
@@ -291,8 +582,19 @@ class OsSandboxedProcessStopFailureTest {
 
   private OsSandboxedProcess process(Process process, SandboxProxyServer proxy, ProxyReservation reservation, Optional<URI> controlPlane,
       Supplier<PortListeners> portListeners) {
-    return new OsSandboxedProcess(process, new ReservedProxy(proxy, reservation), null, controlPlane, NoOp::ignore, QUICK,
+    return TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), process,
+        new ReservedProxy(proxy, reservation), null, controlPlane,
+        SessionOutbox.handedOver(NoOp::ignore, QUICK), QUICK,
         portListeners);
+  }
+
+  private static TeardownTestSession guarded(MacOsLaunchServices services, Process payload, SandboxProxyServer proxy,
+      ProxyReservation reservation, List<String> lines, AtomicInteger queries) {
+    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, QUICK);
+    MacOsSessionTeardown teardown = TestSessions.prepared(services, reservation, outbox, QUICK);
+    OsSandboxedProcess process = TestSessions.openPrepared(teardown, payload, proxy, null,
+        Optional.of(URI.create("http://127.0.0.1:9/")), outbox, QUICK, () -> counting(queries));
+    return new TeardownTestSession(process, teardown, teardown.directory(), outbox);
   }
 
   private ProxyReservation reserve() {

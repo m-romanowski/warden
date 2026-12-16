@@ -190,9 +190,9 @@
     <module name="MatchXpath">
       <property name="id" value="mainNestedTypeOwnFile"/>
       <property name="query"
-                value="//*[self::CLASS_DEF or self::INTERFACE_DEF or self::ENUM_DEF or self::ANNOTATION_DEF or self::RECORD_DEF][count(ancestor::*[self::CLASS_DEF or self::INTERFACE_DEF or self::ENUM_DEF or self::ANNOTATION_DEF or self::RECORD_DEF]) &gt; 0]"/>
+                value="//*[self::CLASS_DEF or self::INTERFACE_DEF or self::ENUM_DEF or self::ANNOTATION_DEF or self::RECORD_DEF][count(ancestor::*[self::CLASS_DEF or self::INTERFACE_DEF or self::ENUM_DEF or self::ANNOTATION_DEF or self::RECORD_DEF]) &gt; 0][not(self::CLASS_DEF and ./MODIFIERS/FINAL and ./OBJBLOCK/CTOR_DEF and not(./OBJBLOCK/CTOR_DEF[not(./MODIFIERS/LITERAL_PRIVATE)]))]"/>
       <message key="matchxpath.match"
-               value="Keep abstractions in separate files. Extract nested type declarations into their own files."/>
+               value="Keep abstractions in separate files. Extract nested type declarations into their own files. Only a final class whose constructors are all private may nest, as a witness only its host can build."/>
     </module>
     <module name="MatchXpath">
       <property name="id" value="mainNestedIfGuardClause"/>

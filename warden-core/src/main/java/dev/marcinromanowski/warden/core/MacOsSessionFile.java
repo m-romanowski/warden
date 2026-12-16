@@ -12,6 +12,10 @@ import java.util.Set;
 
 final class MacOsSessionFile {
   private static final Set<PosixFilePermission> MODE = PosixFilePermissions.fromString("rw-------");
+  private static final int FILE_TYPE = 0xF000;
+  private static final int REGULAR_FILE = 0x8000;
+  private static final int PERMISSION_BITS = 0xFFF;
+  private static final int PRIVATE_MODE = 0x180;
 
   private MacOsSessionFile() {}
 
@@ -20,6 +24,16 @@ final class MacOsSessionFile {
     Files.setPosixFilePermissions(path, MODE);
     verifyAttributes(path, true);
     return path;
+  }
+
+  static void verifyStatus(Path path, int mode, int links, int uid, long size, boolean empty) {
+    if (links == 0) {
+      throw new SandboxEstablishmentException("Session ownership file is gone: " + path);
+    }
+    if ((mode & FILE_TYPE) != REGULAR_FILE || (mode & PERMISSION_BITS) != PRIVATE_MODE
+        || !LauncherSessionDirectory.uidMatchesProcess(uid, ProcessUid.current()) || links != 1 || (empty && size != 0)) {
+      throw new SandboxEstablishmentException("Session ownership file must be a private regular file: " + path);
+    }
   }
 
   static void verifyAttributes(Path path, boolean empty) throws IOException {

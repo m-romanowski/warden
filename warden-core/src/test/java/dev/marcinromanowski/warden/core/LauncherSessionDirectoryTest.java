@@ -89,7 +89,8 @@ class LauncherSessionDirectoryTest {
     String previous = System.getProperty("user.name");
     try {
       System.setProperty("user.name", "warden-user-name-is-not-a-principal");
-      try (SessionSocketDirectory directory = LauncherSessionDirectory.create(root, new StubDirectoryAcl())) {
+      try (ClosingDirectory directory = new ClosingDirectory(LauncherSessionDirectory.create(
+          root, new StubDirectoryAcl()))) {
         assertThat(Files.getAttribute(directory.path(), "unix:uid"))
             .isEqualTo(Files.getAttribute(root, "unix:uid"));
       }

@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -231,6 +232,92 @@ class SandboxTimeoutsTest {
   }
 
   @Test
+  void portKeeperTunablesDefaultToTwoSecondsFiftyMillisecondsAndTenSeconds() {
+    SandboxTimeouts defaults = SandboxTimeouts.defaults();
+
+    assertThat(defaults.portKeeperRelease())
+        .isEqualTo(Duration.ofSeconds(2))
+        .isEqualTo(SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE);
+    assertThat(defaults.portKeeperReleasePoll())
+        .isEqualTo(Duration.ofMillis(50))
+        .isEqualTo(SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE_POLL);
+    assertThat(defaults.portKeeperStart())
+        .isEqualTo(Duration.ofSeconds(10))
+        .isEqualTo(SandboxTimeouts.DEFAULT_PORT_KEEPER_START);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("portKeeperTunables")
+  void portKeeperTunableAtEitherEndOfItsRangeIsTakenAndLeavesTheOthersAlone(String name,
+      BiFunction<SandboxTimeouts, Duration, SandboxTimeouts> with, Function<SandboxTimeouts, Duration> read, Duration shortest,
+      Duration longest) {
+    for (Duration end : List.of(shortest, longest)) {
+      SandboxTimeouts settled = with.apply(SandboxTimeouts.defaults(), end);
+
+      assertThat(read.apply(settled))
+          .isEqualTo(end);
+      assertThat(with.apply(settled, read.apply(SandboxTimeouts.defaults())))
+          .isEqualTo(SandboxTimeouts.defaults());
+    }
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("portKeeperTunables")
+  void portKeeperTunableOutsideItsRangeIsRefusedByItsName(String name, BiFunction<SandboxTimeouts, Duration, SandboxTimeouts> with,
+      Function<SandboxTimeouts, Duration> read, Duration shortest, Duration longest) {
+    for (Duration outside : List.of(Duration.ZERO, shortest.minusNanos(1), longest.plusNanos(1), SandboxTimeouts.MAXIMUM)) {
+      assertThatThrownBy(() -> with.apply(SandboxTimeouts.defaults(), outside))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage(name + " must be between " + shortest + " and " + longest);
+    }
+    assertThatThrownBy(() -> with.apply(SandboxTimeouts.defaults(), null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage(name + " must not be null");
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("portKeeperTunables")
+  void everyOtherSettingKeepsThePortKeeperTunable(String name, BiFunction<SandboxTimeouts, Duration, SandboxTimeouts> with,
+      Function<SandboxTimeouts, Duration> read, Duration shortest, Duration longest) {
+    SandboxTimeouts settled = with.apply(SandboxTimeouts.defaults(), shortest);
+
+    assertThat(everyTimeout().map(arguments -> read.apply(((BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) arguments
+            .get()[1])
+            .apply(settled, Duration.ofSeconds(2)))))
+        .containsOnly(shortest);
+    assertThat(read.apply(settled.withDiagnosticsStall(Duration.ofSeconds(2))
+        .withPayloadStart(Duration.ofSeconds(2))
+        .withSetupCeiling(Duration.ofMinutes(2))))
+        .isEqualTo(shortest);
+  }
+
+  static Stream<Arguments> portKeeperTunables() {
+    return Stream.of(
+        Arguments.of("portKeeperRelease", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withPortKeeperRelease,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::portKeeperRelease, Duration.ofMillis(50), Duration.ofMinutes(10)),
+        Arguments.of("portKeeperReleasePoll",
+            (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withPortKeeperReleasePoll,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::portKeeperReleasePoll, Duration.ofMillis(5), Duration.ofMillis(500)),
+        Arguments.of("portKeeperStart", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withPortKeeperStart,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::portKeeperStart, Duration.ofSeconds(1), Duration.ofMinutes(10)),
+        Arguments.of("shutdownWait", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withShutdownWait,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::shutdownWait, Duration.ofSeconds(1), Duration.ofMinutes(2))
+    );
+  }
+
+  @Test
+  void shutdownWaitDefaultsToTenSecondsInsideOneSecondToTwoMinutes() {
+    assertThat(SandboxTimeouts.defaults()
+        .shutdownWait())
+        .isEqualTo(Duration.ofSeconds(10))
+        .isEqualTo(SandboxTimeouts.DEFAULT_SHUTDOWN_WAIT);
+    assertThat(SandboxTimeouts.MINIMUM_SHUTDOWN_WAIT)
+        .isEqualTo(Duration.ofSeconds(1));
+    assertThat(SandboxTimeouts.MAXIMUM_SHUTDOWN_WAIT)
+        .isEqualTo(Duration.ofMinutes(2));
+  }
+
+  @Test
   void payloadStartDefaultsToSixtyThreeSeconds() {
     assertThat(SandboxTimeouts.defaults()
         .payloadStart())
@@ -392,7 +479,11 @@ class SandboxTimeoutsTest {
         timeouts.setupCeiling(),
         timeouts.macOsProfileCheck(),
         timeouts.controlPlanePortWait(),
-        timeouts.diagnosticsStall()
+        timeouts.diagnosticsStall(),
+        timeouts.portKeeperRelease(),
+        timeouts.portKeeperReleasePoll(),
+        timeouts.portKeeperStart(),
+        timeouts.shutdownWait()
     );
   }
 
@@ -529,7 +620,11 @@ class SandboxTimeoutsTest {
         SandboxTimeouts.DEFAULT_SETUP_CEILING,
         SandboxTimeouts.DEFAULT_MAC_OS_PROFILE_CHECK,
         null,
-        SandboxTimeouts.DEFAULT_DIAGNOSTICS_STALL))
+        SandboxTimeouts.DEFAULT_DIAGNOSTICS_STALL,
+        SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE,
+        SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE_POLL,
+        SandboxTimeouts.DEFAULT_PORT_KEEPER_START,
+        SandboxTimeouts.DEFAULT_SHUTDOWN_WAIT))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("controlPlanePortWait must not be null");
   }

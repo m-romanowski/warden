@@ -10,8 +10,6 @@ public enum SandboxEndUnconfirmedReason {
   LABEL_CARRIERS_LEFT,
   /** The launch captured no pid-namespace init, and the session's label scan could not read {@code /proc}. Linux only. */
   NO_INIT_CAPTURED_AND_SCAN_REFUSED,
-  /** The session's last scan still found members that did not end within the close's bound. macOS only. */
-  MEMBERS_NOT_ENDED,
-  /** The session's last scan found processes it could not decide were members or not. macOS only. */
-  MEMBERS_UNDECIDED
+  /** The session's last scan left processes warden could not show ended within the close's bound. macOS only. */
+  MEMBERS_NOT_ENDED
 }

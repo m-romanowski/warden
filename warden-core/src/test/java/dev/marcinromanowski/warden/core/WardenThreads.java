@@ -6,9 +6,12 @@ import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -51,5 +54,15 @@ final class WardenThreads {
         .filter(thread -> !known.contains(thread.tid()))
         .map(LiveThread::name)
         .toList();
+  }
+
+  static List<String> leftSince(List<LiveThread> before, Duration limit) {
+    long deadline = System.nanoTime() + limit.toNanos();
+    List<String> left = since(before);
+    while (!left.isEmpty() && System.nanoTime() - deadline < 0) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      left = since(before);
+    }
+    return left;
   }
 }

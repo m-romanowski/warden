@@ -362,6 +362,10 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     }
   }
 
+  boolean running() {
+    return !executor.isShutdown();
+  }
+
   private void stopAsking() {
     executor.shutdownNow();
   }

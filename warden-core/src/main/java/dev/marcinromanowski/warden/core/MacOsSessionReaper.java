@@ -1,6 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
-import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -13,7 +13,8 @@ final class MacOsSessionReaper {
   private static final int KILL = 9;
   private static final int NO_SUCH_PROCESS = 3;
   private final MacOsProcessAccess kernel;
-  private final MacOsSessionMembership membership;
+  private final MacOsSessionSignature signature;
+  private MacOsSessionMembership membership;
   private final MacOsSessionRoot root;
   private final long deadline;
   private final LongSupplier clock;
@@ -21,8 +22,9 @@ final class MacOsSessionReaper {
   private final List<Integer> signalled = new ArrayList<>();
   private final List<Integer> stale = new ArrayList<>();
   private final List<MacOsProcessSnapshot> retried = new ArrayList<>();
-  private final Set<String> sightings = new LinkedHashSet<>();
+  private final Set<MacOsSighting> sightings = new LinkedHashSet<>();
   private int scans;
+  private int completed;
   private int mismatches;
 
   MacOsSessionReaper(MacOsProcessAccess kernel, MacOsSessionRoot root, MacOsSessionSignature signature, Duration budget) {
@@ -33,41 +35,51 @@ final class MacOsSessionReaper {
       Duration budget, LongSupplier clock) {
     this.kernel = kernel;
     this.root = root;
-    this.membership = new MacOsSessionMembership(kernel, root, signature);
+    this.signature = signature;
     this.clock = clock;
     deadline = clock.getAsLong() + budget.toNanos();
   }
 
-  MacOsSessionReapResult run() {
-    if (!root.bootSession()
-        .equals(kernel.bootSession())) {
-      return new MacOsSessionReapResult(0, 0, 0);
+  MacOsReapOutcome run() {
+    boolean sameBoot;
+    try {
+      sameBoot = root.bootSession()
+          .equals(kernel.bootSession());
+    } catch (RuntimeException unreadable) {
+      return new ReapUnreadable(SandboxEndScanOutcome.unreadable("Cannot read the macOS boot session: " + unreadable.getMessage(),
+          unreadable), List.of(), unreadable);
     }
-    while (scan()) {
-      requireTime();
+    if (!sameBoot) {
+      return new ReapEnded(SandboxEndScanOutcome.empty(), new MacOsSessionReapResult(0, 0, 0));
+    }
+    membership = new MacOsSessionMembership(kernel, root, signature);
+    boolean found = true;
+    while (found) {
+      if (clock.getAsLong() >= deadline) {
+        return deadlineReached();
+      }
+      try {
+        found = scan();
+      } catch (RuntimeException failure) {
+        String reason = failure.getMessage() + (sightings.isEmpty() ? "" : ", after " + sighted());
+        return new ReapUnreadable(SandboxEndScanOutcome.unreadable(reason, failure), sightedPids(), failure);
+      }
+      completed++;
     }
     if (!sightings.isEmpty()) {
-      throw new SandboxEstablishmentException(sighted());
+      return new ReapSighted(SandboxEndScanOutcome.carrying(sightedPids(), sighted()), sightedPids());
     }
-    return new MacOsSessionReapResult(scans, killed.size(), mismatches);
+    return new ReapEnded(SandboxEndScanOutcome.empty(), new MacOsSessionReapResult(scans, killed.size(), mismatches));
   }
 
   private boolean scan() {
-    requireTime();
     scans++;
     signalled.clear();
     stale.clear();
     retried.clear();
     boolean found = false;
-    try {
-      for (int pid : kernel.ownUserProcesses()) {
-        found |= visit(pid);
-      }
-    } catch (RuntimeException failure) {
-      if (sightings.isEmpty()) {
-        throw failure;
-      }
-      throw new SandboxEstablishmentException(failure.getMessage() + ", after " + sighted(), failure);
+    for (int pid : kernel.ownUserProcesses()) {
+      found |= visit(pid);
     }
     return found;
   }
@@ -115,19 +127,36 @@ final class MacOsSessionReaper {
   }
 
   private boolean sight(MacOsProcessSnapshot process, String change) {
-    sightings.add("pid=" + process.pid() + " uniqueId=" + Long.toUnsignedString(process.uniqueId()) + " " + change);
+    sightings.add(new MacOsSighting(process.pid(), process.uniqueId(), change));
     return false;
   }
 
   private String sighted() {
-    return "macOS verified session process " + CappedList.joined(List.copyOf(sightings), ", ");
+    return "macOS verified session process " + CappedList.joined(sightings.stream()
+        .map(MacOsSighting::toString)
+        .toList(), ", ");
   }
 
-  private void requireTime() {
-    if (clock.getAsLong() >= deadline) {
-      throw new SandboxEstablishmentException("macOS session cleanup did not reach an empty session before its deadline"
-          + lastScan() + (sightings.isEmpty() ? "" : ", and " + sighted()));
+  private List<Long> sightedPids() {
+    return sightings.stream()
+        .map(sighting -> (long) sighting.pid())
+        .distinct()
+        .toList();
+  }
+
+  private ReapDeadline deadlineReached() {
+    if (completed == 0) {
+      return new ReapDeadline(SandboxEndScanOutcome.notRun(), sightedPids());
     }
+    Set<Long> left = new LinkedHashSet<>();
+    signalled.forEach(pid -> left.add((long) pid));
+    stale.forEach(pid -> left.add((long) pid));
+    retried.forEach(process -> left.add((long) process.pid()));
+    List<Long> scanned = List.copyOf(left);
+    left.addAll(sightedPids());
+    String reason = "macOS session cleanup did not reach an empty session before its deadline" + lastScan()
+        + (sightings.isEmpty() ? "" : ", and " + sighted());
+    return new ReapDeadline(SandboxEndScanOutcome.carrying(scanned, reason), List.copyOf(left));
   }
 
   private String lastScan() {

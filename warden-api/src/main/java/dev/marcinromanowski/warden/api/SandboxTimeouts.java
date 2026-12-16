@@ -54,6 +54,18 @@ import java.util.Optional;
  *     waits to deliver a line takes over delivery, so a stalled consumer call holds back no other call's lines. It counts only time
  *     spent inside consumer calls and lies between {@link #MINIMUM_DIAGNOSTICS_STALL} and
  *     {@link #MAXIMUM_DIAGNOSTICS_STALL}
+ * @param portKeeperRelease on macOS, how long the release of a session's port keeper, and the cleanup of a refused port
+ *     keeper start, each wait for the keeper and its intermediate process to end once they are signalled, between
+ *     {@link #MINIMUM_PORT_KEEPER_RELEASE} and {@link #MAXIMUM_PORT_KEEPER_RELEASE}
+ * @param portKeeperReleasePoll on macOS, how long each port keeper wait pauses between two reads: the wait for the
+ *     intermediate process at a start, and the release and cleanup waits, between
+ *     {@link #MINIMUM_PORT_KEEPER_RELEASE_POLL} and {@link #MAXIMUM_PORT_KEEPER_RELEASE_POLL}
+ * @param portKeeperStart on macOS, how long a launch waits for the session's port keeper to start and be verified
+ *     before it refuses, between {@link #MINIMUM_PORT_KEEPER_START} and {@link #MAXIMUM_PORT_KEEPER_START}
+ * @param shutdownWait on macOS, warden's shutdown hook returns within the largest {@code shutdownWait} among the
+ *     sessions open when it starts closing them. What is still running then ends with the JVM, and the next launch on
+ *     the same session root reclaims it. It lies between {@link #MINIMUM_SHUTDOWN_WAIT} and
+ *     {@link #MAXIMUM_SHUTDOWN_WAIT}
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
@@ -70,7 +82,11 @@ public record SandboxTimeouts(
     Duration setupCeiling,
     Duration macOsProfileCheck,
     Optional<Duration> controlPlanePortWait,
-    Duration diagnosticsStall
+    Duration diagnosticsStall,
+    Duration portKeeperRelease,
+    Duration portKeeperReleasePoll,
+    Duration portKeeperStart,
+    Duration shutdownWait
 ) {
 
   /**
@@ -113,6 +129,30 @@ public record SandboxTimeouts(
   public static final Duration MINIMUM_DIAGNOSTICS_STALL = Duration.ofSeconds(1);
   /** The longest diagnostics stall bound a caller may set. */
   public static final Duration MAXIMUM_DIAGNOSTICS_STALL = Duration.ofMinutes(10);
+  /** The port keeper release wait used unless overridden, two seconds. */
+  public static final Duration DEFAULT_PORT_KEEPER_RELEASE = Duration.ofSeconds(2);
+  /** The shortest port keeper release wait a caller may set. */
+  public static final Duration MINIMUM_PORT_KEEPER_RELEASE = Duration.ofMillis(50);
+  /** The longest port keeper release wait a caller may set. */
+  public static final Duration MAXIMUM_PORT_KEEPER_RELEASE = Duration.ofMinutes(10);
+  /** The port keeper release poll used unless overridden, fifty milliseconds. */
+  public static final Duration DEFAULT_PORT_KEEPER_RELEASE_POLL = Duration.ofMillis(50);
+  /** The shortest port keeper release poll a caller may set. */
+  public static final Duration MINIMUM_PORT_KEEPER_RELEASE_POLL = Duration.ofMillis(5);
+  /** The longest port keeper release poll a caller may set. */
+  public static final Duration MAXIMUM_PORT_KEEPER_RELEASE_POLL = Duration.ofMillis(500);
+  /** The port keeper start bound used unless overridden, ten seconds. */
+  public static final Duration DEFAULT_PORT_KEEPER_START = Duration.ofSeconds(10);
+  /** The shortest port keeper start bound a caller may set. */
+  public static final Duration MINIMUM_PORT_KEEPER_START = Duration.ofSeconds(1);
+  /** The longest port keeper start bound a caller may set. */
+  public static final Duration MAXIMUM_PORT_KEEPER_START = Duration.ofMinutes(10);
+  /** The shutdown wait used unless overridden. */
+  public static final Duration DEFAULT_SHUTDOWN_WAIT = Duration.ofSeconds(10);
+  /** The shortest shutdown wait a caller may set. */
+  public static final Duration MINIMUM_SHUTDOWN_WAIT = Duration.ofSeconds(1);
+  /** The longest shutdown wait a caller may set. */
+  public static final Duration MAXIMUM_SHUTDOWN_WAIT = Duration.ofMinutes(2);
   /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
   public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
   /**
@@ -144,6 +184,11 @@ public record SandboxTimeouts(
     controlPlanePortWait = Preconditions.nonNull(controlPlanePortWait, "controlPlanePortWait")
         .map(wait -> positive(wait, "controlPlanePortWait"));
     diagnosticsStall = within(diagnosticsStall, "diagnosticsStall", MINIMUM_DIAGNOSTICS_STALL, MAXIMUM_DIAGNOSTICS_STALL);
+    portKeeperRelease = within(portKeeperRelease, "portKeeperRelease", MINIMUM_PORT_KEEPER_RELEASE, MAXIMUM_PORT_KEEPER_RELEASE);
+    portKeeperReleasePoll = within(portKeeperReleasePoll, "portKeeperReleasePoll", MINIMUM_PORT_KEEPER_RELEASE_POLL,
+        MAXIMUM_PORT_KEEPER_RELEASE_POLL);
+    portKeeperStart = within(portKeeperStart, "portKeeperStart", MINIMUM_PORT_KEEPER_START, MAXIMUM_PORT_KEEPER_START);
+    shutdownWait = within(shutdownWait, "shutdownWait", MINIMUM_SHUTDOWN_WAIT, MAXIMUM_SHUTDOWN_WAIT);
   }
 
   /**
@@ -176,7 +221,11 @@ public record SandboxTimeouts(
         DEFAULT_SETUP_CEILING,
         DEFAULT_MAC_OS_PROFILE_CHECK,
         Optional.empty(),
-        DEFAULT_DIAGNOSTICS_STALL
+        DEFAULT_DIAGNOSTICS_STALL,
+        DEFAULT_PORT_KEEPER_RELEASE,
+        DEFAULT_PORT_KEEPER_RELEASE_POLL,
+        DEFAULT_PORT_KEEPER_START,
+        DEFAULT_SHUTDOWN_WAIT
     );
   }
 
@@ -197,7 +246,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -218,7 +271,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -239,7 +296,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -260,7 +321,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -281,7 +346,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -302,7 +371,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -323,7 +396,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -344,7 +421,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -365,7 +446,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -386,7 +471,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -407,7 +496,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -428,7 +521,11 @@ public record SandboxTimeouts(
         timeout,
         macOsProfileCheck,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -449,7 +546,11 @@ public record SandboxTimeouts(
         setupCeiling,
         timeout,
         controlPlanePortWait,
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -470,7 +571,11 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         Optional.of(Preconditions.nonNull(timeout, "controlPlanePortWait")),
-        diagnosticsStall
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
     );
   }
 
@@ -491,6 +596,110 @@ public record SandboxTimeouts(
         setupCeiling,
         macOsProfileCheck,
         controlPlanePortWait,
+        timeout,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
+    );
+  }
+
+  /** Returns a copy with the port keeper release wait replaced. */
+  public SandboxTimeouts withPortKeeperRelease(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        controlPlanePortWait,
+        diagnosticsStall,
+        timeout,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait
+    );
+  }
+
+  /** Returns a copy with the port keeper release poll replaced. */
+  public SandboxTimeouts withPortKeeperReleasePoll(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        controlPlanePortWait,
+        diagnosticsStall,
+        portKeeperRelease,
+        timeout,
+        portKeeperStart,
+        shutdownWait
+    );
+  }
+
+  /** Returns a copy with the port keeper start bound replaced. */
+  public SandboxTimeouts withPortKeeperStart(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        controlPlanePortWait,
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        timeout,
+        shutdownWait
+    );
+  }
+
+  /** Returns a copy with the shutdown wait replaced. */
+  public SandboxTimeouts withShutdownWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        controlPlanePortWait,
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
         timeout
     );
   }

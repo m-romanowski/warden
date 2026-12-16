@@ -20,15 +20,19 @@ import java.util.concurrent.CyclicBarrier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+@EnabledOnOs(OS.MAC)
 class MacOsSessionRecordTest {
 
   private static final SandboxTimeouts TIMEOUTS = SandboxTimeouts.defaults()
-      .withGracefulShutdown(Duration.ofSeconds(7));
-  private static final MacOsKeeperRecord KEEPER = new MacOsKeeperRecord(4711, 501, 90_001, 3,
+      .withGracefulShutdown(Duration.ofSeconds(7))
+      .withShutdownWait(Duration.ofSeconds(3));
+  private static final MacOsPortKeeperRecord PORT_KEEPER = new MacOsPortKeeperRecord(4711, 501, 90_001, 3,
       UUID.fromString("0e1d2c3b-4a59-6877-8695-a4b3c2d1e0f9"));
 
   @TempDir
@@ -45,11 +49,11 @@ class MacOsSessionRecordTest {
 
   @AfterEach
   void releaseTheSession() {
-    owner.release();
+    TestSessions.release(owner);
   }
 
   @Test
-  void creationImageCarriesTheNonceTheReapAndTheHoldersOwnCloseBoundsWithPortsPendingAndNoKeeper() throws Exception {
+  void creationImageCarriesTheNonceTheReapAndTheHoldersOwnCloseBoundsWithPortsPendingAndNoPortKeeper() throws Exception {
     MacOsSessionMetadata written = onDisk();
 
     assertThat(written.version())
@@ -59,13 +63,14 @@ class MacOsSessionRecordTest {
             .matches("[0-9a-f]{32}"));
     assertThat(written.bounds())
         .contains(new MacOsSessionBounds(Duration.ofSeconds(7), ControlPlanePortWait.gracefulClose(TIMEOUTS),
-            ControlPlanePortWait.hookClose(TIMEOUTS)));
+            Duration.ofSeconds(3)));
     assertThat(written.ports())
         .isEmpty();
-    assertThat(written.keeper())
+    assertThat(written.portKeeper())
         .isEmpty();
     assertThat(lines())
-        .contains("ports pending", "reap 7000", "keeper -");
+        .contains("ports pending", "reap 7000", "bounds " + ControlPlanePortWait.gracefulClose(TIMEOUTS)
+            .toMillis() + " 3000", "port-keeper -");
   }
 
   @Test
@@ -89,15 +94,15 @@ class MacOsSessionRecordTest {
   }
 
   @Test
-  void secondPortsAndSecondKeeperAreRefusedAndLeaveTheRecordAsItWas() throws Exception {
+  void secondPortsAndSecondPortKeeperAreRefusedAndLeaveTheRecordAsItWas() throws Exception {
     owner.withPorts(new MacOsSessionPorts(41_001, OptionalInt.empty()));
-    owner.withKeeper(KEEPER);
+    owner.withPortKeeper(PORT_KEEPER);
     byte[] before = Files.readAllBytes(record());
 
     assertThatThrownBy(() -> owner.withPorts(new MacOsSessionPorts(41_003, OptionalInt.empty())))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageEndingWith("are already recorded");
-    assertThatThrownBy(() -> owner.withKeeper(KEEPER))
+    assertThatThrownBy(() -> owner.withPortKeeper(PORT_KEEPER))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageEndingWith("is already recorded");
     assertThat(Files.readAllBytes(record()))
@@ -110,15 +115,15 @@ class MacOsSessionRecordTest {
 
     owner.withPorts(new MacOsSessionPorts(41_001, OptionalInt.of(41_002)));
     owner.enroll(42);
-    owner.withKeeper(KEEPER);
+    owner.withPortKeeper(PORT_KEEPER);
     MacOsSessionMetadata edited = onDisk();
 
     assertThat(edited.nonce())
         .isEqualTo(created.nonce());
     assertThat(edited.bounds())
         .isEqualTo(created.bounds());
-    assertThat(edited.keeper())
-        .contains(KEEPER);
+    assertThat(edited.portKeeper())
+        .contains(PORT_KEEPER);
     assertThat(edited.root())
         .isPresent();
     assertThat(Files.size(record()))
@@ -131,7 +136,7 @@ class MacOsSessionRecordTest {
     CountDownLatch done = new CountDownLatch(3);
     List<Throwable> failures = new CopyOnWriteArrayList<>();
     List<Runnable> edits = List.of(() -> owner.withPorts(new MacOsSessionPorts(41_001, OptionalInt.of(41_002))),
-        () -> owner.withKeeper(KEEPER), () -> owner.enroll(42));
+        () -> owner.withPortKeeper(PORT_KEEPER), () -> owner.enroll(42));
     for (Runnable edit : edits) {
       Thread.ofPlatform()
           .start(() -> {
@@ -152,8 +157,8 @@ class MacOsSessionRecordTest {
         .isEmpty();
     assertThat(written.ports())
         .contains(new MacOsSessionPorts(41_001, OptionalInt.of(41_002)));
-    assertThat(written.keeper())
-        .contains(KEEPER);
+    assertThat(written.portKeeper())
+        .contains(PORT_KEEPER);
     assertThat(written.root())
         .isPresent();
     assertThat(written)
@@ -161,7 +166,7 @@ class MacOsSessionRecordTest {
   }
 
   @Test
-  void versionOneRecordIsReadAsKeeperlessWithUnknownPorts() throws Exception {
+  void versionOneRecordIsReadAsPortKeeperlessWithUnknownPorts() throws Exception {
     MacOsSessionMetadata current = owner.metadata();
     StringBuilder text = new StringBuilder("warden-seatbelt-session-v1\nactive\n-\n-\n");
     for (int index = 0; index < MacOsSessionSignature.BITS; index++) {
@@ -183,7 +188,7 @@ class MacOsSessionRecordTest {
         .isEqualTo(1);
     assertThat(decoded.ports())
         .isEmpty();
-    assertThat(decoded.keeper())
+    assertThat(decoded.portKeeper())
         .isEmpty();
     assertThat(decoded.nonce())
         .isEmpty();
@@ -193,7 +198,7 @@ class MacOsSessionRecordTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"ports P 041001 L none", "ports P 0 L none", "ports P 65536 L none", "ports P 41001 L 0",
-      "ports P 41001", "ports  pending", "reap 07000", "keeper", "nonce 0123"})
+      "ports P 41001", "ports  pending", "reap 07000", "port-keeper", "nonce 0123"})
   void lineOutsideItsStrictFormIsRefused(String malformed) throws Exception {
     String text = new String(owner.metadata()
         .image(), StandardCharsets.UTF_8);

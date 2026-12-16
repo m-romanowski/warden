@@ -96,13 +96,13 @@ class SandboxEndUnconfirmedExceptionTest {
         .boxed()
         .toList();
 
-    SandboxEndUnconfirmedException undecided = new SandboxEndUnconfirmedException("0123456789abcdef0123456789abcdef", 1000, -1,
-        SandboxEndUnconfirmedReason.MEMBERS_UNDECIDED, SandboxEndScanOutcome.carrying(left.subList(0, 3), "three undecided"),
+    SandboxEndUnconfirmedException notEnded = new SandboxEndUnconfirmedException("0123456789abcdef0123456789abcdef", 1000, -1,
+        SandboxEndUnconfirmedReason.MEMBERS_NOT_ENDED, SandboxEndScanOutcome.carrying(left.subList(0, 3), "three not ended"),
         left);
 
-    assertThat(undecided.pids())
+    assertThat(notEnded.pids())
         .isEqualTo(left);
-    assertThat(undecided.getMessage())
+    assertThat(notEnded.getMessage())
         .endsWith("pids left [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015,"
             + " 1016, and 24 more]");
   }

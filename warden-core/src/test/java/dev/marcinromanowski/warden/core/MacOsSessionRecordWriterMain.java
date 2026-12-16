@@ -26,8 +26,7 @@ final class MacOsSessionRecordWriterMain {
     pending.write(lease);
     Files.writeString(Path.of(args[2]), "writing " + directory + "\n", StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     long write = 0;
-    while (lease.channel()
-        .isOpen()) {
+    while (lease.held()) {
       MacOsSessionMetadata next = write++ % 2 == 0 ? bound : pending;
       next.write(lease);
     }

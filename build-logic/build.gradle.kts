@@ -20,6 +20,10 @@ val fixtureGroovyLibraries: Configuration by configurations.creating {
   isCanBeConsumed = false
 }
 
+val fixtureCheckstyleLibraries: Configuration by configurations.creating {
+  isCanBeConsumed = false
+}
+
 dependencies {
   implementation(project(":kernel-guard"))
   implementation(project(":assertion-check"))
@@ -37,6 +41,7 @@ dependencies {
   fixtureKotlinCompiler(kotlin("compiler-embeddable", embeddedKotlinVersion))
   fixtureKotlinLibraries(kotlin("stdlib", embeddedKotlinVersion))
   fixtureGroovyLibraries("org.apache.groovy:groovy:${groovy.lang.GroovySystem.getVersion()}")
+  fixtureCheckstyleLibraries(libs.checkstyle)
 }
 
 abstract class FixtureLibraries : CommandLineArgumentProvider {
@@ -64,6 +69,7 @@ tasks.named<Test>("test") {
       "fixture.kotlin.compiler" to fixtureKotlinCompiler,
       "fixture.kotlin.libraries" to fixtureKotlinLibraries,
       "fixture.groovy.libraries" to fixtureGroovyLibraries,
+      "fixture.checkstyle.libraries" to fixtureCheckstyleLibraries,
   ).forEach { (name, configuration) ->
     jvmArgumentProviders.add(
         objects.newInstance<FixtureLibraries>().apply {
@@ -76,6 +82,12 @@ tasks.named<Test>("test") {
       objects.newInstance<FixtureLibraries>().apply {
         property.set("fixture.assertion.script")
         libraries.from(layout.projectDirectory.file("gradle/assertion-descriptions.gradle.kts"))
+      },
+  )
+  jvmArgumentProviders.add(
+      objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.checkstyle.config")
+        libraries.from(layout.projectDirectory.file("../checkstyle/checkstyle.xml"))
       },
   )
 }

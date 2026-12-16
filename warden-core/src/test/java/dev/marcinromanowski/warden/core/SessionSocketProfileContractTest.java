@@ -135,7 +135,7 @@ class SessionSocketProfileContractTest {
           .toString())
           .isEqualTo(real.toString());
     } finally {
-      directory.close();
+      TestSessions.deleteOwnerless(directory.path());
     }
   }
 }

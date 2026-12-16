@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
@@ -164,7 +165,7 @@ class OsSandboxedProcessLauncherReleaseTest {
         .sandboxRoot(scratch)
         .logFile(scratch.resolve("launch.log")
             .toFile())
-        .controlPlaneHint(URI.create("http://127.0.0.1:4555"))
+        .controlPlaneHint(URI.create("http://127.0.0.1:" + SandboxedPayloadRows.freePort()))
         .build();
     OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(message -> {
       if (message.startsWith("proxy stopped") || message.startsWith("macOS session cleanup")) {
@@ -316,7 +317,7 @@ class OsSandboxedProcessLauncherReleaseTest {
         .sandboxRoot(scratch)
         .logFile(scratch.resolve("launch.log")
             .toFile())
-        .controlPlaneHint(URI.create("http://127.0.0.1:4555"))
+        .controlPlaneHint(URI.create("http://127.0.0.1:" + SandboxedPayloadRows.freePort()))
         .build();
     Set<String> profilesBefore = profiles();
     OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(diagnostics::add,
@@ -623,7 +624,8 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void releaseWhoseProcessDestroyFailsRemovesTheProfileAndKeepsTheProxy(@TempDir Path scratchParameter) throws IOException {
+  void releaseWhoseProcessDestroyFailsIsUnconfirmedRemovesTheProfileAndKeepsTheProxy(@TempDir Path scratchParameter)
+      throws IOException {
     Path scratch = scratchParameter.toRealPath();
     List<Integer> ports = new ArrayList<>();
     IllegalStateException startedFailure = new IllegalStateException("diagnostics failed after the start");
@@ -637,13 +639,17 @@ class OsSandboxedProcessLauncherReleaseTest {
       if (message.startsWith("sandboxed process started")) {
         throw startedFailure;
       }
-    }, new StubSeatbeltLaunchHost(() -> new ForcedStubProcess(Optional.of(destroyFailure), true)));
+    }, new StubSeatbeltLaunchHost(() -> new UndyingProcess(destroyFailure), TestHostTools::netstat,
+        TestPayloadEnds.servicesUnconfirmedWhileRunning()));
 
     Throwable thrown = catchThrowable(() -> launcher.launch(request(scratch)));
 
     assertThat(thrown)
-        .isSameAs(startedFailure)
-        .hasSuppressedException(destroyFailure);
+        .isSameAs(startedFailure);
+    assertThat(thrown.getSuppressed())
+        .singleElement()
+        .isInstanceOfSatisfying(SandboxEndUnconfirmedException.class, unconfirmed -> assertThat(unconfirmed)
+            .hasSuppressedException(destroyFailure));
     assertThat(profiles())
         .isEqualTo(profilesBefore);
     assertThat(ports)
@@ -952,6 +958,39 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
+  void unfinishedCloseKeepsOneDrainerThatDeliversTheRerunsLinesAndEndsWhenTheRerunReleasesTheLease(@TempDir Path scratchParameter)
+      throws Exception {
+    Path scratch = scratchParameter.toRealPath();
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(delivered::add, new StubSeatbeltLaunchHost(
+        () -> new MacOsSessionProcess(new StubProcess(), signal -> false), TestHostTools::netstat, TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedFor(end, 1))));
+    final List<LiveThread> before = WardenThreads.live();
+    SandboxedProcess launched = launcher.launch(request(scratch));
+
+    final Throwable unfinished = catchThrowable(launched::close);
+    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(200));
+    final List<String> afterTheUnfinishedClose = WardenThreads.since(before);
+    final int linesBeforeTheRerun = delivered.size();
+    launched.close();
+    long deadline = System.nanoTime() + LAUNCH_BOUND.toNanos();
+    List<String> left = WardenThreads.since(before);
+    while (!left.isEmpty() && System.nanoTime() < deadline) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      left = WardenThreads.since(before);
+    }
+
+    assertThat(unfinished)
+        .isInstanceOf(SandboxEndUnconfirmedException.class);
+    assertThat(afterTheUnfinishedClose)
+        .containsOnlyOnce("warden-session-diagnostics");
+    assertThat(delivered.subList(linesBeforeTheRerun, delivered.size()))
+        .anyMatch(line -> line.startsWith("macOS session cleanup scans="));
+    assertThat(left)
+        .isEmpty();
+  }
+
+  @Test
   void sweepOfMoreRecordsThanTheEventBackstopKeepsEverySweepLine(@TempDir Path scratchParameter) throws IOException {
     Path root = scratchParameter.toRealPath()
         .resolve("root");
@@ -1070,8 +1109,8 @@ class OsSandboxedProcessLauncherReleaseTest {
     SessionOutbox outbox = SessionOutbox.handedOver(diagnostics, SandboxTimeouts.defaults());
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
-    return OsSandboxedProcess.inSession(direct, TestReservations.unbudgeted(proxy), new SeatbeltSessionFiles(profile,
-        Optional.empty()), Optional.empty(), outbox, SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
+    return TestSessions.open(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), outbox,
+        SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 
   static SandboxLaunchRequest requestTooLargeForTheProfileAsText(Path scratch) {
@@ -1084,38 +1123,80 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void failureAfterTheStartWhoseStopThrowsStillEndsTheRunningPayloadThroughTheSessionCleanup(@TempDir Path scratchParameter)
-      throws IOException {
+  void failureAfterTheStartWhoseStopThrowsEndsTheRunningPayloadThroughTheReapAndReportsTheStopAsaLine(
+      @TempDir Path scratchParameter
+  ) throws IOException {
     RunningSessionMember payload = new RunningSessionMember(false);
     IllegalStateException stopFailure = new IllegalStateException("the started process refused its KILL");
+    List<String> lines = new CopyOnWriteArrayList<>();
+    AtomicReference<RecordFlockProbe> lease = new AtomicReference<>();
+    AtomicReference<String> duringTheLaunch = new AtomicReference<>();
+    final List<LiveThread> before = WardenThreads.live();
 
-    Throwable thrown = failedAfterTheStart(scratchParameter.toRealPath(), payload, stopFailure);
+    Throwable thrown;
+    try {
+      thrown = failedAfterTheStart(scratchParameter.toRealPath(), payload, stopFailure, lines, sessions -> {
+        RecordFlockProbe probe = RecordFlockProbe.on(onlySessionUnder(sessions));
+        lease.set(probe);
+        duringTheLaunch.set(probe.ownerLock());
+      });
 
-    assertThat(thrown)
-        .isInstanceOf(SandboxLaunchInterruptedException.class)
-        .hasSuppressedException(stopFailure);
-    assertThat(payload.alive())
-        .isFalse();
+      assertThat(thrown)
+          .isInstanceOf(SandboxLaunchInterruptedException.class)
+          .hasNoSuppressedExceptions();
+      assertThat(lines)
+          .filteredOn(line -> line.startsWith("the stop of macOS session"))
+          .singleElement()
+          .asString()
+          .endsWith(stopFailure.toString());
+      assertThat(payload.alive())
+          .isFalse();
+      assertThat(duringTheLaunch.get())
+          .isEqualTo("held");
+      assertThat(lease.get()
+          .ownerLock())
+          .isEqualTo("free");
+      assertThat(WardenThreads.leftSince(before, LAUNCH_BOUND))
+          .isEmpty();
+    } finally {
+      Optional.ofNullable(lease.get())
+          .ifPresent(RecordFlockProbe::close);
+    }
+  }
+
+  private static Path onlySessionUnder(Path sessions) {
+    try (Stream<Path> entries = Files.list(sessions.resolve(LauncherSessionDirectory.NAME))) {
+      List<Path> found = entries.filter(Files::isDirectory)
+          .toList();
+      assertThat(found)
+          .hasSize(1);
+      return found.getFirst();
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
   }
 
   @Test
-  void failureAfterTheStartWhoseStopThrowsCarriesTheSessionCleanupsFailureOnTheStopsFailure(@TempDir Path scratchParameter)
+  void failureAfterTheStartWhoseStopThrowsAndWhoseReapCannotEndaMemberIsUnconfirmedCarryingTheStopsFailure(@TempDir Path scratchParameter)
       throws IOException {
     RunningSessionMember payload = new RunningSessionMember(true);
     IllegalStateException stopFailure = new IllegalStateException("the started process refused its KILL");
     Set<Path> sharedBefore = entriesUnder(TestLaunchServices.sessionRoot());
 
-    Throwable thrown = failedAfterTheStart(scratchParameter.toRealPath(), payload, stopFailure);
+    Throwable thrown = failedAfterTheStart(scratchParameter.toRealPath(), payload, stopFailure, new CopyOnWriteArrayList<>(),
+        _ -> {});
 
     assertThat(entriesUnder(TestLaunchServices.sessionRoot()))
         .isEqualTo(sharedBefore);
     assertThat(thrown.getSuppressed())
-        .containsExactly(stopFailure);
-    assertThat(stopFailure.getSuppressed())
         .singleElement()
-        .satisfies(cleanup -> assertThat(cleanup)
-            .hasMessageContaining("pid=" + RunningSessionMember.MEMBER)
-            .hasMessageContaining("refused its KILL with errno=1"));
+        .isInstanceOfSatisfying(SandboxEndUnconfirmedException.class, unconfirmed -> {
+          assertThat(unconfirmed.pids())
+              .containsExactly((long) RunningSessionMember.MEMBER);
+          assertThat(unconfirmed)
+              .hasMessageContaining("refused its KILL with errno=1")
+              .hasSuppressedException(stopFailure);
+        });
     assertThat(payload.kills())
         .isPositive();
   }
@@ -1126,12 +1207,15 @@ class OsSandboxedProcessLauncherReleaseTest {
     }
   }
 
-  private static Throwable failedAfterTheStart(Path scratch, RunningSessionMember payload, RuntimeException stopFailure)
-      throws IOException {
+  private static Throwable failedAfterTheStart(Path scratch, RunningSessionMember payload, RuntimeException stopFailure,
+      List<String> lines, Consumer<Path> atTheStart) throws IOException {
+    Path sessions = Files.createDirectory(scratch.resolve("sessions"));
     MacOsLaunchServices services = new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), () -> payload,
-        Optional.of(Files.createDirectory(scratch.resolve("sessions"))), UnaryOperator.identity());
-    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new StubSeatbeltLaunchHost((_, enrollRoot) -> {
+        Optional.of(sessions), UnaryOperator.identity())
+        .portKeepers(TestPortKeepers::scripted);
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(lines::add, new StubSeatbeltLaunchHost((_, enrollRoot) -> {
       enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
+      atTheStart.accept(sessions);
       Thread.currentThread()
           .interrupt();
       return new ForcedStubProcess(Optional.of(stopFailure), true);

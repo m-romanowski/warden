@@ -133,7 +133,8 @@ class SessionSocketDirectoryVerificationEnforcementTest {
     Path parent = operatingSystem.resolve(LauncherSessionDirectory.NAME);
     boolean existed = Files.exists(parent);
     try {
-      try (SessionSocketDirectory directory = LauncherSessionDirectory.create(operatingSystem, new MacOsDirectoryAcl())) {
+      try (ClosingDirectory directory = new ClosingDirectory(LauncherSessionDirectory.create(
+          operatingSystem, new MacOsDirectoryAcl()))) {
         assertThat(new MacOsDirectoryAcl()
             .hasEntries(directory.path()))
             .isFalse();

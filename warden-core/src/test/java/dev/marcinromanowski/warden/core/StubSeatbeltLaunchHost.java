@@ -19,10 +19,15 @@ final class StubSeatbeltLaunchHost implements SeatbeltLaunchHost {
   }
 
   StubSeatbeltLaunchHost(Supplier<Process> process, Function<SandboxTimeouts, PortListeners> portListeners) {
+    this(process, portListeners, TestLaunchServices.stubbed());
+  }
+
+  StubSeatbeltLaunchHost(Supplier<Process> process, Function<SandboxTimeouts, PortListeners> portListeners,
+      MacOsLaunchServices services) {
     this((_, enrollRoot) -> {
       enrollRoot.accept(TestLaunchServices.ENROLLED_ROOT);
       return process.get();
-    }, portListeners, TestLaunchServices.stubbed());
+    }, portListeners, services);
   }
 
   StubSeatbeltLaunchHost(StubSeatbeltStart start, Function<SandboxTimeouts, PortListeners> portListeners,

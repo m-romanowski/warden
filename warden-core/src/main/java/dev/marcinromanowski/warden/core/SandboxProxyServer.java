@@ -47,6 +47,7 @@ final class SandboxProxyServer implements AutoCloseable {
   private final AddressRuleResolver lookups;
   private final SessionBudget budget;
   private final List<AutoCloseable> closedAfter = new CopyOnWriteArrayList<>();
+  private volatile ProxyPortHold portHold;
   private volatile boolean stopped;
 
   private SandboxProxyServer(
@@ -169,7 +170,7 @@ final class SandboxProxyServer implements AutoCloseable {
     SandboxProxyServer proxy = new SandboxProxyServer(
         server, ProxyListener.tcp(connector.getLocalPort(), held.held()), lines, diagnostics, decisions, lookups, budget
     );
-    proxy.closesAlso(held);
+    proxy.holdsPortsThrough(held);
     return started(proxy);
   }
 
@@ -384,6 +385,18 @@ final class SandboxProxyServer implements AutoCloseable {
 
   void closesAlso(AutoCloseable resource) {
     closedAfter.add(Preconditions.nonNull(resource, "resource"));
+  }
+
+  private void holdsPortsThrough(ProxyPortHold held) {
+    portHold = held;
+    closesAlso(held);
+  }
+
+  SessionHolds adoptHolds() {
+    if (portHold == null) {
+      throw new IllegalStateException("This sandbox proxy holds no port for a session to adopt");
+    }
+    return portHold.adopt();
   }
 
   SessionBudget budget() {

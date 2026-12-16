@@ -3,7 +3,9 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,6 +26,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class SessionSocketTerminalEnforcementTest {
   @TempDir
   Path temporary;
+
+  private final NativePortKeeperKernel kernel = NativePortKeeperKernel.open();
 
   @ParameterizedTest
   @CsvSource({
@@ -180,9 +184,12 @@ class SessionSocketTerminalEnforcementTest {
   }
 
   @AfterEach
-  void releaseOnlyTheSessionNamedByThisFixturesManifest() throws Exception {
+  void sweepTheRootOfTheSessionNamedByThisFixturesManifest() throws Exception {
     Path manifest = temporary.resolve("session-directory");
     if (!Files.exists(manifest)) {
+      sweep(DarwinUserTemporaryDirectory.of(DarwinUserTemporaryDirectory.GETCONF, SandboxTimeouts.defaults()
+          .privilegedCommand())
+          .resolve(LauncherSessionDirectory.NAME));
       return;
     }
     Path directory = Path.of(Files.readString(manifest)
@@ -195,7 +202,7 @@ class SessionSocketTerminalEnforcementTest {
         .matches("ws-[a-z0-9]{13}");
     assertThat(Files.isSymbolicLink(directory))
         .isFalse();
-    boolean ordinaryCloseLeftDirectory = Files.exists(temporary.resolve("closed")) && Files.exists(directory);
+    final boolean ordinaryCloseLeftDirectory = Files.exists(temporary.resolve("closed")) && Files.exists(directory);
     try (var profiles = Files.list(directory.getParent())) {
       for (Path profile : profiles.filter(path -> path.getFileName()
           .toString()
@@ -208,26 +215,74 @@ class SessionSocketTerminalEnforcementTest {
         }
       }
     }
-    if (Files.exists(directory)) {
-      try (var contents = Files.walk(directory)) {
-        for (Path path : contents.sorted(java.util.Comparator.reverseOrder())
-            .toList()) {
-          Files.delete(path);
-        }
-      }
-    }
+    sweep(directory.getParent());
+    System.out.println("terminal row sweep left " + directory + " " + Files.exists(directory));
     assertThat(ordinaryCloseLeftDirectory)
         .isFalse();
+  }
+
+  private static void sweep(Path parent) {
+    if (Files.isDirectory(parent)) {
+      MacOsSessionStore.sweep(parent, MacOsLaunchServices.defaults(), SandboxTimeouts.defaults(), line -> System.out.println(
+          "terminal row sweep: " + line));
+    }
   }
 
   @RepeatedTest(20)
   void normalJvmExitWithoutCloseReturnsTerminalModesBeforeThePrompt() throws Exception {
     exerciseInheritedTerminal("exit-no-close");
+    assertThatTheSessionLeftNoPortKeeper();
+  }
+
+  @RepeatedTest(20)
+  void exitWhileaConsumerCloseRunsStillReturnsTerminalModesBeforeThePrompt() throws Exception {
+    exerciseInheritedTerminal(SessionSocketTerminalMain.EXIT_WHILE_CLOSING);
+    String running = Files.readString(temporary.resolve("close-running-at-exit"));
+    System.out.println("RT close running at the exit " + running + ", before " + Files.readString(temporary.resolve("before"))
+        .strip() + ", after " + Files.readString(temporary.resolve("after"))
+        .strip() + ", close failure " + (Files.exists(temporary.resolve("close-failure"))
+        ? Files.readString(temporary.resolve("close-failure")) : "none"));
+
+    assertThat(running)
+        .isEqualTo("true");
+    System.out.println("RT carriers of the keeper's nonce once the JVM is gone " + carriersOfTheSessionsKeeper());
   }
 
   @RepeatedTest(20)
   void jvmSigtermWithoutCloseReturnsTerminalModesBeforeThePrompt() throws Exception {
     exerciseInheritedTerminal("term-no-close");
+    assertThatTheSessionLeftNoPortKeeper();
+  }
+
+  private void assertThatTheSessionLeftNoPortKeeper() throws IOException {
+    String[] keeper = Files.readString(temporary.resolve("keeper-nonce"))
+        .strip()
+        .split(" ");
+    String aliveBeforeTheExit = Files.readString(temporary.resolve("keeper-alive"))
+        .strip();
+    List<Integer> carriers = carriersOfTheSessionsKeeper();
+    System.out.println("terminal row keeper " + keeper[1] + " alive before the exit " + aliveBeforeTheExit
+        + ", carriers of its nonce once the JVM is gone " + carriers);
+
+    assertThat(Integer.parseInt(keeper[1]))
+        .isGreaterThan(1);
+    assertThat(aliveBeforeTheExit)
+        .isEqualTo("true");
+    assertThat(carriers)
+        .isEmpty();
+  }
+
+  private List<Integer> carriersOfTheSessionsKeeper() throws IOException {
+    String nonce = Files.readString(temporary.resolve("keeper-nonce"))
+        .strip()
+        .split(" ")[0];
+    return kernel.ownUserProcesses()
+        .stream()
+        .filter(pid -> kernel.command(pid)
+            .filter(command -> command.arguments()
+                .contains(nonce))
+            .isPresent())
+        .toList();
   }
 
   @Test
