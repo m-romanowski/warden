@@ -91,8 +91,8 @@ class SessionSocketLaunchInterruptTest {
         + " port=" + listening + " P="
         + children(parent.resolve(LauncherSessionDirectory.NAME)));
 
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
     assertThat(refusal[0].getSuppressed())
         .isEmpty();
     assertThat(flag)
@@ -130,8 +130,8 @@ class SessionSocketLaunchInterruptTest {
           .isTrue();
       assertThat(payload.graceful)
           .isEqualTo(point.equals("after-check") ? 0 : 1);
-      assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-          .isEmpty();
+      assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+          .containsExactly(TestSessionRoots.ROOT_LOCK);
     } finally {
       Thread.interrupted();
     }

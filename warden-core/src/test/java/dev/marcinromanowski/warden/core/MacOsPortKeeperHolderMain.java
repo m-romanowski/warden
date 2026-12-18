@@ -15,11 +15,11 @@ final class MacOsPortKeeperHolderMain {
 
   public static void main(String[] args) throws Exception {
     DirectoryAcl acl = new MacOsDirectoryAcl();
-    Path directory = LauncherSessionDirectory.create(Path.of(args[0]), acl)
+    Path directory = TestSessionRoots.newSession(Path.of(args[0]), acl)
         .path();
     SandboxTimeouts timeouts = SandboxTimeouts.defaults();
     SessionOutbox outbox = SessionOutbox.handedOver(System.out::println, timeouts);
-    MacOsSessionOwner owner = MacOsSessionOwner.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
+    MacOsSessionOwner owner = TestOwners.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
         System.out::println);
     FfmHoldSocketBinding binding = FfmHoldSocketBinding.link();
     int own = Math.toIntExact(ProcessHandle.current()

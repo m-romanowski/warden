@@ -27,9 +27,115 @@ import java.util.stream.Stream;
 final class MacOsLaunchHolderMain {
 
   static final String LAUNCHED = "launched";
+  static final String SURVIVOR_SLEEP = "survivor-sleep";
+  static final String SURVIVOR_IGNORING = "survivor-ignoring";
+  static final String SURVIVOR_SETSID = "survivor-setsid";
+  static final String ROOT_PID = "root.pid";
+  static final String CHILD_PID = "child.pid";
+  static final String SETSID_SCRIPT = "setsid.pl";
+  static final String SETSID_CHILD = "use POSIX (); $SIG{HUP} = $SIG{TERM} = $SIG{INT} = 'IGNORE'; my $child = fork();"
+      + " die \"fork: $!\" unless defined $child; exit 0 if $child; POSIX::setsid() or die \"setsid: $!\";"
+      + " open(my $out, '>', 'child.pid.partial') or die; print $out $$; close($out); rename('child.pid.partial', 'child.pid')"
+      + " or die; sleep 600";
+  static final String SURVIVOR_CONNECTS = "survivor-connects";
+  static final String SURVIVOR_CHAIN = "survivor-chain";
+  static final String FILLS_ITS_SOCKET_DIRECTORY = "fills-its-socket-directory";
+  static final String CONNECTS_SCRIPT = "connects.pl";
+  static final String CHAIN_SCRIPT = "chain.pl";
+  static final String FILL_SCRIPT = "fill.pl";
+  static final String CHAIN_STARTED = "chain.started";
+  static final String CHAIN_STOP = "chain.stop";
+  static final String CHAIN_BEAT = "chain.beat";
+  static final String FILLED = "filled";
+  static final int FILL_COUNT = 4096;
+  static final String CONNECTS_CHILD =
+      """
+      use POSIX ();
+      use Socket;
+      $SIG{HUP} = $SIG{TERM} = $SIG{INT} = 'IGNORE';
+      sub publish {
+        my ($name, $text) = @_;
+        open(my $out, '>', "$name.partial") or die "open $name: $!";
+        print $out $text;
+        close($out);
+        rename("$name.partial", $name) or die "rename $name: $!";
+      }
+      my $child = fork();
+      die "fork: $!" unless defined $child;
+      exit 0 if $child;
+      POSIX::setsid() or die "setsid: $!";
+      publish('child.pid', $$);
+      my $end = time + 600;
+      while (time < $end) {
+        for my $request (glob('connect-*.port')) {
+          open(my $in, '<', $request) or next;
+          my $port = <$in>;
+          close($in);
+          unlink($request) or next;
+          chomp($port);
+          socket(my $client, PF_INET, SOCK_STREAM, 0) or die "socket: $!";
+          my $answer = connect($client, pack_sockaddr_in($port, inet_aton('127.0.0.1'))) ? 0 : $! + 0;
+          close($client);
+          (my $name = $request) =~ s/\\.port\\z/.answer/;
+          publish($name, $answer);
+        }
+        select(undef, undef, undef, 0.01);
+      }
+      """;
+  static final String CHAIN_CHILD =
+      """
+      use POSIX ();
+      $SIG{HUP} = $SIG{TERM} = $SIG{INT} = 'IGNORE';
+      my $child = fork();
+      die "fork: $!" unless defined $child;
+      exit 0 if $child;
+      POSIX::setsid() or die "setsid: $!";
+      open(my $out, '>', 'chain.started.partial') or die "open: $!";
+      print $out $$;
+      close($out);
+      rename('chain.started.partial', 'chain.started') or die "rename: $!";
+      my $hop = 0;
+      my $end = time + 300;
+      while (time < $end && !-e 'chain.stop') {
+        select(undef, undef, undef, 0.001);
+        my $next = fork();
+        next unless defined $next;
+        exit 0 if $next;
+        POSIX::setsid();
+        $hop++;
+        next if $hop % 10;
+        open(my $beat, '>', "chain.beat.$$") or next;
+        print $beat $hop;
+        close($beat);
+        rename("chain.beat.$$", 'chain.beat');
+      }
+      """;
+  static final String FILL_PAYLOAD =
+      """
+      use Socket;
+      my ($count) = @ARGV;
+      my $directory = $ENV{WARDEN_SOCKET_DIR} or die "no WARDEN_SOCKET_DIR";
+      opendir(my $workspace, '.') or die "opendir: $!";
+      my $bound = 0;
+      my $failure = 'none';
+      chdir($directory) or $failure = "chdir: $!";
+      for my $index (1 .. ($failure eq 'none' ? $count : 0)) {
+        socket(my $server, PF_UNIX, SOCK_STREAM, 0) or do { $failure = "socket $index: $!"; last };
+        bind($server, pack_sockaddr_un("f$index")) or do { $failure = "bind $index: $!"; last };
+        close($server);
+        $bound++;
+      }
+      chdir($workspace) or die "chdir back: $!";
+      open(my $out, '>', 'filled.partial') or die "open: $!";
+      print $out "$bound\\n$failure\\n";
+      close($out);
+      rename('filled.partial', 'filled') or die "rename: $!";
+      exec('/bin/sleep', '600');
+      """;
   static final String KILLED_BEFORE_THE_LINE = "killed-before-the-line";
   static final String RETIRED_KEEPER = "retired-keeper";
   static final String CLOSES = "closes";
+  static final String UNCONFIRMED_ONCE = "unconfirmed-once";
   static final String HALTS_IN_THE_STOP = "halts-in-the-stop";
   static final String HALTS_AFTER_THE_CONFIRM = "halts-after-the-confirm";
   static final String HALTS_AFTER_THE_KEEPER_KILL = "halts-after-the-keeper-kill";
@@ -98,6 +204,7 @@ final class MacOsLaunchHolderMain {
       case EXITS_WHILE_A_CLOSE_STICKS -> services.payloadEnds(end -> new StickingPayloadEnd(end, root.resolve(STUCK)));
       case SINK_EXITS_IN_A_CLOSE, SINK_EXITS_ON_A_HOOK_LINE -> services.payloadEnds(StopFailingPayloadEnd::new);
       case SINK_EXITS_ON_A_PROXY_LINE -> services.payloadEnds(end -> new PausingPayloadEnd(end, PROXY_LINE_WINDOW));
+      case UNCONFIRMED_ONCE -> services.payloadEnds(end -> TestPayloadEnds.unconfirmedFor(end, 1));
       default -> services;
     };
     OsSandboxedProcessLauncher launcher = OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), sink(root, mode),
@@ -106,7 +213,8 @@ final class MacOsLaunchHolderMain {
     SandboxedProcess payload = launcher.launch(requestOf(root, mode, controlPlane));
     Path session = onlySession(root);
     write(protocol, "ready " + session + " " + payload.pid());
-    if (mode.equals(LAUNCHED) || mode.equals(KILLED_BEFORE_THE_LINE) || mode.equals(TERMINATED)) {
+    if (mode.equals(LAUNCHED) || mode.equals(KILLED_BEFORE_THE_LINE) || mode.equals(TERMINATED) || mode.startsWith("survivor-")
+        || mode.equals(FILLS_ITS_SOCKET_DIRECTORY)) {
       parkForever();
     }
     keeper.set(keeperOf(session));
@@ -122,6 +230,7 @@ final class MacOsLaunchHolderMain {
         exit(root);
       }
       case LAUNCHES_IN_A_HOOK_WITH_A_SESSION -> launchInaHookAndExit(root, launcher, root.resolve(HOOK_LAUNCH + "-protocol"));
+      case UNCONFIRMED_ONCE -> write(root.resolve(CLOSED), CLOSED + " " + closedOnce(payload));
       case SINK_EXITS_IN_A_CLOSE -> {
         exiting = true;
         payload.close();
@@ -133,6 +242,16 @@ final class MacOsLaunchHolderMain {
       }
     }
     parkForever();
+  }
+
+  private static String closedOnce(SandboxedProcess payload) {
+    try {
+      payload.close();
+      return "returned";
+    } catch (RuntimeException unconfirmed) {
+      return unconfirmed.getClass()
+          .getSimpleName();
+    }
   }
 
   private static void exit(Path root) {
@@ -166,6 +285,13 @@ final class MacOsLaunchHolderMain {
       case SINK_EXITS_ON_A_PROXY_LINE -> request(root, controlPlane, "while :; do /usr/bin/curl -s -o /dev/null http://denied.invalid/;"
           + " /bin/sleep 0.05; done", shortlyWaited());
       case EMBEDDED_PROCESS_EXITS -> embedded(root, controlPlane);
+      case SURVIVOR_SLEEP -> request(root, controlPlane, "echo $$ > " + ROOT_PID + " && exec /bin/sleep 600", SandboxTimeouts.defaults());
+      case SURVIVOR_IGNORING -> request(root, controlPlane, "trap '' HUP TERM INT && echo $$ > " + ROOT_PID + " && exec /bin/sleep 600",
+          SandboxTimeouts.defaults());
+      case SURVIVOR_SETSID -> scripted(root, controlPlane, SETSID_SCRIPT, SETSID_CHILD, "");
+      case SURVIVOR_CONNECTS -> scripted(root, controlPlane, CONNECTS_SCRIPT, CONNECTS_CHILD, "");
+      case SURVIVOR_CHAIN -> scripted(root, controlPlane, CHAIN_SCRIPT, CHAIN_CHILD, "");
+      case FILLS_ITS_SOCKET_DIRECTORY -> scripted(root, controlPlane, FILL_SCRIPT, FILL_PAYLOAD, " " + FILL_COUNT);
       case EXITS_WITH_A_TERM_IGNORING_PAYLOAD -> request(root, controlPlane, "trap '' TERM; exec /bin/sleep 600", shortlyWaited()
           .withGracefulShutdown(LONG_GRACE));
       case EXITS, TERMINATED, EXITS_WHILE_A_CLOSE_STICKS, LAUNCHES_IN_A_HOOK_WITH_A_SESSION, SINK_EXITS_IN_A_CLOSE,
@@ -173,6 +299,14 @@ final class MacOsLaunchHolderMain {
           request(root, controlPlane, "exec /bin/sleep 600", shortlyWaited());
       default -> request(root, controlPlane);
     };
+  }
+
+  private static SandboxLaunchRequest scripted(Path root, int controlPlane, String name, String script, String arguments)
+      throws IOException {
+    Path workspace = Files.createDirectories(root.resolve("workspace"));
+    Files.writeString(workspace.resolve(name), script);
+    return request(root, controlPlane, "echo $$ > " + ROOT_PID + " && exec /usr/bin/perl " + name + arguments,
+        SandboxTimeouts.defaults());
   }
 
   private static SandboxTimeouts shortlyWaited() {
@@ -300,9 +434,9 @@ final class MacOsLaunchHolderMain {
   private static Path retiredWithItsKeeper(Path root) throws IOException {
     DirectoryAcl acl = new MacOsDirectoryAcl();
     SandboxTimeouts timeouts = SandboxTimeouts.defaults();
-    Path directory = LauncherSessionDirectory.create(root, acl)
+    Path directory = TestSessionRoots.newSession(root, acl)
         .path();
-    MacOsSessionOwner owner = MacOsSessionOwner.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
+    MacOsSessionOwner owner = TestOwners.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
         System.out::println);
     ProxyPortHold hold = ProxyPortHold.open(SandboxProxyServer.newServer(), InetAddress.getLoopbackAddress(),
         SandboxProxyServer.connectionFactory(), IDLE_TIMEOUT_MILLIS);

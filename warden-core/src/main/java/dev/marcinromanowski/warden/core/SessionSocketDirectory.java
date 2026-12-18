@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -96,6 +97,7 @@ final class SessionSocketDirectory {
         """
         (deny file-write* (require-all (subpath %2$s) (require-not %1$s)))
         (deny %3$s (require-all (subpath %2$s) (require-not %1$s)))
+        (deny %4$s (subpath %2$s))
         (allow network-bind (local unix-socket %1$s))
         (allow network-outbound (remote unix-socket %1$s))
         (deny file-write-create (require-all (vnode-type SOCKET) (require-not %1$s)))
@@ -106,7 +108,7 @@ final class SessionSocketDirectory {
         (deny file-write-acl file-write-mode file-write-flags file-write-owner %1$s)
         """
             .formatted(subpath, SbplString.literal(directory.getParent()
-                .toString()), SPECIFIC_WRITES);
+                .toString()), SPECIFIC_WRITES, SeatbeltFilePlace.DENIED_LINKS);
     StringBuilder locks = new StringBuilder();
     for (Path ancestor = directory; ancestor != null; ancestor = ancestor.getParent()) {
       String literal = "(literal " + SbplString.literal(ancestor.toString()) + ")";
@@ -130,13 +132,53 @@ final class SessionSocketDirectory {
     return grant + locks + monitorReadGuard;
   }
 
+  static void disown(MacOsSessionTeardown.PortsReleased proof) {
+    Objects.requireNonNull(proof, "proof")
+        .target()
+        .owner()
+        .removeOwnershipFiles();
+  }
+
   static void delete(MacOsSessionTeardown.PortsReleased proof) {
     MacOsSessionTarget target = Objects.requireNonNull(proof, "proof")
         .target();
     deleteTree(target.directory(), target.owner());
   }
 
+  static void deleteAbandoned(Path path, Consumer<Path> beforeEachDelete) throws IOException {
+    Files.walkFileTree(path, new SimpleFileVisitor<>() {
+      @Override
+      public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+        beforeEachDelete.accept(file);
+        Files.deleteIfExists(file);
+        return FileVisitResult.CONTINUE;
+      }
+
+      @Override
+      public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+        if (failure instanceof NoSuchFileException) {
+          return FileVisitResult.CONTINUE;
+        }
+        throw failure;
+      }
+
+      @Override
+      public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException {
+        if (failure != null && !(failure instanceof NoSuchFileException)) {
+          throw failure;
+        }
+        beforeEachDelete.accept(directory);
+        Files.deleteIfExists(directory);
+        return FileVisitResult.CONTINUE;
+      }
+    });
+  }
+
   private static void deleteTree(Path path, MacOsSessionOwner owner) {
+    deleteTree(path, owner, _ -> {});
+  }
+
+  static void deleteTree(Path path, MacOsSessionOwner owner, Consumer<Path> beforeEachDelete) {
     if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       return;
     }
@@ -145,14 +187,23 @@ final class SessionSocketDirectory {
         @Override
         public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
           if (owner == null || !owner.ownershipFile(file)) {
+            beforeEachDelete.accept(file);
             Files.deleteIfExists(file);
           }
           return FileVisitResult.CONTINUE;
         }
 
         @Override
+        public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+          if (failure instanceof NoSuchFileException) {
+            return FileVisitResult.CONTINUE;
+          }
+          throw failure;
+        }
+
+        @Override
         public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException {
-          if (failure != null) {
+          if (failure != null && !(failure instanceof NoSuchFileException)) {
             throw failure;
           }
           if (owner != null && directory.equals(path)) {

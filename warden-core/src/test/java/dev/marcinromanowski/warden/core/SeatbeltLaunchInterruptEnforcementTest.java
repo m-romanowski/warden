@@ -9,14 +9,12 @@ import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.UnaryOperator;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -90,8 +88,8 @@ class SeatbeltLaunchInterruptEnforcementTest {
             : "so warden released what the launch built and let no payload go");
     assertThat(kept)
         .isTrue();
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
     assertThat(started.get() < 0 || ProcessHandle.of(started.get())
         .map(ProcessHandle::isAlive)
         .orElse(false))
@@ -116,12 +114,4 @@ class SeatbeltLaunchInterruptEnforcementTest {
         .contains(point);
   }
 
-  private static List<Path> children(Path directory) throws IOException {
-    if (!Files.isDirectory(directory)) {
-      return List.of();
-    }
-    try (Stream<Path> listed = Files.list(directory)) {
-      return listed.toList();
-    }
-  }
 }

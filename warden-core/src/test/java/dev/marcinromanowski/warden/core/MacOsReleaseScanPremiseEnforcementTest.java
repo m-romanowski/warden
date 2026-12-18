@@ -306,7 +306,7 @@ class MacOsReleaseScanPremiseEnforcementTest {
   }
 
   private void startKeeper() throws IOException {
-    owner = MacOsSessionOwner.create(LauncherSessionDirectory.create(temporary.toRealPath(), new MacOsDirectoryAcl())
+    owner = TestOwners.create(TestSessionRoots.newSession(temporary.toRealPath(), new MacOsDirectoryAcl())
         .path(), new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, TIMEOUTS, lines::add);
     hold = binding.open(false);
     assertThat(hold)

@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -40,9 +41,16 @@ class MacOsTeardownPolicyTest {
       "java/util/Map", "java/lang/Iterable", "java/util/Optional");
 
   @Test
-  void onlyTheOwnerItsMetadataAndTheLeaseItselfNameTheLease() throws Exception {
+  void onlyTheOwnerItsMetadataTheLeaseItselfAndItsMemberlessAcquireResultNameTheLease() throws Exception {
+    List<ClassModel> mainClasses = classes(main());
+
     assertThat(outerNamesOf(main(), entry -> namesClass(entry, MacOsSessionLease.class)))
-        .containsExactlyInAnyOrder("MacOsSessionLease", "MacOsSessionMetadata", "MacOsSessionOwner");
+        .containsExactlyInAnyOrder("MacOsSessionLease", "MacOsLeaseAcquire", "MacOsSessionMetadata", "MacOsSessionOwner");
+    assertThat(membersOfTheSealedTypeAndItsResults(mainClasses, MacOsLeaseAcquire.class))
+        .containsExactlyInAnyOrder("MacOsSessionLease$Gone#<init>()V private", "MacOsSessionLease$Busy#<init>()V private",
+            "MacOsSessionLease$Acquired#<init>(L" + PACKAGE + "MacOsSessionLease;)V private",
+            "MacOsSessionLease$Acquired#lease L" + PACKAGE + "MacOsSessionLease; private",
+            "MacOsSessionLease$Acquired#lease()L" + PACKAGE + "MacOsSessionLease; package");
   }
 
   @Test
@@ -128,6 +136,51 @@ class MacOsTeardownPolicyTest {
         .map(MacOsTeardownPolicyTest::outerName)
         .distinct()
         .toList();
+  }
+
+  private static List<String> membersOfTheSealedTypeAndItsResults(List<ClassModel> models, Class<?> sealed) {
+    ClassModel sealedModel = models.stream()
+        .filter(model -> model.thisClass()
+            .asInternalName()
+            .equals(internal(sealed)))
+        .findFirst()
+        .orElseThrow();
+    List<String> owners = new ArrayList<>(List.of(internal(sealed)));
+    sealedModel.findAttribute(Attributes.permittedSubclasses())
+        .orElseThrow()
+        .permittedSubclasses()
+        .forEach(permitted -> owners.add(permitted.asInternalName()));
+    List<String> members = new ArrayList<>();
+    for (ClassModel model : models) {
+      String owner = model.thisClass()
+          .asInternalName();
+      if (!owners.contains(owner)) {
+        continue;
+      }
+      String simple = owner.substring(owner.lastIndexOf('/') + 1);
+      for (FieldModel field : model.fields()) {
+        members.add(simple + "#" + field.fieldName()
+            .stringValue() + " " + field.fieldType()
+            .stringValue() + " " + access(field.flags()
+            .flags()));
+      }
+      for (MethodModel method : model.methods()) {
+        members.add(simple + "#" + method.methodName()
+            .stringValue() + method.methodType()
+            .stringValue() + " " + access(method.flags()
+            .flags()));
+      }
+    }
+    return members;
+  }
+
+  private static String access(Set<AccessFlag> flags) {
+    return Stream.of(AccessFlag.PUBLIC, AccessFlag.PROTECTED, AccessFlag.PRIVATE)
+        .filter(flags::contains)
+        .map(flag -> flag.name()
+            .toLowerCase(Locale.ROOT))
+        .findFirst()
+        .orElse("package");
   }
 
   private static List<String> nonPrivateMethods(List<ClassModel> models, Class<?> type) {

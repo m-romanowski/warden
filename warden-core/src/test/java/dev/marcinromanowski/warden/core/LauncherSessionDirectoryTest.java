@@ -89,7 +89,7 @@ class LauncherSessionDirectoryTest {
     String previous = System.getProperty("user.name");
     try {
       System.setProperty("user.name", "warden-user-name-is-not-a-principal");
-      try (ClosingDirectory directory = new ClosingDirectory(LauncherSessionDirectory.create(
+      try (ClosingDirectory directory = new ClosingDirectory(TestSessionRoots.newSession(
           root, new StubDirectoryAcl()))) {
         assertThat(Files.getAttribute(directory.path(), "unix:uid"))
             .isEqualTo(Files.getAttribute(root, "unix:uid"));
@@ -121,7 +121,7 @@ class LauncherSessionDirectoryTest {
       }
     };
 
-    assertThatThrownBy(() -> LauncherSessionDirectory.create(root, acl))
+    assertThatThrownBy(() -> TestSessionRoots.newSession(root, acl))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("no longer has its verified parent");
     try (var entries = Files.list(target)) {
@@ -170,7 +170,7 @@ class LauncherSessionDirectoryTest {
       }
     };
 
-    assertThatThrownBy(() -> LauncherSessionDirectory.create(root, acl))
+    assertThatThrownBy(() -> TestSessionRoots.newSession(root, acl))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("mode 0700");
     assertThat(created)

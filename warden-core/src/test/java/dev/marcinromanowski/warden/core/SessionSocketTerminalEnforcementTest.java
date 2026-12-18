@@ -223,7 +223,7 @@ class SessionSocketTerminalEnforcementTest {
 
   private static void sweep(Path parent) {
     if (Files.isDirectory(parent)) {
-      MacOsSessionStore.sweep(parent, MacOsLaunchServices.defaults(), SandboxTimeouts.defaults(), line -> System.out.println(
+      TestSweeps.sweep(parent, MacOsLaunchServices.defaults(), SandboxTimeouts.defaults(), line -> System.out.println(
           "terminal row sweep: " + line));
     }
   }

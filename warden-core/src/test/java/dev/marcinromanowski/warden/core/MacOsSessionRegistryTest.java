@@ -133,7 +133,10 @@ class MacOsSessionRegistryTest {
       started = System.nanoTime();
       hook.start();
       whileHeld = awaitBlocked(hook);
-      LockSupport.parkNanos(started + REGISTRY_HELD.toNanos() - System.nanoTime());
+      long heldUntil = started + REGISTRY_HELD.toNanos();
+      while (heldUntil - System.nanoTime() > 0) {
+        LockSupport.parkNanos(heldUntil - System.nanoTime());
+      }
     }
     hook.join(Duration.ofSeconds(20));
     Duration took = Duration.ofNanos(System.nanoTime() - started);

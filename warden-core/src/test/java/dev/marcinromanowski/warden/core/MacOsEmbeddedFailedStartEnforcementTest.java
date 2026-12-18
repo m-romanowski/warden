@@ -26,7 +26,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -99,8 +98,8 @@ class MacOsEmbeddedFailedStartEnforcementTest {
           .isTrue();
       assertThat(payloadEnded)
           .isTrue();
-      assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-          .isEmpty();
+      assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+          .containsExactly(TestSessionRoots.ROOT_LOCK);
       Path child = work.resolve("child.pid");
       if (Files.exists(child)) {
         assertThat(ProcessHandle.of(Long.parseLong(Files.readString(child)
@@ -279,12 +278,4 @@ class MacOsEmbeddedFailedStartEnforcementTest {
     }
   }
 
-  private static List<Path> children(Path directory) throws IOException {
-    if (!Files.isDirectory(directory)) {
-      return List.of();
-    }
-    try (Stream<Path> listed = Files.list(directory)) {
-      return listed.toList();
-    }
-  }
 }

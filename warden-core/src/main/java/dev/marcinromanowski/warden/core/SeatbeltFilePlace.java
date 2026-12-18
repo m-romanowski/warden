@@ -10,7 +10,7 @@ record SeatbeltFilePlace(Path directory, LaunchingUser user) {
   static final String DENIED_WRITES = "file-write* file-write-acl file-write-create file-write-data file-write-flags"
       + " file-write-mode file-write-mount file-write-owner file-write-setugid file-write-times file-write-unlink file-write-unmount"
       + " file-write-xattr";
-  private static final String DENIED_LINKS = "file-link file-clone";
+  static final String DENIED_LINKS = "file-link file-clone";
   private static final String DENIED_READS = "file-read-data file-read-xattr";
   private static final String DENIED_PLACE_CHANGES = "file-write-acl file-write-flags file-write-mode file-write-owner"
       + " file-write-setugid";

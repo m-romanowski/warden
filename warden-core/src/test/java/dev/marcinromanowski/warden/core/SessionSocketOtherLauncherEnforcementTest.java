@@ -80,7 +80,7 @@ class SessionSocketOtherLauncherEnforcementTest {
       }
     }
     if (!sharedParentExisted && Files.exists(sharedParent)) {
-      Files.delete(sharedParent);
+      TestSessionRoots.removeRoot(sharedParent);
     }
     for (Path scratch : scratches.values()) {
       TestProcesses.run(List.of("/usr/bin/chflags", "-R", "nouchg", scratch.toString()));
@@ -93,8 +93,20 @@ class SessionSocketOtherLauncherEnforcementTest {
         }
       }
     }
-    assertThat(childrenOf(sharedParent))
-        .isEqualTo(sharedParentBefore);
+    assertThat(besideTheRootLock(childrenOf(sharedParent)))
+        .isEqualTo(besideTheRootLock(sharedParentBefore));
+    if (Files.exists(sharedParent.resolve(MacOsSessionRootLock.FILE_NAME), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      assertThat(TestSessionRoots.entries(sharedParent))
+          .contains(TestSessionRoots.ROOT_LOCK);
+    }
+  }
+
+  private static List<Path> besideTheRootLock(List<Path> entries) {
+    return entries.stream()
+        .filter(entry -> !entry.getFileName()
+            .toString()
+            .equals(MacOsSessionRootLock.FILE_NAME))
+        .toList();
   }
 
   private static List<Path> childrenOf(Path directory) throws IOException {

@@ -83,8 +83,8 @@ class OsSandboxedProcessLauncherWiringTest {
       assertThat(check.waitedNanos)
           .containsExactly(timeout.toNanos());
     }
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
     assertThat(payload.isAlive())
         .isFalse();
   }
@@ -116,8 +116,8 @@ class OsSandboxedProcessLauncherWiringTest {
         .isEqualTo(1);
     assertThat(payload.isAlive())
         .isFalse();
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
   }
 
   @Test
@@ -133,8 +133,8 @@ class OsSandboxedProcessLauncherWiringTest {
     assertThatThrownBy(() -> launcher.launch(request()
         .build()))
         .isSameAs(refusal);
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
   }
 
   @ParameterizedTest
@@ -152,7 +152,7 @@ class OsSandboxedProcessLauncherWiringTest {
           .isTrue();
     }
     Path protectedDirectory = parent.resolve(LauncherSessionDirectory.NAME);
-    Files.delete(protectedDirectory);
+    TestSessionRoots.removeRoot(protectedDirectory);
     switch (replacement) {
       case "symlink" -> Files.createSymbolicLink(protectedDirectory, temporary);
       case "file" -> Files.createFile(protectedDirectory);
@@ -171,7 +171,7 @@ class OsSandboxedProcessLauncherWiringTest {
   void launchReclaimsAnAbandonedSessionBeforeItsProxyBindsItsPort() throws Exception {
     Path parent = Files.createDirectory(temporary.resolve("launcher"))
         .toRealPath();
-    SessionSocketDirectory abandoned = LauncherSessionDirectory.create(parent, new StubDirectoryAcl());
+    SessionSocketDirectory abandoned = TestSessionRoots.newSession(parent, new StubDirectoryAcl());
     TestSessions.abandoned(abandoned.path(), SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofSeconds(1)), Optional.empty(), true);
     List<String> diagnostics = new CopyOnWriteArrayList<>();
@@ -217,12 +217,6 @@ class OsSandboxedProcessLauncherWiringTest {
         .workingDirectory(temporary.toFile())
         .logFile(temporary.resolve("launch.log")
             .toFile());
-  }
-
-  private static List<Path> children(Path parent) throws IOException {
-    try (var children = Files.list(parent)) {
-      return children.toList();
-    }
   }
 
   private static void fail(Throwable refusal) {

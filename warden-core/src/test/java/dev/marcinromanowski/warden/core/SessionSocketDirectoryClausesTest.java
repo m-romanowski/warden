@@ -30,8 +30,12 @@ class SessionSocketDirectoryClausesTest {
     List<SbplForm> forms = forms(SessionSocketDirectory.clauses(directory));
 
     assertThat(forms)
-        .hasSize(12 + 3 * 4);
-    assertThat(forms.subList(3, 11))
+        .hasSize(13 + 3 * 4);
+    assertThat(forms.get(3)
+        .strings())
+        .containsExactly(directory.getParent()
+            .toString());
+    assertThat(forms.subList(4, 12))
         .allSatisfy(form -> assertThat(form.strings())
             .containsOnly(directory.toString()));
     assertThat(forms.getFirst()
@@ -44,10 +48,10 @@ class SessionSocketDirectoryClausesTest {
     List<String> ancestors = List.of(directory.toString(), directory.getParent()
         .toString(), "/review", "/");
     for (int index = 0; index < ancestors.size(); index++) {
-      assertThat(forms.get(11 + 3 * index)
+      assertThat(forms.get(12 + 3 * index)
           .strings())
           .containsExactly(ancestors.get(index));
-      assertThat(forms.get(12 + 3 * index)
+      assertThat(forms.get(13 + 3 * index)
           .strings())
           .containsExactly(ancestors.get(index));
     }

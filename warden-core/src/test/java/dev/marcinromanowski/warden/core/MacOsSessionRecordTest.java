@@ -43,8 +43,8 @@ class MacOsSessionRecordTest {
 
   @BeforeEach
   void createTheSession() {
-    directory = LauncherSessionDirectory.create(temporary, new StubDirectoryAcl());
-    owner = MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
+    directory = TestSessionRoots.newSession(temporary, new StubDirectoryAcl());
+    owner = TestOwners.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
   }
 
   @AfterEach
@@ -62,14 +62,14 @@ class MacOsSessionRecordTest {
         .hasValueSatisfying(nonce -> assertThat(nonce)
             .matches("[0-9a-f]{32}"));
     assertThat(written.bounds())
-        .contains(new MacOsSessionBounds(Duration.ofSeconds(7), ControlPlanePortWait.gracefulClose(TIMEOUTS),
+        .contains(new MacOsSessionBounds(Duration.ofSeconds(7), MacOsCloseBounds.gracefulClose(TIMEOUTS),
             Duration.ofSeconds(3)));
     assertThat(written.ports())
         .isEmpty();
     assertThat(written.portKeeper())
         .isEmpty();
     assertThat(lines())
-        .contains("ports pending", "reap 7000", "bounds " + ControlPlanePortWait.gracefulClose(TIMEOUTS)
+        .contains("ports pending", "reap 7000", "bounds " + MacOsCloseBounds.gracefulClose(TIMEOUTS)
             .toMillis() + " 3000", "port-keeper -");
   }
 

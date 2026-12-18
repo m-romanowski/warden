@@ -1,9 +1,9 @@
 package dev.marcinromanowski.warden.core;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -30,11 +30,11 @@ class MacOsStatLayoutTest {
 
   @Test
   @EnabledOnOs(OS.MAC)
-  void leaseOnThisMacReadsTheDirectory() {
+  void leaseOnThisMacReadsTheDirectory() throws IOException {
     Path missing = scratch.resolve("missing");
 
-    assertThatThrownBy(() -> MacOsSessionLease.acquire(missing, CurrentPlatform.current()))
-        .isInstanceOf(NoSuchFileException.class);
+    assertThat(MacOsSessionLease.acquire(missing, CurrentPlatform.current()))
+        .isInstanceOf(MacOsSessionLease.Gone.class);
   }
 
   @Test

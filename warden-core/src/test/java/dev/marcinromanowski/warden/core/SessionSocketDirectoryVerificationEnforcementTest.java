@@ -56,7 +56,7 @@ class SessionSocketDirectoryVerificationEnforcementTest {
         .isZero();
     Path parent = root.resolve(LauncherSessionDirectory.NAME);
 
-    assertThatThrownBy(() -> LauncherSessionDirectory.create(root, new MacOsDirectoryAcl()))
+    assertThatThrownBy(() -> TestSessionRoots.newSession(root, new MacOsDirectoryAcl()))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("no ACL entries");
     assertThat(Files.getPosixFilePermissions(parent))
@@ -118,7 +118,7 @@ class SessionSocketDirectoryVerificationEnforcementTest {
       children.add(child);
     };
 
-    assertThatThrownBy(() -> LauncherSessionDirectory.create(root, acl))
+    assertThatThrownBy(() -> TestSessionRoots.newSession(root, acl))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("no ACL entries");
     assertThat(children)
@@ -133,7 +133,7 @@ class SessionSocketDirectoryVerificationEnforcementTest {
     Path parent = operatingSystem.resolve(LauncherSessionDirectory.NAME);
     boolean existed = Files.exists(parent);
     try {
-      try (ClosingDirectory directory = new ClosingDirectory(LauncherSessionDirectory.create(
+      try (ClosingDirectory directory = new ClosingDirectory(TestSessionRoots.newSession(
           operatingSystem, new MacOsDirectoryAcl()))) {
         assertThat(new MacOsDirectoryAcl()
             .hasEntries(directory.path()))

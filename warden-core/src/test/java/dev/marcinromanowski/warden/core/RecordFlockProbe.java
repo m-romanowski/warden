@@ -20,7 +20,7 @@ final class RecordFlockProbe implements AutoCloseable {
     int descriptor;
     try (Arena arena = Arena.ofConfined()) {
       descriptor = ErrnoCalls.call(MacOsLeaseCalls.OPEN, arena, () -> {}, arena.allocateFrom(record.toString()),
-          O_RDONLY | MacOsSessionLease.O_NOFOLLOW | MacOsSessionLease.O_CLOEXEC);
+          O_RDONLY | MacOsSessionLease.O_NOFOLLOW | MacOsSessionLease.O_CLOEXEC, 0);
     }
     if (descriptor < 0) {
       throw new IllegalStateException("cannot open the session record " + record + ", errno " + -descriptor);

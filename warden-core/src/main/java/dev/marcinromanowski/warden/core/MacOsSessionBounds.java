@@ -6,7 +6,7 @@ import java.time.Duration;
 record MacOsSessionBounds(Duration reap, Duration gracefulClose, Duration hookClose) {
 
   static MacOsSessionBounds of(SandboxTimeouts timeouts) {
-    return new MacOsSessionBounds(ControlPlanePortWait.reap(timeouts), ControlPlanePortWait.gracefulClose(timeouts),
-        ControlPlanePortWait.hookClose(timeouts));
+    return new MacOsSessionBounds(MacOsCloseBounds.reap(timeouts), MacOsCloseBounds.gracefulClose(timeouts),
+        MacOsCloseBounds.hookClose(timeouts));
   }
 }

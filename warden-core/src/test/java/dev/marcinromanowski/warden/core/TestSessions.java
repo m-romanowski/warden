@@ -3,12 +3,19 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 final class TestSessions {
 
@@ -26,7 +33,7 @@ final class TestSessions {
       Optional<URI> controlPlaneUri, SessionOutbox outbox, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
     Path parent = services.sessionRoot()
         .orElseThrow();
-    return opened(teardown(services, LauncherSessionDirectory.create(parent, services.directoryAcl())
+    return opened(teardown(services, TestSessionRoots.newSession(parent, services.directoryAcl())
         .path(), proxy, profile, outbox, timeouts), process, controlPlaneUri, outbox, timeouts, portListeners);
   }
 
@@ -40,7 +47,7 @@ final class TestSessions {
       SessionOutbox outbox, SandboxTimeouts timeouts) {
     MacOsSessionTeardown teardown = MacOsSessionTeardown.launching(outbox, timeouts, proxy.reservation(), services);
     teardown.madeDirectory(directory);
-    teardown.owned(MacOsSessionOwner.create(directory, services.directoryAcl(), services.kernelFactory(), timeouts,
+    teardown.owned(TestOwners.create(directory, services.directoryAcl(), services.kernelFactory(), timeouts,
         outbox.sink(LineClass.EVENT)));
     attach(teardown, proxy.server(), profile);
     return teardown;
@@ -48,12 +55,12 @@ final class TestSessions {
 
   static MacOsSessionTeardown prepared(MacOsLaunchServices services, ProxyReservation reservation, SessionOutbox outbox,
       SandboxTimeouts timeouts) {
-    Path directory = LauncherSessionDirectory.create(services.sessionRoot()
+    Path directory = TestSessionRoots.newSession(services.sessionRoot()
         .orElseThrow(), services.directoryAcl())
         .path();
     MacOsSessionTeardown teardown = MacOsSessionTeardown.launching(outbox, timeouts, reservation, services);
     teardown.madeDirectory(directory);
-    teardown.owned(MacOsSessionOwner.create(directory, services.directoryAcl(), services.kernelFactory(), timeouts,
+    teardown.owned(TestOwners.create(directory, services.directoryAcl(), services.kernelFactory(), timeouts,
         outbox.sink(LineClass.EVENT)));
     return teardown;
   }
@@ -84,25 +91,48 @@ final class TestSessions {
   }
 
   static void abandoned(Path directory, SandboxTimeouts timeouts, Optional<Path> profile, boolean enrolled) throws IOException {
+    abandoned(directory, timeouts, profile, enrolled, Optional.empty());
+  }
+
+  static void abandoned(Path directory, SandboxTimeouts timeouts, Optional<Path> profile, boolean enrolled,
+      Optional<MacOsSessionPorts> ports) throws IOException {
     Path control = Files.createDirectory(directory.resolve(MacOsSessionMetadata.CONTROL_DIRECTORY),
         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
     LauncherSessionDirectory.verify(control, new StubDirectoryAcl());
     MacOsSessionFile.create(directory.resolve(MacOsSessionMetadata.FILE_NAME));
-    MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
-        .orElseThrow();
+    MacOsSessionLease lease = TestLeases.acquired(directory);
     try {
-      MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, new StubDirectoryAcl(), MacOsSessionBounds.of(
-          timeouts));
+      MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, directory.resolve(MacOsSessionMetadata.FILE_NAME),
+          new StubDirectoryAcl(), MacOsSessionBounds.of(timeouts));
       if (profile.isPresent()) {
         metadata = metadata.withProfile(profile.orElseThrow());
       }
       if (enrolled) {
         metadata = metadata.withRoot(new MacOsSessionRoot(ENROLLED_ROOT, 501, 200, StubMacOsProcessAccess.BOOT));
       }
+      if (ports.isPresent()) {
+        metadata = metadata.withPorts(ports.orElseThrow());
+      }
       metadata.write(lease);
     } finally {
       lease.release();
     }
+  }
+
+  static void asVersion1(Path directory) throws IOException {
+    Path record = directory.resolve(MacOsSessionMetadata.FILE_NAME);
+    List<String> lines = new String(Files.readAllBytes(record), StandardCharsets.UTF_8)
+        .replace("\0", "")
+        .lines()
+        .toList();
+    StringBuilder text = new StringBuilder("warden-seatbelt-session-v1\n");
+    lines.subList(1, 4)
+        .forEach(line -> text.append(line)
+            .append('\n'));
+    lines.subList(9, 9 + MacOsSessionSignature.BITS)
+        .forEach(line -> text.append(line)
+            .append('\n'));
+    Files.writeString(record, text, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
   }
 
   static void deleteOwnerless(Path directory) {
@@ -112,6 +142,20 @@ final class TestSessions {
     teardown.madeDirectory(directory);
     teardown.handOver();
     teardown.close();
+  }
+
+  static void failedLaunch(Path directory, Throwable launchFailure) {
+    SandboxTimeouts timeouts = SandboxTimeouts.defaults();
+    MacOsSessionTeardown teardown = MacOsSessionTeardown.launching(SessionOutbox.over(_ -> {}, timeouts), timeouts,
+        TestReservations.unbudgeted(), servicesAt(directory.getParent()));
+    teardown.madeDirectory(directory);
+    teardown.failedLaunch(launchFailure);
+  }
+
+  static String causeChain(Throwable failure) {
+    return Stream.iterate(failure, Objects::nonNull, Throwable::getCause)
+        .map(Throwable::toString)
+        .collect(Collectors.joining(", caused by "));
   }
 
   private static MacOsLaunchServices servicesAt(Path parent) {

@@ -184,7 +184,7 @@ class MacOsEmbeddedFifoLeakEnforcementTest {
     }
     Path sessions = root.resolve(LauncherSessionDirectory.NAME);
     if (Files.isDirectory(sessions)) {
-      MacOsSessionStore.sweep(sessions, MacOsLaunchServices.defaults()
+      TestSweeps.sweep(sessions, MacOsLaunchServices.defaults()
           .rootedAt(root), SandboxTimeouts.defaults(), line -> System.out.println("R11 " + name + " sweep: " + line));
     }
     for (Map.Entry<String, MacOsPortKeeperToken> entry : tokens.entrySet()) {

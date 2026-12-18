@@ -15,10 +15,10 @@ final class RecoveredSweepHolderMain {
 
   public static void main(String[] args) throws Exception {
     DirectoryAcl acl = new MacOsDirectoryAcl();
-    Path directory = LauncherSessionDirectory.create(Path.of(args[0]), acl)
+    Path directory = TestSessionRoots.newSession(Path.of(args[0]), acl)
         .path();
     SandboxTimeouts timeouts = SandboxTimeouts.defaults();
-    MacOsSessionOwner owner = MacOsSessionOwner.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
+    MacOsSessionOwner owner = TestOwners.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
         System.out::println);
     ProxyPortHold hold = ProxyPortHold.open(SandboxProxyServer.newServer(), InetAddress.getLoopbackAddress(),
         SandboxProxyServer.connectionFactory(), IDLE_TIMEOUT_MILLIS);

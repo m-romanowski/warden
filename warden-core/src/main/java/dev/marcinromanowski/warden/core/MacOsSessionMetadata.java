@@ -21,6 +21,7 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
     Optional<MacOsSessionRoot> root, boolean retired, int version, Optional<String> nonce, Optional<MacOsSessionPorts> ports,
     Optional<MacOsSessionBounds> bounds, Optional<MacOsPortKeeperRecord> portKeeper) {
   static final String FILE_NAME = "m-owner-v1";
+  static final String STAGED_FILE_NAME = "m-owner-staged";
   static final String CONTROL_DIRECTORY = "m-control";
   static final int RECORD_BYTES = 16_384;
   private static final String VERSION_1 = "warden-seatbelt-session-v1";
@@ -37,7 +38,12 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
   private static final Pattern PORT_KEEPER = Pattern.compile("port-keeper (?:-|([1-9][0-9]{0,9}) (0|[1-9][0-9]{0,9}) ([1-9][0-9]{0,19})"
       + " (0|[1-9][0-9]{0,9}) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))");
 
-  static MacOsSessionMetadata create(Path directory, DirectoryAcl acl, MacOsSessionBounds bounds) throws IOException {
+  static MacOsSessionMetadata create(Path directory, Path record, DirectoryAcl acl, MacOsSessionBounds bounds) throws IOException {
+    return create(directory, record, acl, bounds, () -> {});
+  }
+
+  static MacOsSessionMetadata create(Path directory, Path record, DirectoryAcl acl, MacOsSessionBounds bounds,
+      Runnable afterTheMarkers) throws IOException {
     List<Path> paths = new ArrayList<>();
     List<Integer> answers = new ArrayList<>();
     for (int index = 0; index < MacOsSessionSignature.BITS; index++) {
@@ -47,12 +53,13 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
       paths.add(path);
       answers.add(BITS.nextBoolean() ? 1 : 0);
     }
+    afterTheMarkers.run();
     byte[] nonce = new byte[16];
     BITS.nextBytes(nonce);
     MacOsSessionMetadata metadata = new MacOsSessionMetadata(directory, new MacOsSessionSignature(paths, answers),
         Optional.empty(), Optional.empty(), false, 2, Optional.of(HEX.formatHex(nonce)), Optional.empty(), Optional.of(bounds),
         Optional.empty());
-    metadata.verifyFiles(acl);
+    metadata.verifyFiles(record, acl);
     return metadata;
   }
 
@@ -292,7 +299,8 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
     MacOsSessionMetadata metadata = profileLine.equals("-") ? decoded : decoded.withProfile(decoded.directory()
         .getParent()
         .resolve(profileLine));
-    metadata.verifyFiles(acl);
+    metadata.verifyFiles(metadata.directory()
+        .resolve(FILE_NAME), acl);
     return metadata;
   }
 
@@ -366,8 +374,8 @@ record MacOsSessionMetadata(Path directory, MacOsSessionSignature signature, Opt
     }
   }
 
-  void verifyFiles(DirectoryAcl acl) throws IOException {
-    List<Path> protectedPaths = new ArrayList<>(List.of(directory.resolve(FILE_NAME)));
+  void verifyFiles(Path record, DirectoryAcl acl) throws IOException {
+    List<Path> protectedPaths = new ArrayList<>(List.of(record));
     if (!retired) {
       verifyMarkers();
       protectedPaths.addAll(signature.paths());

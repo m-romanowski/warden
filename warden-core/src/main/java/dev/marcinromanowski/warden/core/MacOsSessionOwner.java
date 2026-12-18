@@ -17,26 +17,71 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class MacOsSessionOwner {
-  private static final Duration REAP_FLOOR = Duration.ofSeconds(3);
+  static final Duration REAP_FLOOR = Duration.ofSeconds(3);
   private final Supplier<MacOsProcessAccess> kernelFactory;
   private final Duration budget;
   private final Consumer<String> diagnostics;
   private MacOsProcessAccess kernel;
   private MacOsSessionMetadata metadata;
+  private final boolean recovered;
   private MacOsSessionLease lease;
   private boolean enrollmentClosed;
 
-  private MacOsSessionOwner(MacOsSessionMetadata metadata, MacOsSessionLease lease,
+  private MacOsSessionOwner(MacOsSessionMetadata metadata, MacOsSessionLease lease, boolean recovered,
       Supplier<MacOsProcessAccess> kernelFactory, Duration budget, Consumer<String> diagnostics) {
     this.metadata = metadata;
     this.lease = lease;
+    this.recovered = recovered;
     this.kernelFactory = kernelFactory;
     this.budget = budget.compareTo(REAP_FLOOR) < 0 ? REAP_FLOOR : budget;
     this.diagnostics = diagnostics;
   }
 
-  static MacOsSessionOwner create(Path directory, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory,
-      SandboxTimeouts timeouts, Consumer<String> diagnostics) {
+  static void removeStagedOnly(MacOsSessionRootLock.Held held, Path directory, DirectoryAcl acl, Consumer<String> diagnostics,
+      Runnable afterTheOpen, Consumer<Path> beforeEachDelete) {
+    MacOsSessionRootLock.requireHeld(held, directory.getParent());
+    String name = directory.getFileName()
+        .toString();
+    MacOsSessionLease lease;
+    try {
+      switch (MacOsSessionLease.acquire(directory, MacOsSessionMetadata.STAGED_FILE_NAME, CurrentPlatform.current(), afterTheOpen)) {
+        case MacOsSessionLease.Gone _ -> {
+          return;
+        }
+        case MacOsSessionLease.Busy _ -> {
+          diagnostics.accept("Kept macOS session " + name + ", whose staged record a process outside the session root lock holds");
+          return;
+        }
+        case MacOsSessionLease.Acquired acquired -> lease = acquired.lease();
+      }
+    } catch (IOException | RuntimeException failure) {
+      diagnostics.accept("Cannot remove the staged macOS session " + name + ": " + failure);
+      return;
+    }
+    try {
+      if (!lease.stillNamed() || !MacOsSessionFile.absent(directory.resolve(MacOsSessionMetadata.FILE_NAME))) {
+        diagnostics.accept("Kept macOS session " + name + ", whose staged record was replaced or published after it was opened");
+        return;
+      }
+      LauncherSessionDirectory.verify(directory, acl);
+      SessionSocketDirectory.deleteAbandoned(directory, beforeEachDelete);
+      diagnostics.accept("Removed the staged macOS session " + name + ", which its creator left before publishing it");
+    } catch (IOException | RuntimeException failure) {
+      diagnostics.accept("Cannot remove the staged macOS session " + name + ": " + failure);
+    } finally {
+      lease.release();
+    }
+  }
+
+  static MacOsSessionOwner create(MacOsSessionRootLock.Held root, Path directory, DirectoryAcl acl,
+      Supplier<MacOsProcessAccess> kernelFactory, SandboxTimeouts timeouts, Consumer<String> diagnostics) {
+    return create(root, directory, acl, kernelFactory, timeouts, diagnostics, _ -> {});
+  }
+
+  static MacOsSessionOwner create(MacOsSessionRootLock.Held root, Path directory, DirectoryAcl acl,
+      Supplier<MacOsProcessAccess> kernelFactory, SandboxTimeouts timeouts, Consumer<String> diagnostics,
+      Consumer<MacOsSessionCreateStep> afterEachStep) {
+    MacOsSessionRootLock.requireHeld(root, directory.getParent());
     MacOsSessionBounds bounds = MacOsSessionBounds.of(timeouts);
     MacOsSessionLease held = null;
     try {
@@ -44,16 +89,27 @@ final class MacOsSessionOwner {
           PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
       acl.removeInherited(control);
       LauncherSessionDirectory.verify(control, acl);
-      MacOsSessionFile.create(directory.resolve(MacOsSessionMetadata.FILE_NAME));
-      held = MacOsSessionLease.acquire(directory)
-          .orElseThrow(() -> new IOException("New session ownership lock is busy"));
-      MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, acl, bounds);
+      final Path staged = MacOsSessionFile.create(directory.resolve(MacOsSessionMetadata.STAGED_FILE_NAME));
+      afterEachStep.accept(MacOsSessionCreateStep.STAGED);
+      held = switch (MacOsSessionLease.acquire(directory, MacOsSessionMetadata.STAGED_FILE_NAME, CurrentPlatform.current(),
+          () -> {})) {
+        case MacOsSessionLease.Acquired acquired -> acquired.lease();
+        case MacOsSessionLease.Busy _ -> throw new IOException("New session ownership lock is busy");
+        case MacOsSessionLease.Gone _ -> throw new IOException("New session ownership record is gone");
+      };
+      afterEachStep.accept(MacOsSessionCreateStep.LOCKED);
+      MacOsSessionMetadata metadata = MacOsSessionMetadata.create(directory, staged, acl, bounds,
+          () -> afterEachStep.accept(MacOsSessionCreateStep.MARKED));
+      afterEachStep.accept(MacOsSessionCreateStep.VERIFIED);
       MacOsSessionLease locked = held;
       LaunchInterrupts.apartFromInterrupts(() -> {
         metadata.write(locked);
         return null;
       });
-      return new MacOsSessionOwner(metadata, held, kernelFactory, bounds.reap(), diagnostics);
+      afterEachStep.accept(MacOsSessionCreateStep.WRITTEN);
+      afterEachStep.accept(MacOsSessionCreateStep.RENAMING);
+      held.publishAs(MacOsSessionMetadata.FILE_NAME, () -> afterEachStep.accept(MacOsSessionCreateStep.RENAMED));
+      return new MacOsSessionOwner(metadata, held, false, kernelFactory, bounds.reap(), diagnostics);
     } catch (IOException failure) {
       releaseFailedCreation(held, failure);
       throw new SandboxEstablishmentException("Cannot establish macOS session ownership", failure);
@@ -69,16 +125,21 @@ final class MacOsSessionOwner {
     }
   }
 
-  static Optional<MacOsSessionOwner> recover(Path directory, DirectoryAcl acl, Supplier<MacOsProcessAccess> kernelFactory,
-      Duration budget, Consumer<String> diagnostics) throws IOException {
-    Optional<MacOsSessionLease> acquired = MacOsSessionLease.acquire(directory);
-    if (acquired.isEmpty()) {
-      return Optional.empty();
-    }
-    MacOsSessionLease lease = acquired.orElseThrow();
+  static Optional<MacOsSessionOwner> recover(MacOsSessionRootLock.Held root, Path directory, DirectoryAcl acl,
+      Supplier<MacOsProcessAccess> kernelFactory, Duration budget, Consumer<String> diagnostics) throws IOException {
+    MacOsSessionRootLock.requireHeld(root, directory.getParent());
+    return switch (MacOsSessionLease.acquire(directory)) {
+      case MacOsSessionLease.Gone _, MacOsSessionLease.Busy _ -> Optional.empty();
+      case MacOsSessionLease.Acquired acquired -> Optional.of(recovered(directory, acquired.lease(), acl, kernelFactory, budget,
+          diagnostics));
+    };
+  }
+
+  private static MacOsSessionOwner recovered(Path directory, MacOsSessionLease lease, DirectoryAcl acl,
+      Supplier<MacOsProcessAccess> kernelFactory, Duration budget, Consumer<String> diagnostics) throws IOException {
     try {
       MacOsSessionMetadata metadata = LaunchInterrupts.apartFromInterrupts(() -> MacOsSessionMetadata.read(directory, lease, acl));
-      return Optional.of(new MacOsSessionOwner(metadata, lease, kernelFactory, budget, diagnostics));
+      return new MacOsSessionOwner(metadata, lease, true, kernelFactory, budget, diagnostics);
     } catch (IOException | RuntimeException | Error failure) {
       ResourceCleanup.afterFailure(failure, lease::release);
       throw failure;
@@ -229,6 +290,13 @@ final class MacOsSessionOwner {
         .target()
         .owner()
         .releaseOwnLease();
+  }
+
+  synchronized void releaseAfterRecovery() {
+    if (!recovered) {
+      throw new IllegalStateException("only a recovered macOS session's lease is released after its recovery");
+    }
+    releaseOwnLease();
   }
 
   private synchronized void releaseOwnLease() {

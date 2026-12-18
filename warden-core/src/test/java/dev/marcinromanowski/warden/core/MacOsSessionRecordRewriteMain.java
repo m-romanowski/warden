@@ -30,15 +30,15 @@ final class MacOsSessionRecordRewriteMain {
     final String mode = args[2];
     final long haltMicros = Long.parseLong(args[3]);
     DirectoryAcl acl = new MacOsDirectoryAcl();
-    Path directory = LauncherSessionDirectory.create(Path.of(args[0]), acl)
+    Path directory = TestSessionRoots.newSession(Path.of(args[0]), acl)
         .path();
     Path control = Files.createDirectory(directory.resolve(MacOsSessionMetadata.CONTROL_DIRECTORY),
         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
     acl.removeInherited(control);
     MacOsSessionFile.create(directory.resolve(MacOsSessionMetadata.FILE_NAME));
-    MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
-        .orElseThrow();
-    MacOsSessionMetadata pending = MacOsSessionMetadata.create(directory, acl, MacOsSessionBounds.of(SandboxTimeouts.defaults()));
+    MacOsSessionLease lease = TestLeases.acquired(directory);
+    MacOsSessionMetadata pending = MacOsSessionMetadata.create(directory, directory.resolve(MacOsSessionMetadata.FILE_NAME), acl,
+        MacOsSessionBounds.of(SandboxTimeouts.defaults()));
     MacOsSessionMetadata bound = pending.withPorts(new MacOsSessionPorts(Integer.parseInt(args[4]),
         OptionalInt.of(Integer.parseInt(args[5]))));
     Files.write(imageOf(protocol, PENDING_IMAGE), pending.image(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);

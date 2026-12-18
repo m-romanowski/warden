@@ -22,7 +22,7 @@ final class TestEndProofs {
   }
 
   static MacOsSessionOwner rootless(Path parent) {
-    return MacOsSessionOwner.create(LauncherSessionDirectory.create(parent, new StubDirectoryAcl())
+    return TestOwners.create(TestSessionRoots.newSession(parent, new StubDirectoryAcl())
         .path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, SandboxTimeouts.defaults(), _ -> {});
   }
 

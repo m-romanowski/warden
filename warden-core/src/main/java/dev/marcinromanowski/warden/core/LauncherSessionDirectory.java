@@ -8,7 +8,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.function.Consumer;
 
 final class LauncherSessionDirectory {
 
@@ -16,13 +15,7 @@ final class LauncherSessionDirectory {
 
   private LauncherSessionDirectory() {}
 
-  static SessionSocketDirectory create(Path userTemporaryDirectory, DirectoryAcl acl) {
-    return create(userTemporaryDirectory, acl, _ -> {});
-  }
-
-  static SessionSocketDirectory create(Path userTemporaryDirectory, DirectoryAcl acl, Consumer<Path> sweep) {
-    Path parent = prepare(userTemporaryDirectory, acl);
-    sweep.accept(parent);
+  static SessionSocketDirectory createIn(Path parent, DirectoryAcl acl) {
     return SessionSocketDirectory.create(parent, directory -> {
       acl.removeInherited(directory);
       verify(parent, acl);

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
+import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
@@ -13,6 +14,7 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.URL;
@@ -23,15 +25,22 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
+import org.eclipse.jetty.server.Server;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -50,6 +59,7 @@ class MacOsSessionTeardownEnforcementTest {
       "open(F,'+<',$ARGV[0]) or die; print flock(F,LOCK_EX|LOCK_NB) ? 'GOT' : 'BUSY '.($!+0)";
   private static final String STARTED = "sandboxed process started pid=";
   private static final String ENDED = "gone|Z.*";
+  private static final String MARKER = "m-[0-9a-f]{32}";
   private static final SandboxTimeouts TIMEOUTS = SandboxTimeouts.defaults()
       .withGracefulShutdown(Duration.ofMillis(200));
 
@@ -226,6 +236,165 @@ class MacOsSessionTeardownEnforcementTest {
   }
 
   @Test
+  void sameLoaderAcquireIsBusyForEveryOwnHolderState() throws Exception {
+    Path root = sessionRoot();
+    Path recoveredRoot = Files.createDirectory(temporary.toRealPath()
+        .resolve("recovered"));
+    ConfirmGate closing = new ConfirmGate();
+    ConfirmGate recovering = new ConfirmGate();
+    ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(LOOPBACK, List.of(), Optional.empty(), "holder states",
+        NoOp::ignore, new SandboxSocketAddressResolver(), new Server());
+    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, TIMEOUTS);
+    Map<String, List<String>> answers = new LinkedHashMap<>();
+    List<Thread> started = new ArrayList<>();
+    OsSandboxedProcess process = null;
+    try {
+      MacOsSessionTeardown teardown = TestSessions.prepared(stubbedAt(root, closing), ledger.reserve(1, 1, ProxyFixedShare.MAC_OS,
+          0), outbox, TIMEOUTS);
+      Path directory = teardown.directory();
+      answers.put("launching", acquires(directory));
+      process = TestSessions.openPrepared(teardown, new ForcedStubProcess(Optional.empty(), true), proxy, null, Optional.empty(),
+          outbox, TIMEOUTS, TestHostTools.netstatQueries(TIMEOUTS));
+      answers.put("open", acquires(directory));
+      OsSandboxedProcess opened = process;
+      List<String> firstClose = new CopyOnWriteArrayList<>();
+      Thread closer = Thread.ofPlatform()
+          .start(() -> {
+            Throwable thrown = catchThrowable(opened::close);
+            firstClose.add("first close " + (thrown == null ? "returned" : thrown.getClass()
+                .getSimpleName()));
+          });
+      started.add(closer);
+      closing.awaitHeld();
+      answers.put("closing", acquires(directory));
+      closing.letGo();
+      closer.join(PROTOCOL_LIMIT.toMillis());
+      List<String> unfinished = new ArrayList<>(firstClose);
+      unfinished.addAll(acquires(directory));
+      answers.put("unfinished", unfinished);
+      process.close();
+      answers.put("after the close's last step", List.of(recordState(directory)));
+
+      Path abandoned = TestSessionRoots.newSession(recoveredRoot, new StubDirectoryAcl())
+          .path();
+      TestSessions.abandoned(abandoned, TIMEOUTS, Optional.empty(), false);
+      MacOsLaunchServices recoveredServices = stubbedAt(recoveredRoot, recovering);
+      Thread sweeper = Thread.ofPlatform()
+          .start(() -> TestSweeps.sweep(abandoned.getParent(), recoveredServices, TIMEOUTS, lines::add));
+      started.add(sweeper);
+      recovering.awaitHeld();
+      answers.put("a recovered run", acquires(abandoned));
+      recovering.letGo();
+      sweeper.join(PROTOCOL_LIMIT.toMillis());
+      answers.put("after GaveUp", List.of(recordState(abandoned), "this loader " + TestLeases.answer(abandoned)));
+    } finally {
+      closing.letGo();
+      recovering.letGo();
+      for (Thread thread : started) {
+        thread.join(PROTOCOL_LIMIT.toMillis());
+      }
+      if (process != null) {
+        catchThrowable(process::close);
+      }
+      proxy.close();
+      removeSessionsUnder(root);
+      removeSessionsUnder(recoveredRoot);
+    }
+    System.out.println("P1 " + answers);
+
+    List<String> busy = List.of("this loader BUSY", "child JVM BUSY");
+    assertThat(answers)
+        .containsExactly(Map.entry("launching", busy), Map.entry("open", busy), Map.entry("closing", busy),
+            Map.entry("unfinished", List.of("first close SandboxEndUnconfirmedException", "this loader BUSY", "child JVM BUSY")),
+            Map.entry("after the close's last step", List.of("record gone")), Map.entry("a recovered run", busy),
+            Map.entry("after GaveUp", List.of("record kept", "this loader ACQUIRED")));
+  }
+
+  @Test
+  void secondLoaderAndChildJvmSweepsAtEachCreateStepSeeNothingDeleteNothingAndFindThePublishedRecordBusy() throws Exception {
+    Path root = sessionRoot();
+    Path directory = TestSessionRoots.newSession(root, new MacOsDirectoryAcl())
+        .path();
+    CreateStepGate gate = new CreateStepGate();
+    CompletableFuture<MacOsSessionOwner> created = new CompletableFuture<>();
+    Map<String, List<String>> observed = new LinkedHashMap<>();
+    Thread creator = Thread.ofPlatform()
+        .start(() -> {
+          try {
+            created.complete(TestOwners.create(directory, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, TIMEOUTS,
+                lines::add, gate::hold));
+          } catch (RuntimeException | Error failure) {
+            created.completeExceptionally(failure);
+          }
+        });
+    try (URLClassLoader second = new URLClassLoader(classPath(), ClassLoader.getPlatformClassLoader())) {
+      Method sweep = second.loadClass(SecondLoaderSweepMain.class.getName())
+          .getDeclaredMethod("sweep", Path.class, Consumer.class);
+      sweep.setAccessible(true);
+      for (MacOsSessionCreateStep step : MacOsSessionCreateStep.values()) {
+        observed.put(step.name(), gate.reached(step) ? sweptAt(directory, step == MacOsSessionCreateStep.RENAMED
+            ? MacOsSessionMetadata.FILE_NAME : MacOsSessionMetadata.STAGED_FILE_NAME, sweep) : List.of("not reached"));
+        gate.release(step);
+      }
+      MacOsSessionOwner owner = created.get(PROTOCOL_LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+      try {
+        observed.put("after the rename", sweptAt(directory, MacOsSessionMetadata.FILE_NAME, sweep));
+      } finally {
+        TestSessions.release(owner);
+      }
+    } finally {
+      gate.releaseAll();
+      creator.join(PROTOCOL_LIMIT.toMillis());
+      removeSessionsUnder(root);
+    }
+    System.out.println("K24 " + observed);
+
+    assertThat(creator.isAlive())
+        .isFalse();
+
+    String staged = MacOsSessionMetadata.STAGED_FILE_NAME;
+    String refused = "[" + SecondLoaderSweepMain.REFUSED + "Another launch held the macOS session root lock " + directory.getParent()
+        .resolve(MacOsSessionRootLock.FILE_NAME) + " for the whole PT1S this launch may wait for it, so warden refuses this launch]";
+    String unseen = "lockless []";
+    String busy = "lockless [" + directory.getFileName() + " BUSY 35]";
+    List<String> unlocked = List.of("second loader " + refused, "child JVM " + refused, "entries kept", "names [m-control, " + staged
+        + "]", "markers 0", staged + " other process GOT", unseen);
+    List<String> locked = List.of("second loader " + refused, "child JVM " + refused, "entries kept", "names [m-control, " + staged
+        + "]", "markers 0", staged + " other process BUSY 35", unseen);
+    List<String> marked = List.of("second loader " + refused, "child JVM " + refused, "entries kept", "names [m-control, " + staged
+        + "]", "markers 64", staged + " other process BUSY 35", unseen);
+    List<String> renamed = List.of("second loader " + refused, "child JVM " + refused, "entries kept", "names [m-control, "
+        + MacOsSessionMetadata.FILE_NAME + "]", "markers 64", MacOsSessionMetadata.FILE_NAME + " other process BUSY 35", busy);
+    List<String> published = List.of("second loader []", "child JVM []", "entries kept", "names [m-control, "
+        + MacOsSessionMetadata.FILE_NAME + "]", "markers 64", MacOsSessionMetadata.FILE_NAME + " other process BUSY 35", busy);
+    assertThat(observed)
+        .containsExactly(Map.entry("STAGED", unlocked), Map.entry("LOCKED", locked), Map.entry("MARKED", marked),
+            Map.entry("VERIFIED", marked), Map.entry("WRITTEN", marked), Map.entry("RENAMING", marked),
+            Map.entry("RENAMED", renamed), Map.entry("after the rename", published));
+  }
+
+  @Test
+  void createWithTheRealAclPublishesTheRecordAndanAclEntryOnTheStagedFileRefuses() throws Exception {
+    Path root = sessionRoot();
+    Map<String, List<String>> observed = new LinkedHashMap<>();
+    try {
+      for (String entry : List.of("none", "on the staged file")) {
+        observed.put(entry, createdWithTheRealAcl(root, entry));
+      }
+    } finally {
+      removeSessionsUnder(root);
+    }
+    System.out.println("REAL ACL " + observed);
+
+    assertThat(observed)
+        .containsExactly(Map.entry("none", List.of("created", "names [m-control, " + MacOsSessionMetadata.FILE_NAME + "]",
+            "markers 64")), Map.entry("on the staged file", List.of("chmod +a 0", "refused"
+            + " dev.marcinromanowski.warden.api.SandboxEstablishmentException: macOS session ownership files must have no ACL"
+            + " entries", "directory deleted")));
+  }
+
+  @Test
   void recoveredSweepAfterItsJvmIsKilledReleasesTheKeeperByNonceFreesThePortAndDeletesTheDirectory() throws Exception {
     Path parent = temporary.toRealPath();
     Path protocol = parent.resolve("protocol");
@@ -244,7 +413,7 @@ class MacOsSessionTeardownEnforcementTest {
       assertThat(bindOnce(port))
           .isEqualTo(ADDRESS_IN_USE);
 
-      MacOsSessionStore.sweep(parent.resolve(LauncherSessionDirectory.NAME), new MacOsLaunchServices(
+      TestSweeps.sweep(parent.resolve(LauncherSessionDirectory.NAME), new MacOsLaunchServices(
           SeatbeltProfileValidator::verify, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, Optional.of(parent),
           UnaryOperator.identity()), SandboxTimeouts.defaults(), lines::add);
 
@@ -331,9 +500,142 @@ class MacOsSessionTeardownEnforcementTest {
     }
   }
 
+  private static MacOsLaunchServices stubbedAt(Path root, ConfirmGate gate) {
+    return new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), StubMacOsLaunchAccess::new, Optional.of(root),
+        UnaryOperator.identity())
+        .portKeepers(TestPortKeepers::scripted)
+        .registry(new MacOsSessionRegistry(new ShutdownHooks(_ -> {}, _ -> {})))
+        .payloadEnds(gate::holding);
+  }
+
+  private List<String> acquires(Path directory) throws IOException {
+    return List.of("this loader " + TestLeases.answer(directory), "child JVM " + childJvmAcquire(directory));
+  }
+
+  private String childJvmAcquire(Path directory) throws IOException {
+    List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+        .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+        RecordAcquireMain.class.getName(), directory.toString());
+    Process child = TestProcesses.start(command, temporary, Map.of());
+    if (child.pid() <= 1) {
+      throw new IllegalStateException("the acquiring JVM started with pid " + child.pid());
+    }
+    SandboxExecResult run = TestProcesses.completed(child, PROTOCOL_LIMIT, command);
+    List<String> printed = run.output()
+        .strip()
+        .lines()
+        .toList();
+    return run.exitCode() == 0 && !printed.isEmpty() ? printed.getLast() : "exit " + run.exitCode() + ", printed " + run.output();
+  }
+
+  private static List<String> createdWithTheRealAcl(Path root, String entry) throws IOException {
+    Path directory = TestSessionRoots.newSession(root, new MacOsDirectoryAcl())
+        .path();
+    List<String> observed = new ArrayList<>();
+    Throwable refused = catchThrowable(() -> {
+      MacOsSessionOwner owner = TestOwners.create(directory, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open,
+          TIMEOUTS, _ -> {}, reached -> {
+            if (reached == MacOsSessionCreateStep.LOCKED && entry.equals("on the staged file")) {
+              observed.add("chmod +a " + aclEntryOn(directory.resolve(MacOsSessionMetadata.STAGED_FILE_NAME)));
+            }
+          });
+      try {
+        observed.add("created");
+        List<String> names = namesIn(directory);
+        observed.add("names " + names.stream()
+            .filter(name -> !name.matches(MARKER))
+            .toList());
+        observed.add("markers " + names.stream()
+            .filter(name -> name.matches(MARKER))
+            .count());
+      } finally {
+        TestSessions.release(owner);
+      }
+    });
+    if (refused != null) {
+      observed.add("refused " + TestSessions.causeChain(refused));
+      TestSessions.failedLaunch(directory, refused);
+      observed.add(Files.exists(directory) ? "directory kept" : "directory deleted");
+    }
+    return observed;
+  }
+
+  private static int aclEntryOn(Path file) {
+    try {
+      return TestProcesses.run(List.of("/bin/chmod", "+a", "everyone deny read", file.toString()))
+          .exitCode();
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
+  }
+
+  private List<String> sweptAt(Path directory, String name, Method sweep) throws ReflectiveOperationException, IOException {
+    List<String> before = namesIn(directory);
+    List<String> secondLoader = new CopyOnWriteArrayList<>();
+    Consumer<String> collect = secondLoader::add;
+    sweep.invoke(null, directory.getParent(), collect);
+    List<String> childJvm = childJvmSweep(directory.getParent());
+    List<String> after = namesIn(directory);
+    return List.of("second loader " + secondLoader, "child JVM " + childJvm, after.equals(before) ? "entries kept"
+        : "entries " + before + " became " + after, "names " + after.stream()
+        .filter(entry -> !entry.matches(MARKER))
+        .toList(), "markers " + after.stream()
+        .filter(entry -> entry.matches(MARKER))
+        .count(), name + " other process " + otherProcessLock(directory, name), "lockless " + TestSweeps.lockless(
+        directory.getParent(), MacOsSessionTeardownEnforcementTest::otherProcessLockOrFailure));
+  }
+
+  private static String otherProcessLockOrFailure(Path directory) {
+    try {
+      return otherProcessLock(directory);
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
+  }
+
+  private List<String> childJvmSweep(Path parent) throws IOException {
+    List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java")
+        .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+        RecordSweepMain.class.getName(), parent.toString());
+    Process child = TestProcesses.start(command, temporary, Map.of());
+    if (child.pid() <= 1) {
+      throw new IllegalStateException("the sweeping JVM started with pid " + child.pid());
+    }
+    SandboxExecResult run = TestProcesses.completed(child, PROTOCOL_LIMIT, command);
+    List<String> printed = run.output()
+        .strip()
+        .lines()
+        .toList();
+    if (run.exitCode() != 0 || printed.isEmpty() || !printed.getLast()
+        .equals("SWEEP DONE")) {
+      return List.of("exit " + run.exitCode() + ", printed " + run.output());
+    }
+    return printed.stream()
+        .filter(line -> line.startsWith("SWEPT "))
+        .map(line -> line.substring("SWEPT ".length()))
+        .toList();
+  }
+
+  private static List<String> namesIn(Path directory) throws IOException {
+    try (Stream<Path> entries = Files.list(directory)) {
+      return entries.map(entry -> entry.getFileName()
+              .toString())
+          .sorted()
+          .toList();
+    }
+  }
+
+  private static String recordState(Path directory) {
+    return Files.exists(directory.resolve(MacOsSessionMetadata.FILE_NAME)) ? "record kept" : "record gone";
+  }
+
   private static String otherProcessLock(Path directory) throws IOException {
+    return otherProcessLock(directory, MacOsSessionMetadata.FILE_NAME);
+  }
+
+  private static String otherProcessLock(Path directory, String name) throws IOException {
     SandboxExecResult run = TestProcesses.run(List.of("/usr/bin/perl", "-MFcntl=:flock", "-e", OTHER_PROCESS_LOCK,
-        directory.resolve(MacOsSessionMetadata.FILE_NAME)
+        directory.resolve(name)
             .toString()));
     return run.exitCode() == 0 ? run.output()
         .strip() : "exit " + run.exitCode() + ", printed " + run.output();
@@ -426,6 +728,106 @@ class MacOsSessionTeardownEnforcementTest {
     MonotonicDeadline deadline = MonotonicDeadline.after(END_LIMIT);
     while (!Files.exists(file) && deadline.ahead()) {
       LockSupport.parkNanos(POLL_NANOS);
+    }
+  }
+
+  private static final class CreateStepGate {
+
+    private final Map<MacOsSessionCreateStep, CountDownLatch> reached = new EnumMap<>(MacOsSessionCreateStep.class);
+    private final Map<MacOsSessionCreateStep, CountDownLatch> released = new EnumMap<>(MacOsSessionCreateStep.class);
+
+    private CreateStepGate() {
+      for (MacOsSessionCreateStep step : MacOsSessionCreateStep.values()) {
+        reached.put(step, new CountDownLatch(1));
+        released.put(step, new CountDownLatch(1));
+      }
+    }
+
+    void hold(MacOsSessionCreateStep step) {
+      reached.get(step)
+          .countDown();
+      try {
+        if (!released.get(step)
+            .await(PROTOCOL_LIMIT.toMillis(), TimeUnit.MILLISECONDS)) {
+          throw new IllegalStateException("the creator was not released at " + step + " within " + PROTOCOL_LIMIT);
+        }
+      } catch (InterruptedException _) {
+        Thread.currentThread()
+            .interrupt();
+      }
+    }
+
+    boolean reached(MacOsSessionCreateStep step) throws InterruptedException {
+      return reached.get(step)
+          .await(PROTOCOL_LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    void release(MacOsSessionCreateStep step) {
+      released.get(step)
+          .countDown();
+    }
+
+    void releaseAll() {
+      released.values()
+          .forEach(CountDownLatch::countDown);
+    }
+  }
+
+  private static final class ConfirmGate {
+
+    private final CountDownLatch held = new CountDownLatch(1);
+    private final CountDownLatch released = new CountDownLatch(1);
+    private final AtomicBoolean first = new AtomicBoolean(true);
+
+    private ConfirmGate() {
+    }
+
+    MacOsPayloadEnd holding(MacOsPayloadEnd delegate) {
+      return new MacOsPayloadEnd() {
+        @Override
+        public void stop(StopMode mode, long deadlineNanos) {
+          delegate.stop(mode, deadlineNanos);
+        }
+
+        @Override
+        public EndProof forceEnd(long deadlineNanos) {
+          return delegate.forceEnd(deadlineNanos);
+        }
+
+        @Override
+        public EndProof confirm(long deadlineNanos) {
+          if (!first.compareAndSet(true, false)) {
+            return delegate.confirm(deadlineNanos);
+          }
+          held.countDown();
+          awaitTheRelease();
+          return new EndUnconfirmed(SandboxEndUnconfirmedReason.MEMBERS_NOT_ENDED, SandboxEndScanOutcome.notRun(), List.of(),
+              Optional.empty());
+        }
+
+        @Override
+        public boolean ended() {
+          return delegate.ended();
+        }
+      };
+    }
+
+    void awaitHeld() throws InterruptedException {
+      assertThat(held.await(PROTOCOL_LIMIT.toMillis(), TimeUnit.MILLISECONDS))
+          .isTrue();
+    }
+
+    void letGo() {
+      released.countDown();
+    }
+
+    private void awaitTheRelease() {
+      try {
+        released.await(PROTOCOL_LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+      } catch (InterruptedException _) {
+        Thread.currentThread()
+            .interrupt();
+      }
     }
   }
 }

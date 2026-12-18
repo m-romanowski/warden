@@ -62,7 +62,7 @@ class MacOsPortKeeperEnforcementTest {
 
   @Test
   void keeperStartsDetachedInItsOwnSessionWithAnEmptyStateAndOnlyDevNullAndThePassedSockets() throws Throwable {
-    MacOsSessionOwner owner = MacOsSessionOwner.create(LauncherSessionDirectory.create(temporary.toRealPath(),
+    MacOsSessionOwner owner = TestOwners.create(TestSessionRoots.newSession(temporary.toRealPath(),
         new MacOsDirectoryAcl())
         .path(), new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, TIMEOUTS, lines::add);
     int hold = bound(0);
@@ -136,7 +136,7 @@ class MacOsPortKeeperEnforcementTest {
 
   @Test
   void parentPidWalkFromTheJvmDoesNotReachTheKeeper() throws IOException {
-    MacOsSessionOwner owner = MacOsSessionOwner.create(LauncherSessionDirectory.create(temporary.toRealPath(),
+    MacOsSessionOwner owner = TestOwners.create(TestSessionRoots.newSession(temporary.toRealPath(),
         new MacOsDirectoryAcl())
         .path(), new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, TIMEOUTS, lines::add);
     int hold = bound(0);
@@ -337,7 +337,7 @@ class MacOsPortKeeperEnforcementTest {
   }
 
   private MacOsSessionOwner recovered(Path directory) throws IOException {
-    return MacOsSessionOwner.recover(directory, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, Duration.ofSeconds(3),
+    return TestOwners.recover(directory, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, Duration.ofSeconds(3),
             lines::add)
         .orElseThrow();
   }

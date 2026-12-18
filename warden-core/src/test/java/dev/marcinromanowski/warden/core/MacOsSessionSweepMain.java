@@ -18,8 +18,7 @@ final class MacOsSessionSweepMain {
     int leaf = Integer.parseInt(state.get(1));
     MacOsProcessAccess kernel = MacOsNativeProcessAccess.open();
     MacOsProcessSnapshot before;
-    MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
-        .orElseThrow();
+    MacOsSessionLease lease = TestLeases.acquired(directory);
     try {
       MacOsSessionMetadata metadata = MacOsSessionMetadata.read(directory, lease, new MacOsDirectoryAcl());
       var observed = new MacOsSessionMembership(kernel, metadata.root()

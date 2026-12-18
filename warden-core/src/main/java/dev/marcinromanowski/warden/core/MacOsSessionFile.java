@@ -4,7 +4,9 @@ import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -45,6 +47,17 @@ final class MacOsSessionFile {
         .equals(MODE)
         || !LauncherSessionDirectory.uidMatchesProcess(owner, ProcessUid.current()) || links != 1 || (empty && attributes.size() != 0)) {
       throw new SandboxEstablishmentException("Session ownership file must be a private regular file: " + path);
+    }
+  }
+
+  static boolean absent(Path path) {
+    try {
+      Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+      return false;
+    } catch (NoSuchFileException _) {
+      return true;
+    } catch (IOException _) {
+      return false;
     }
   }
 }

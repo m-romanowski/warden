@@ -29,6 +29,7 @@ class SessionSocketProfileContractTest {
             (deny file-write-acl file-write-create file-write-data file-write-flags file-write-mode file-write-mount \
             file-write-owner file-write-setugid file-write-times file-write-unlink file-write-unmount file-write-xattr \
             (require-all (subpath "/r") (require-not (subpath "/r/ws-1"))))
+            (deny file-link file-clone (subpath "/r"))
             (allow network-bind (local unix-socket (subpath "/r/ws-1")))
             (allow network-outbound (remote unix-socket (subpath "/r/ws-1")))
             (deny file-write-create (require-all (vnode-type SOCKET) (require-not (subpath "/r/ws-1"))))
@@ -50,6 +51,14 @@ class SessionSocketProfileContractTest {
             (require-not (vnode-type DIRECTORY))))
             """
         );
+  }
+
+  @Test
+  void theSessionRootDeniesLinkingOrCloningAnyFileUnderItIncludingTheSessionsOwn() {
+    String restrictions = SessionSocketDirectory.restrictions(Path.of("/sessions/ws-own"));
+
+    assertThat(restrictions)
+        .contains("(deny file-link file-clone (subpath \"/sessions\"))\n");
   }
 
   @Test

@@ -119,11 +119,9 @@ class SessionSocketDirectoryCallerRulesEnforcementTest {
 
     launch(launcher(), request);
 
-    try (Stream<Path> children = Files.list(root.resolve("one/two")
-        .resolve(LauncherSessionDirectory.NAME))) {
-      assertThat(children.toList())
-          .isEmpty();
-    }
+    assertThat(TestSessionRoots.entries(root.resolve("one/two")
+        .resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
   }
 
   @Test

@@ -63,6 +63,8 @@ class SessionSocketCrossJvmEnforcementTest {
     temporary = MacOsUserTemporaryDirectory.path();
     sharedParent = temporary.resolve(LauncherSessionDirectory.NAME);
     LauncherSessionDirectory.prepare(temporary, new MacOsDirectoryAcl());
+    MacOsSessionRootLock.take(sharedParent, new MacOsDirectoryAcl(), SandboxTimeouts.DEFAULT_SESSION_ROOT_WAIT, () -> {})
+        .release();
     parentBefore = listing(sharedParent);
     Path base = Path.of(System.getProperty("java.io.tmpdir"))
         .toRealPath();
@@ -972,7 +974,7 @@ class SessionSocketCrossJvmEnforcementTest {
 
   @ParameterizedTest(name = "{0}")
   @ValueSource(strings = {"before-launch", "acl-hasEntries-1", "acl-removeInherited", "acl-hasEntries-2",
-      "acl-hasEntries-3", "transform", "check-before", "check-during", "starter-after", "diagnostics-started"})
+      "acl-hasEntries-3", "acl-hasEntries-4", "transform", "check-before", "check-during", "starter-after", "diagnostics-started"})
   void anInterruptAtEachStepRefusesKeepsTheFlagAndLeavesNothing(String stage) throws Exception {
     Path work = scratch(root, "int");
     List<String> diagnostics = new ArrayList<>();

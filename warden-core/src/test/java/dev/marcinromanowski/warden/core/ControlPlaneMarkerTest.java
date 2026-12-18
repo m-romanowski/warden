@@ -124,6 +124,22 @@ class ControlPlaneMarkerTest {
         .endsWith("close 20");
   }
 
+  @ParameterizedTest(name = "marker bind errno {0}")
+  @ValueSource(ints = {1, 13})
+  void markerErrnoOtherThanAddressInUseRefusesWithTheEstablishmentTypeWithoutNamingaHolder(int errno) {
+    RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.opening(MARKER, -errno);
+
+    Throwable refused = catchThrowable(() -> ControlPlaneMarker.hold(binding, PORT, heldBy));
+
+    assertThat(refused)
+        .isExactlyInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining("failed with errno " + errno + ", so this host refuses hinted launches");
+    assertThat(asked)
+        .isEmpty();
+    assertThat(binding.calls())
+        .endsWith("close 20");
+  }
+
   @Test
   void closeThroughTheProofClosesTheMarkerOnce() {
     RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.opening(MARKER);

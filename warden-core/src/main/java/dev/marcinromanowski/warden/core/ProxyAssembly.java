@@ -3,7 +3,9 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.SandboxLimits;
 import java.net.InetAddress;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
 import org.eclipse.jetty.server.Server;
 
@@ -16,7 +18,9 @@ record ProxyAssembly(
     Consumer<String> connectSeam,
     Supplier<List<InetAddress>> offLoopback,
     WildcardHolds wildcards,
-    Runnable afterCheck
+    Runnable afterCheck,
+    IntUnaryOperator portForAttempt,
+    Set<Integer> avoidedPorts
 ) {
 
   ProxyAssembly {
@@ -27,6 +31,8 @@ record ProxyAssembly(
     Preconditions.nonNull(offLoopback, "offLoopback");
     Preconditions.nonNull(wildcards, "wildcards");
     Preconditions.nonNull(afterCheck, "afterCheck");
+    Preconditions.nonNull(portForAttempt, "portForAttempt");
+    avoidedPorts = Set.copyOf(Preconditions.nonNull(avoidedPorts, "avoidedPorts"));
     if (proxyConnections < 1) {
       throw new IllegalArgumentException("a proxy serves at least one connection");
     }
@@ -39,43 +45,53 @@ record ProxyAssembly(
     return new ProxyAssembly(
         upstreamResolver, server, ProxyClassPreload.ofThisLoader(), SandboxLimits.DEFAULT_PROXY_CONNECTIONS,
         SandboxProxyServer.IDLE_TIMEOUT_MILLIS, ProxyAssembly::unseamed, ProxyPortHold::offLoopbackAddresses,
-        WildcardHolds.forThisPlatform(), ProxyAssembly::unheld
+        WildcardHolds.forThisPlatform(), ProxyAssembly::unheld, _ -> 0, Set.of()
     );
   }
 
   ProxyAssembly withPreload(ProxyClassPreload given) {
     return new ProxyAssembly(upstreamResolver, server, given, proxyConnections, idleTimeoutMillis, connectSeam, offLoopback,
-        wildcards, afterCheck);
+        wildcards, afterCheck, portForAttempt, avoidedPorts);
   }
 
   ProxyAssembly withProxyConnections(int given) {
     return new ProxyAssembly(upstreamResolver, server, preload, given, idleTimeoutMillis, connectSeam, offLoopback,
-        wildcards, afterCheck);
+        wildcards, afterCheck, portForAttempt, avoidedPorts);
   }
 
   ProxyAssembly withIdleTimeoutMillis(long given) {
     return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, given, connectSeam, offLoopback,
-        wildcards, afterCheck);
+        wildcards, afterCheck, portForAttempt, avoidedPorts);
   }
 
   ProxyAssembly withConnectSeam(Consumer<String> given) {
     return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, idleTimeoutMillis, given, offLoopback, wildcards,
-        afterCheck);
+        afterCheck, portForAttempt, avoidedPorts);
   }
 
   ProxyAssembly withOffLoopback(Supplier<List<InetAddress>> given) {
     return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, idleTimeoutMillis, connectSeam, given,
-        wildcards, afterCheck);
+        wildcards, afterCheck, portForAttempt, avoidedPorts);
   }
 
   ProxyAssembly withWildcards(WildcardHolds given) {
     return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, idleTimeoutMillis, connectSeam, offLoopback,
-        given, afterCheck);
+        given, afterCheck, portForAttempt, avoidedPorts);
   }
 
   ProxyAssembly withAfterCheck(Runnable given) {
     return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, idleTimeoutMillis, connectSeam, offLoopback,
-        wildcards, given);
+        wildcards, given, portForAttempt, avoidedPorts);
+  }
+
+  ProxyAssembly withPortForAttempt(IntUnaryOperator given) {
+    return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, idleTimeoutMillis, connectSeam, offLoopback,
+        wildcards, afterCheck, given, avoidedPorts);
+  }
+
+  ProxyAssembly withAvoidedPorts(Set<Integer> given) {
+    return new ProxyAssembly(upstreamResolver, server, preload, proxyConnections, idleTimeoutMillis, connectSeam, offLoopback,
+        wildcards, afterCheck, portForAttempt, given);
   }
 
   private static void unheld() {

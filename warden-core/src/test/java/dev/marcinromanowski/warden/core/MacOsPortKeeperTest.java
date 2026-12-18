@@ -58,8 +58,8 @@ class MacOsPortKeeperTest {
 
   @BeforeEach
   void createTheSession() {
-    directory = LauncherSessionDirectory.create(temporary, new StubDirectoryAcl());
-    owner = MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
+    directory = TestSessionRoots.newSession(temporary, new StubDirectoryAcl());
+    owner = TestOwners.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
     target = TestSessionTarget.passing(owner, RecordingHoldSocketBinding.asSet(), ScriptedPortKeeperKernel.PASSED);
     nonce = owner.metadata()
         .nonce()
@@ -772,7 +772,7 @@ class MacOsPortKeeperTest {
 
   private MacOsSessionOwner anotherOwner() throws Exception {
     Path parent = Files.createDirectory(temporary.resolve("other"));
-    return MacOsSessionOwner.create(LauncherSessionDirectory.create(parent, new StubDirectoryAcl())
+    return TestOwners.create(TestSessionRoots.newSession(parent, new StubDirectoryAcl())
         .path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
   }
 

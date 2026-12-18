@@ -5,6 +5,8 @@ import java.nio.file.Path;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.IntUnaryOperator;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -18,13 +20,17 @@ record MacOsLaunchServices(
     UnaryOperator<MacOsPayloadEnd> payloadEnds,
     BiFunction<SandboxTimeouts, SessionOutbox, MacOsPortKeeper> portKeepers,
     Runnable afterPortKeeperSpawn,
-    MacOsSessionRegistry registry
+    MacOsSessionRegistry registry,
+    Consumer<MacOsSessionRootStep> rootSteps,
+    IntUnaryOperator proxyPortForAttempt,
+    LongSupplier reclaimClock
 ) {
 
   MacOsLaunchServices(SeatbeltProfileCheck profileCheck, DirectoryAcl directoryAcl, Supplier<MacOsProcessAccess> kernelFactory,
       Optional<Path> sessionRoot, UnaryOperator<String> profileTransform) {
     this(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, _ -> {}, UnaryOperator.identity(),
-        MacOsPortKeeper::onThisHost, () -> {}, MacOsSessionRegistry.ofThisLoader());
+        MacOsPortKeeper::onThisHost, () -> {}, MacOsSessionRegistry.ofThisLoader(), _ -> {}, _ -> 0,
+        System::nanoTime);
   }
 
   MacOsLaunchServices {
@@ -38,6 +44,9 @@ record MacOsLaunchServices(
     Preconditions.nonNull(portKeepers, "portKeepers");
     Preconditions.nonNull(afterPortKeeperSpawn, "afterPortKeeperSpawn");
     Preconditions.nonNull(registry, "registry");
+    Preconditions.nonNull(rootSteps, "rootSteps");
+    Preconditions.nonNull(proxyPortForAttempt, "proxyPortForAttempt");
+    Preconditions.nonNull(reclaimClock, "reclaimClock");
   }
 
   static MacOsLaunchServices defaults() {
@@ -47,36 +56,51 @@ record MacOsLaunchServices(
 
   MacOsLaunchServices rootedAt(Path root) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, Optional.of(root), profileTransform, afterTheFailedFill,
-        payloadEnds, portKeepers, afterPortKeeperSpawn, registry);
+        payloadEnds, portKeepers, afterPortKeeperSpawn, registry, rootSteps, proxyPortForAttempt, reclaimClock);
   }
 
   MacOsLaunchServices transformingProfiles(UnaryOperator<String> transform) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, transform, afterTheFailedFill,
-        payloadEnds, portKeepers, afterPortKeeperSpawn, registry);
+        payloadEnds, portKeepers, afterPortKeeperSpawn, registry, rootSteps, proxyPortForAttempt, reclaimClock);
   }
 
   MacOsLaunchServices afterTheFailedFill(Consumer<StartedSlot> seam) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, seam, payloadEnds,
-        portKeepers, afterPortKeeperSpawn, registry);
+        portKeepers, afterPortKeeperSpawn, registry, rootSteps, proxyPortForAttempt, reclaimClock);
   }
 
   MacOsLaunchServices payloadEnds(UnaryOperator<MacOsPayloadEnd> seam) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill, seam,
-        portKeepers, afterPortKeeperSpawn, registry);
+        portKeepers, afterPortKeeperSpawn, registry, rootSteps, proxyPortForAttempt, reclaimClock);
   }
 
   MacOsLaunchServices afterPortKeeperSpawn(Runnable seam) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill,
-        payloadEnds, portKeepers, seam, registry);
+        payloadEnds, portKeepers, seam, registry, rootSteps, proxyPortForAttempt, reclaimClock);
   }
 
   MacOsLaunchServices portKeepers(BiFunction<SandboxTimeouts, SessionOutbox, MacOsPortKeeper> factory) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill,
-        payloadEnds, factory, afterPortKeeperSpawn, registry);
+        payloadEnds, factory, afterPortKeeperSpawn, registry, rootSteps, proxyPortForAttempt, reclaimClock);
   }
 
   MacOsLaunchServices registry(MacOsSessionRegistry shutdownRegistry) {
     return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill,
-        payloadEnds, portKeepers, afterPortKeeperSpawn, shutdownRegistry);
+        payloadEnds, portKeepers, afterPortKeeperSpawn, shutdownRegistry, rootSteps, proxyPortForAttempt, reclaimClock);
+  }
+
+  MacOsLaunchServices rootSteps(Consumer<MacOsSessionRootStep> seam) {
+    return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill,
+        payloadEnds, portKeepers, afterPortKeeperSpawn, registry, seam, proxyPortForAttempt, reclaimClock);
+  }
+
+  MacOsLaunchServices proxyPortForAttempt(IntUnaryOperator seam) {
+    return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill,
+        payloadEnds, portKeepers, afterPortKeeperSpawn, registry, rootSteps, seam, reclaimClock);
+  }
+
+  MacOsLaunchServices reclaimClock(LongSupplier seam) {
+    return new MacOsLaunchServices(profileCheck, directoryAcl, kernelFactory, sessionRoot, profileTransform, afterTheFailedFill,
+        payloadEnds, portKeepers, afterPortKeeperSpawn, registry, rootSteps, proxyPortForAttempt, seam);
   }
 }

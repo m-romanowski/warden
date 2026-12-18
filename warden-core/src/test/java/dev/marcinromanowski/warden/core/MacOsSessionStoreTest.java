@@ -5,20 +5,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @EnabledOnOs(OS.MAC)
 class MacOsSessionStoreTest {
@@ -34,8 +41,8 @@ class MacOsSessionStoreTest {
     SessionSocketDirectory directory = directory();
     MacOsSessionOwner owner = owner(directory);
     try {
-      assertThat(MacOsSessionLease.acquire(directory.path()))
-          .isEmpty();
+      assertThat(TestLeases.answer(directory.path()))
+          .isEqualTo("BUSY");
       sweep(new StubMacOsProcessAccess(), new ArrayList<>());
       assertThat(directory.path().resolve(MacOsSessionMetadata.FILE_NAME))
           .exists();
@@ -64,8 +71,8 @@ class MacOsSessionStoreTest {
       assertThat(Files.size(directory.path()
           .resolve(MacOsSessionMetadata.FILE_NAME)))
           .isPositive();
-      assertThat(MacOsSessionLease.acquire(directory.path()))
-          .isEmpty();
+      assertThat(TestLeases.answer(directory.path()))
+          .isEqualTo("BUSY");
     } finally {
       TestSessions.release(owner);
     }
@@ -226,8 +233,7 @@ class MacOsSessionStoreTest {
     assertThatThrownBy(() -> MacOsSessionLease.acquire(directory))
         .hasMessageContaining("private regular file");
     Files.delete(temporary.resolve("second-name"));
-    MacOsSessionLease acquired = MacOsSessionLease.acquire(directory)
-        .orElseThrow();
+    MacOsSessionLease acquired = TestLeases.acquired(directory);
     assertThat(acquired.held())
         .isTrue();
     acquired.release();
@@ -247,6 +253,53 @@ class MacOsSessionStoreTest {
         .doesNotExist();
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"nothing", "directory before the sweep's verify", "directory before the real path",
+      "record before the open", "permission denied at the open", "directory that fails the sweep's verify",
+      "permission denied at the real path"})
+  void sweepSaysNothingOfaRecordOrDirectoryThatVanishesAndReportsaRecordItCannotOpen(String vanish) throws Exception {
+    Path directory = abandon(false);
+    String name = directory.getFileName()
+        .toString();
+    Path record = directory.toRealPath()
+        .resolve(MacOsSessionMetadata.FILE_NAME);
+    List<MacOsSessionLease> held = new ArrayList<>();
+    List<String> lines = new ArrayList<>();
+    try {
+      if (vanish.equals("directory before the sweep's verify")) {
+        held.add(TestLeases.acquired(directory));
+        held.add(TestLeases.acquired(abandon(false)));
+      }
+      if (vanish.equals("permission denied at the open")) {
+        Files.setPosixFilePermissions(record, Set.of());
+      }
+      sweep(directory.getParent(), new VanishingAcl(vanish), lines::add);
+    } finally {
+      held.forEach(MacOsSessionLease::release);
+      Files.setPosixFilePermissions(directory.getParent(), PosixFilePermissions.fromString("rwx------"));
+      if (Files.exists(record)) {
+        Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-------"));
+      }
+    }
+    List<String> observed = new ArrayList<>(lines);
+    observed.add("records left " + recordsUnder(directory.getParent()));
+
+    assertThat(observed)
+        .isEqualTo(switch (vanish) {
+          case "nothing" -> List.of("Reclaimed abandoned macOS session " + name, "records left 0");
+          case "directory before the sweep's verify" -> List.of("records left 1");
+          case "directory before the real path", "record before the open" -> List.of("records left 0");
+          case "permission denied at the open" -> List.of("Cannot reclaim macOS session " + name
+              + ": java.io.IOException: Cannot open macOS session ownership file " + record + ", errno 13", "records left 1");
+          case "directory that fails the sweep's verify" -> List.of("Cannot reclaim macOS session " + name
+              + ": dev.marcinromanowski.warden.api.SandboxEstablishmentException: Launcher session directory must have no ACL"
+              + " entries: " + directory, "records left 1");
+          case "permission denied at the real path" -> List.of("Cannot reclaim macOS session " + name
+              + ": java.nio.file.AccessDeniedException: " + directory, "records left 1");
+          default -> throw new IllegalArgumentException(vanish);
+        });
+  }
+
   private Path abandon(boolean enroll) throws Exception {
     Path directory = directory()
         .path();
@@ -258,11 +311,11 @@ class MacOsSessionStoreTest {
   }
 
   private SessionSocketDirectory directory() {
-    return LauncherSessionDirectory.create(temporary, new StubDirectoryAcl());
+    return TestSessionRoots.newSession(temporary, new StubDirectoryAcl());
   }
 
   private static MacOsSessionOwner owner(SessionSocketDirectory directory) {
-    return MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
+    return TestOwners.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
   }
 
   private void sweep(StubMacOsProcessAccess kernel, List<String> diagnostics) {
@@ -270,18 +323,100 @@ class MacOsSessionStoreTest {
   }
 
   private static void sweep(Path parent, Supplier<MacOsProcessAccess> kernelFactory, Consumer<String> diagnostics) {
-    MacOsSessionStore.sweep(parent, new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), kernelFactory,
+    TestSweeps.sweep(parent, new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), kernelFactory,
         Optional.of(parent), UnaryOperator.identity())
         .portKeepers(TestPortKeepers::scripted), TIMEOUTS, diagnostics);
   }
 
+  private static void sweep(Path parent, DirectoryAcl acl, Consumer<String> diagnostics) {
+    TestSweeps.sweep(parent, new MacOsLaunchServices((_, _, _) -> {}, acl, () -> {
+      throw new IllegalStateException("A pending session never opens the process table");
+    }, Optional.of(parent), UnaryOperator.identity())
+        .portKeepers(TestPortKeepers::scripted), TIMEOUTS, diagnostics);
+  }
+
+  private static long recordsUnder(Path parent) throws IOException {
+    try (Stream<Path> entries = Files.walk(parent, 2)) {
+      return entries.filter(path -> path.getFileName()
+              .toString()
+              .equals(MacOsSessionMetadata.FILE_NAME))
+          .count();
+    }
+  }
+
+  private static boolean vanishAtTheFirstVerify(String vanish, Path verified) {
+    switch (vanish) {
+      case "nothing", "permission denied at the open" -> {
+      }
+      case "directory that fails the sweep's verify" -> {
+        return true;
+      }
+      case "permission denied at the real path" -> {
+        try {
+          Files.setPosixFilePermissions(verified.getParent(), Set.of());
+        } catch (IOException failure) {
+          throw new UncheckedIOException(failure);
+        }
+      }
+      case "directory before the sweep's verify" -> {
+        try (Stream<Path> entries = Files.list(verified.getParent())) {
+          entries.filter(entry -> entry.getFileName()
+                  .toString()
+                  .startsWith("ws-") && !entry.equals(verified))
+              .forEach(MacOsSessionStoreTest::deleteTree);
+        } catch (IOException failure) {
+          throw new UncheckedIOException(failure);
+        }
+      }
+      case "directory before the real path" -> deleteTree(verified);
+      case "record before the open" -> deleteTree(verified.resolve(MacOsSessionMetadata.FILE_NAME));
+      default -> throw new IllegalArgumentException(vanish);
+    }
+    return false;
+  }
+
+  private static void deleteTree(Path root) {
+    try (Stream<Path> entries = Files.walk(root)) {
+      for (Path entry : entries.sorted(Comparator.reverseOrder())
+          .toList()) {
+        Files.delete(entry);
+      }
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
+  }
+
   private static <T> T underLease(Path directory, LeaseWork<T> work) throws IOException {
-    MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
-        .orElseThrow();
+    MacOsSessionLease lease = TestLeases.acquired(directory);
     try {
       return work.apply(lease);
     } finally {
       lease.release();
+    }
+  }
+
+  private static final class VanishingAcl implements DirectoryAcl {
+
+    private final String vanish;
+    private boolean fired;
+
+    private VanishingAcl(String vanish) {
+      this.vanish = vanish;
+    }
+
+    @Override
+    public boolean hasEntries(Path directory) {
+      if (fired || directory.getFileName()
+          .toString()
+          .equals(MacOsSessionRootLock.FILE_NAME)) {
+        return false;
+      }
+      fired = true;
+      return vanishAtTheFirstVerify(vanish, directory);
+    }
+
+    @Override
+    public void removeInherited(Path directory) {
     }
   }
 }

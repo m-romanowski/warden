@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.File;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -163,9 +165,7 @@ class SandboxTimeoutsTest {
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardStillListeningWait),
         Arguments.of("bindGuardCloseWait",
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withBindGuardCloseWait),
-        Arguments.of("macOsProfileCheck", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withMacOsProfileCheck),
-        Arguments.of("controlPlanePortWait",
-            (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withControlPlanePortWait)
+        Arguments.of("macOsProfileCheck", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withMacOsProfileCheck)
     );
   }
 
@@ -301,8 +301,26 @@ class SandboxTimeoutsTest {
         Arguments.of("portKeeperStart", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withPortKeeperStart,
             (Function<SandboxTimeouts, Duration>) SandboxTimeouts::portKeeperStart, Duration.ofSeconds(1), Duration.ofMinutes(10)),
         Arguments.of("shutdownWait", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withShutdownWait,
-            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::shutdownWait, Duration.ofSeconds(1), Duration.ofMinutes(2))
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::shutdownWait, Duration.ofSeconds(1), Duration.ofMinutes(2)),
+        Arguments.of("sessionRootWait", (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withSessionRootWait,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::sessionRootWait, Duration.ofSeconds(1), Duration.ofMinutes(10)),
+        Arguments.of("abandonedSessionReclaim",
+            (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withAbandonedSessionReclaim,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::abandonedSessionReclaim, Duration.ofSeconds(3), Duration.ofSeconds(30))
     );
+  }
+
+  @Test
+  void sessionRootWaitDefaultsToSixtySecondsAndAbandonedSessionReclaimToFiveSeconds() {
+    SandboxTimeouts defaults = SandboxTimeouts.defaults();
+
+    assertThat(defaults.sessionRootWait())
+        .isEqualTo(Duration.ofSeconds(60))
+        .isEqualTo(SandboxTimeouts.DEFAULT_SESSION_ROOT_WAIT);
+    assertThat(defaults.abandonedSessionReclaim())
+        .isEqualTo(Duration.ofSeconds(5))
+        .isEqualTo(SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN)
+        .isEqualTo(SandboxTimeouts.DEFAULT_ABANDONED_SESSION_RECLAIM);
   }
 
   @Test
@@ -478,12 +496,13 @@ class SandboxTimeoutsTest {
         timeouts.payloadStart(),
         timeouts.setupCeiling(),
         timeouts.macOsProfileCheck(),
-        timeouts.controlPlanePortWait(),
         timeouts.diagnosticsStall(),
         timeouts.portKeeperRelease(),
         timeouts.portKeeperReleasePoll(),
         timeouts.portKeeperStart(),
-        timeouts.shutdownWait()
+        timeouts.shutdownWait(),
+        timeouts.sessionRootWait(),
+        timeouts.abandonedSessionReclaim()
     );
   }
 
@@ -585,47 +604,12 @@ class SandboxTimeoutsTest {
   }
 
   @Test
-  void controlPlanePortWaitIsUnsetByDefaultAndTheCallersSettingOnceSet() {
-    assertThat(SandboxTimeouts.defaults()
-        .controlPlanePortWait())
-        .isEmpty();
-    assertThat(SandboxTimeouts.defaults()
-        .withControlPlanePortWait(Duration.ofSeconds(90))
-        .controlPlanePortWait())
-        .contains(Duration.ofSeconds(90));
-  }
-
-  @Test
-  void controlPlanePortWaitAtTheMaximumIsTaken() {
-    assertThat(SandboxTimeouts.defaults()
-        .withControlPlanePortWait(SandboxTimeouts.MAXIMUM)
-        .controlPlanePortWait())
-        .contains(SandboxTimeouts.MAXIMUM);
-  }
-
-  @Test
-  void controlPlanePortWaitRefusesAnAbsentOptional() {
-    assertThatThrownBy(() -> new SandboxTimeouts(
-        SandboxTimeouts.DEFAULT_PRIVILEGED_COMMAND,
-        SandboxTimeouts.DEFAULT_PRIVILEGED_OUTPUT_DRAIN,
-        SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN,
-        SandboxTimeouts.DEFAULT_CONTROL_PLANE_RELAY_DRAIN,
-        SandboxTimeouts.DEFAULT_BIND_GUARD_POLL_INTERVAL,
-        SandboxTimeouts.DEFAULT_BIND_GUARD_QUERY_TIMEOUT,
-        SandboxTimeouts.DEFAULT_BIND_GUARD_BLIND_LIMIT,
-        SandboxTimeouts.DEFAULT_BIND_GUARD_LAST_USER_WAIT,
-        SandboxTimeouts.DEFAULT_BIND_GUARD_STILL_LISTENING_WAIT,
-        Optional.empty(),
-        SandboxTimeouts.DEFAULT_PAYLOAD_START,
-        SandboxTimeouts.DEFAULT_SETUP_CEILING,
-        SandboxTimeouts.DEFAULT_MAC_OS_PROFILE_CHECK,
-        null,
-        SandboxTimeouts.DEFAULT_DIAGNOSTICS_STALL,
-        SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE,
-        SandboxTimeouts.DEFAULT_PORT_KEEPER_RELEASE_POLL,
-        SandboxTimeouts.DEFAULT_PORT_KEEPER_START,
-        SandboxTimeouts.DEFAULT_SHUTDOWN_WAIT))
-        .isInstanceOf(NullPointerException.class)
-        .hasMessage("controlPlanePortWait must not be null");
+  void noTimeoutWaitsForaHeldControlPlanePort() {
+    assertThat(Arrays.stream(SandboxTimeouts.class.getRecordComponents())
+        .map(RecordComponent::getName))
+        .doesNotContain("controlPlanePortWait");
+    assertThat(Arrays.stream(SandboxTimeouts.class.getMethods())
+        .map(Method::getName))
+        .doesNotContain("controlPlanePortWait", "withControlPlanePortWait");
   }
 }

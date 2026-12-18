@@ -40,6 +40,7 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
   private final DirectoryAcl directoryAcl;
   private final ProxyReservation reservation;
   private final boolean recovered;
+  private final long boundEndNanos;
   private final SignalGate signals = new SignalGate();
   private final Map<Thread, Optional<Throwable>> delivering = new ConcurrentHashMap<>();
   private final Set<TeardownStep> held = EnumSet.noneOf(TeardownStep.class);
@@ -75,6 +76,7 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     this.directoryAcl = services.directoryAcl();
     this.reservation = reservation;
     this.recovered = recovered;
+    this.boundEndNanos = System.nanoTime() + reapBound.toNanos();
     this.state = recovered ? TeardownState.CLOSING : TeardownState.LAUNCHING;
     this.claimant = Thread.currentThread();
   }
@@ -86,10 +88,10 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
         .reap(), Preconditions.nonNull(services, "services"), Preconditions.nonNull(reservation, "reservation"), false);
   }
 
-  static MacOsSessionTeardown recovered(MacOsSessionOwner owner, Path directory, SandboxTimeouts timeouts,
+  static MacOsSessionTeardown recovered(MacOsSessionOwner owner, Path directory, SandboxTimeouts timeouts, Duration reapBound,
       MacOsLaunchServices services, Consumer<String> diagnostics) {
     MacOsSessionTeardown teardown = new MacOsSessionTeardown(SessionOutbox.over(diagnostics, timeouts), diagnostics, timeouts,
-        timeouts.gracefulShutdown(), services, null, true);
+        Preconditions.nonNull(reapBound, "reapBound"), services, null, true);
     teardown.directory = Preconditions.nonNull(directory, "directory");
     teardown.owner = Preconditions.nonNull(owner, "owner");
     teardown.payloadEnd = services.payloadEnds()
@@ -239,12 +241,14 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     }
   }
 
-  void runRecovered() {
+  boolean runRecovered() {
     Throwable verdict = runUnderTheClaim(StopMode.FORCED);
-    if (!done()) {
+    boolean ended = done();
+    if (!ended) {
       verdict = LaunchCleanup.carried(verdict, releaseRecoveredLease());
     }
     LaunchCleanup.throwIfPresent(verdict);
+    return ended;
   }
 
   void destroyForcibly() {
@@ -491,8 +495,16 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     }
     PortsReleased released = run.portsReleased;
     if (released != null) {
-      step(run, TeardownStep.DIRECTORY_DELETED, SandboxResource.SESSION_FILES, () -> SessionSocketDirectory.delete(released));
+      step(run, TeardownStep.DIRECTORY_DELETED, SandboxResource.SESSION_FILES, () -> deleteOrDisown(released));
     }
+  }
+
+  private void deleteOrDisown(PortsReleased released) {
+    if (recovered) {
+      SessionSocketDirectory.disown(released);
+      return;
+    }
+    SessionSocketDirectory.delete(released);
   }
 
   private void closeTheReservation(TeardownRun run) {
@@ -572,10 +584,17 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
 
   private MacOsPortKeeper keeper() {
     if (keeper == null) {
-      keeper = portKeepers.apply(timeouts, outbox)
+      keeper = portKeepers.apply(recovered ? timeouts.withPortKeeperRelease(withinTheReapBound()) : timeouts, outbox)
           .runningBeforeTheLine(afterPortKeeperSpawn);
     }
     return keeper;
+  }
+
+  private Duration withinTheReapBound() {
+    long left = boundEndNanos - System.nanoTime();
+    long shortest = SandboxTimeouts.MINIMUM_PORT_KEEPER_RELEASE.toNanos();
+    return Duration.ofNanos(Math.min(timeouts.portKeeperRelease()
+        .toNanos(), Math.max(left, shortest)));
   }
 
   private Throwable verdict(TeardownRun run) {

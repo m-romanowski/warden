@@ -142,7 +142,7 @@ final class SandboxProxyServer implements AutoCloseable {
     ProxyPortHold held;
     try {
       held = ProxyPortHold.open(server, loopback, connectionFactory(budget), assembly.idleTimeoutMillis(), assembly.offLoopback(),
-          assembly.wildcards());
+          assembly.wildcards(), new ProxyPortChoice(assembly.portForAttempt(), assembly.avoidedPorts()));
     } catch (RuntimeException failure) {
       decisions.close();
       lookups.close();

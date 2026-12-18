@@ -46,10 +46,6 @@ import java.util.Optional;
  *     for any length loses no launch to that time, and a refusal comes later instead
  * @param macOsProfileCheck on macOS, how long the profile check may take to apply the profile before the payload
  *     launches
- * @param controlPlanePortWait on macOS, the caller's setting for how long a launch with a control-plane hint waits for
- *     an earlier session that held the hinted port to end and give it up, before it refuses with
- *     {@link SandboxControlPlanePortHeldException}. Empty means derived from the other timeouts, at least 60 s. The wait
- *     only ever refuses a launch, so no value lets a launch share the port with a session that still holds it
  * @param diagnosticsStall on macOS, how long one call of the diagnostics consumer may run before another thread that
  *     waits to deliver a line takes over delivery, so a stalled consumer call holds back no other call's lines. It counts only time
  *     spent inside consumer calls and lies between {@link #MINIMUM_DIAGNOSTICS_STALL} and
@@ -66,6 +62,17 @@ import java.util.Optional;
  *     sessions open when it starts closing them. What is still running then ends with the JVM, and the next launch on
  *     the same session root reclaims it. It lies between {@link #MINIMUM_SHUTDOWN_WAIT} and
  *     {@link #MAXIMUM_SHUTDOWN_WAIT}
+ * @param sessionRootWait on macOS, how long a launch waits for the lock of its session root, which every launch on the
+ *     same root holds while it reclaims the sessions earlier JVMs left there and creates its own session's record. A
+ *     launch that does not get the lock in that time is refused, naming the root, and never goes on without it. It lies
+ *     between {@link #MINIMUM_SESSION_ROOT_WAIT} and {@link #MAXIMUM_SESSION_ROOT_WAIT}
+ * @param abandonedSessionReclaim on macOS, how long a launch that took the session root lock without waiting may spend
+ *     in all confirming the end of the sessions earlier JVMs left on that root and releasing their ports. The session it
+ *     reaches last may take up to {@link #MINIMUM_ABANDONED_SESSION_RECLAIM} plus {@link #MINIMUM_PORT_KEEPER_RELEASE}
+ *     more. A session whose end is not confirmed in that time, or that the
+ *     launch reaches after it, is left for a later launch, its proxy port is not handed to this launch, and a launch with
+ *     a control-plane hint on one of its ports is refused. It lies between {@link #MINIMUM_ABANDONED_SESSION_RECLAIM} and
+ *     {@link #MAXIMUM_ABANDONED_SESSION_RECLAIM}
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
@@ -81,12 +88,13 @@ public record SandboxTimeouts(
     Duration payloadStart,
     Duration setupCeiling,
     Duration macOsProfileCheck,
-    Optional<Duration> controlPlanePortWait,
     Duration diagnosticsStall,
     Duration portKeeperRelease,
     Duration portKeeperReleasePoll,
     Duration portKeeperStart,
-    Duration shutdownWait
+    Duration shutdownWait,
+    Duration sessionRootWait,
+    Duration abandonedSessionReclaim
 ) {
 
   /**
@@ -153,6 +161,18 @@ public record SandboxTimeouts(
   public static final Duration MINIMUM_SHUTDOWN_WAIT = Duration.ofSeconds(1);
   /** The longest shutdown wait a caller may set. */
   public static final Duration MAXIMUM_SHUTDOWN_WAIT = Duration.ofMinutes(2);
+  /** The session root wait used unless overridden, sixty seconds. */
+  public static final Duration DEFAULT_SESSION_ROOT_WAIT = Duration.ofSeconds(60);
+  /** The shortest session root wait a caller may set. */
+  public static final Duration MINIMUM_SESSION_ROOT_WAIT = Duration.ofSeconds(1);
+  /** The longest session root wait a caller may set. */
+  public static final Duration MAXIMUM_SESSION_ROOT_WAIT = Duration.ofMinutes(10);
+  /** The abandoned session reclaim bound used unless overridden, five seconds. */
+  public static final Duration DEFAULT_ABANDONED_SESSION_RECLAIM = Duration.ofSeconds(5);
+  /** The shortest abandoned session reclaim bound a caller may set. */
+  public static final Duration MINIMUM_ABANDONED_SESSION_RECLAIM = Duration.ofSeconds(3);
+  /** The longest abandoned session reclaim bound a caller may set. */
+  public static final Duration MAXIMUM_ABANDONED_SESSION_RECLAIM = Duration.ofSeconds(30);
   /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
   public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
   /**
@@ -181,14 +201,15 @@ public record SandboxTimeouts(
     payloadStart = within(payloadStart, "payloadStart", MINIMUM_PAYLOAD_START, MAXIMUM_PAYLOAD_START);
     setupCeiling = within(setupCeiling, "setupCeiling", payloadStart, MAXIMUM_SETUP_CEILING);
     macOsProfileCheck = positive(macOsProfileCheck, "macOsProfileCheck");
-    controlPlanePortWait = Preconditions.nonNull(controlPlanePortWait, "controlPlanePortWait")
-        .map(wait -> positive(wait, "controlPlanePortWait"));
     diagnosticsStall = within(diagnosticsStall, "diagnosticsStall", MINIMUM_DIAGNOSTICS_STALL, MAXIMUM_DIAGNOSTICS_STALL);
     portKeeperRelease = within(portKeeperRelease, "portKeeperRelease", MINIMUM_PORT_KEEPER_RELEASE, MAXIMUM_PORT_KEEPER_RELEASE);
     portKeeperReleasePoll = within(portKeeperReleasePoll, "portKeeperReleasePoll", MINIMUM_PORT_KEEPER_RELEASE_POLL,
         MAXIMUM_PORT_KEEPER_RELEASE_POLL);
     portKeeperStart = within(portKeeperStart, "portKeeperStart", MINIMUM_PORT_KEEPER_START, MAXIMUM_PORT_KEEPER_START);
     shutdownWait = within(shutdownWait, "shutdownWait", MINIMUM_SHUTDOWN_WAIT, MAXIMUM_SHUTDOWN_WAIT);
+    sessionRootWait = within(sessionRootWait, "sessionRootWait", MINIMUM_SESSION_ROOT_WAIT, MAXIMUM_SESSION_ROOT_WAIT);
+    abandonedSessionReclaim = within(abandonedSessionReclaim, "abandonedSessionReclaim", MINIMUM_ABANDONED_SESSION_RECLAIM,
+        MAXIMUM_ABANDONED_SESSION_RECLAIM);
   }
 
   /**
@@ -220,12 +241,13 @@ public record SandboxTimeouts(
         DEFAULT_PAYLOAD_START,
         DEFAULT_SETUP_CEILING,
         DEFAULT_MAC_OS_PROFILE_CHECK,
-        Optional.empty(),
         DEFAULT_DIAGNOSTICS_STALL,
         DEFAULT_PORT_KEEPER_RELEASE,
         DEFAULT_PORT_KEEPER_RELEASE_POLL,
         DEFAULT_PORT_KEEPER_START,
-        DEFAULT_SHUTDOWN_WAIT
+        DEFAULT_SHUTDOWN_WAIT,
+        DEFAULT_SESSION_ROOT_WAIT,
+        DEFAULT_ABANDONED_SESSION_RECLAIM
     );
   }
 
@@ -245,12 +267,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -270,12 +293,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -295,12 +319,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -320,12 +345,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -345,12 +371,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -370,12 +397,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -395,12 +423,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -420,12 +449,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -445,12 +475,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -470,12 +501,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -495,12 +527,13 @@ public record SandboxTimeouts(
         timeout,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -520,12 +553,13 @@ public record SandboxTimeouts(
         payloadStart,
         timeout,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -545,37 +579,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         timeout,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
-    );
-  }
-
-  /** Returns a copy with the control-plane port wait set by the caller. */
-  public SandboxTimeouts withControlPlanePortWait(Duration timeout) {
-    return new SandboxTimeouts(
-        privilegedCommand,
-        privilegedOutputDrain,
-        gracefulShutdown,
-        controlPlaneRelayDrain,
-        bindGuardPollInterval,
-        bindGuardQueryTimeout,
-        bindGuardBlindLimit,
-        bindGuardLastUserWait,
-        bindGuardStillListeningWait,
-        bindGuardCloseWait,
-        payloadStart,
-        setupCeiling,
-        macOsProfileCheck,
-        Optional.of(Preconditions.nonNull(timeout, "controlPlanePortWait")),
-        diagnosticsStall,
-        portKeeperRelease,
-        portKeeperReleasePoll,
-        portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -595,12 +605,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         timeout,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -620,12 +631,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         timeout,
         portKeeperReleasePoll,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -645,12 +657,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         timeout,
         portKeeperStart,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -670,12 +683,13 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         timeout,
-        shutdownWait
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim
     );
   }
 
@@ -695,11 +709,64 @@ public record SandboxTimeouts(
         payloadStart,
         setupCeiling,
         macOsProfileCheck,
-        controlPlanePortWait,
         diagnosticsStall,
         portKeeperRelease,
         portKeeperReleasePoll,
         portKeeperStart,
+        timeout,
+        sessionRootWait,
+        abandonedSessionReclaim
+    );
+  }
+
+  /** Returns a copy with the session root wait replaced. */
+  public SandboxTimeouts withSessionRootWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait,
+        timeout,
+        abandonedSessionReclaim
+    );
+  }
+
+  /** Returns a copy with the abandoned session reclaim bound replaced. */
+  public SandboxTimeouts withAbandonedSessionReclaim(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait,
+        sessionRootWait,
         timeout
     );
   }

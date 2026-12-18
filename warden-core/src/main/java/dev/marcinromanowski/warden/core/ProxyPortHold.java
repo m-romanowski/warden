@@ -13,6 +13,7 @@ import java.net.StandardSocketOptions;
 import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
 import org.eclipse.jetty.server.HttpConnectionFactory;
@@ -55,9 +56,22 @@ final class ProxyPortHold implements AutoCloseable {
       Supplier<List<InetAddress>> offLoopback,
       WildcardHolds wildcards
   ) {
+    return open(server, primary, factory, idleTimeoutMillis, offLoopback, wildcards,
+        new ProxyPortChoice(EPHEMERAL_EVERY_ATTEMPT, Set.of()));
+  }
+
+  static ProxyPortHold open(
+      Server server,
+      InetAddress primary,
+      HttpConnectionFactory factory,
+      long idleTimeoutMillis,
+      Supplier<List<InetAddress>> offLoopback,
+      WildcardHolds wildcards,
+      ProxyPortChoice choice
+  ) {
     refuseWithoutIpv6Loopback();
     return open(server, primary, new PortHoldTargets(otherLoopbackAddresses(primary), offLoopback.get(), wildcards), factory,
-        idleTimeoutMillis, EPHEMERAL_EVERY_ATTEMPT);
+        idleTimeoutMillis, choice);
   }
 
   static ProxyPortHold open(
@@ -81,14 +95,49 @@ final class ProxyPortHold implements AutoCloseable {
       long idleTimeoutMillis,
       IntUnaryOperator portForAttempt
   ) {
+    return open(server, primary, targets, factory, idleTimeoutMillis, new ProxyPortChoice(portForAttempt, Set.of()));
+  }
+
+  static ProxyPortHold open(
+      Server server,
+      InetAddress primary,
+      PortHoldTargets targets,
+      HttpConnectionFactory factory,
+      long idleTimeoutMillis,
+      ProxyPortChoice choice
+  ) {
+    List<ServerConnector> skipped = new ArrayList<>();
+    try {
+      return heldAvoiding(server, primary, targets, factory, idleTimeoutMillis, choice, skipped);
+    } finally {
+      skipped.forEach(ServerConnector::close);
+    }
+  }
+
+  private static ProxyPortHold heldAvoiding(
+      Server server,
+      InetAddress primary,
+      PortHoldTargets targets,
+      HttpConnectionFactory factory,
+      long idleTimeoutMillis,
+      ProxyPortChoice choice,
+      List<ServerConnector> skipped
+  ) {
     targets.wildcards()
         .link();
     String lastTaken = "";
     WildcardHolds through = targets.wildcards();
     for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
       ProxyPortHolds holds = new ProxyPortHolds();
-      ServerConnector listening = listeningOn(server, primary, portForAttempt.applyAsInt(attempt), factory, idleTimeoutMillis);
+      ServerConnector listening = listeningOn(server, primary, choice.portForAttempt()
+          .applyAsInt(attempt), factory, idleTimeoutMillis);
       int port = listening.getLocalPort();
+      if (choice.avoided()
+          .contains(port)) {
+        skipped.add(listening);
+        lastTaken = primary.getHostAddress() + ", where port " + port + " belongs to a session whose end is unconfirmed";
+        continue;
+      }
       InetAddress trying = primary;
       try {
         for (InetAddress other : targets.otherLoopback()) {

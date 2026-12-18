@@ -3,25 +3,13 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.time.Duration;
 
-final class ControlPlanePortWait {
+final class MacOsCloseBounds {
 
-  static final Duration DERIVED_FLOOR = Duration.ofSeconds(60);
-  static final Duration MONITOR_CONTROL = Duration.ofSeconds(10);
-  static final Duration SETTLE_MARGIN = Duration.ofSeconds(2);
+  private static final Duration MONITOR_CONTROL = Duration.ofSeconds(10);
   private static final Duration REAP_FLOOR = Duration.ofSeconds(3);
   private static final Duration PROXY_STOP = SandboxProxyServer.stopBound(SandboxProxyServer.newServer());
 
-  private ControlPlanePortWait() {
-  }
-
-  static Duration effective(SandboxTimeouts timeouts) {
-    return timeouts.controlPlanePortWait()
-        .orElseGet(() -> derived(timeouts));
-  }
-
-  static Duration derived(SandboxTimeouts timeouts) {
-    Duration ownClose = longer(gracefulClose(timeouts), hookClose(timeouts));
-    return longer(DERIVED_FLOOR, sum(ownClose, SETTLE_MARGIN));
+  private MacOsCloseBounds() {
   }
 
   static Duration gracefulClose(SandboxTimeouts timeouts) {

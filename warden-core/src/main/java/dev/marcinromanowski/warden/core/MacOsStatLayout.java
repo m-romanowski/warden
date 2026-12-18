@@ -14,6 +14,8 @@ import java.nio.file.Path;
 final class MacOsStatLayout {
 
   private static final int STAT64_BYTES = 144;
+  private static final long DEVICE_OFFSET = 0;
+  private static final long INODE_OFFSET = 8;
   private static final long MODE_OFFSET = 4;
   private static final long LINKS_OFFSET = 6;
   private static final long UID_OFFSET = 16;
@@ -43,7 +45,8 @@ final class MacOsStatLayout {
       }
       return new MacOsLeaseStatus(Short.toUnsignedInt(stat.get(ValueLayout.JAVA_SHORT, MODE_OFFSET)),
           Short.toUnsignedInt(stat.get(ValueLayout.JAVA_SHORT, LINKS_OFFSET)), stat.get(ValueLayout.JAVA_INT, UID_OFFSET),
-          stat.get(ValueLayout.JAVA_LONG, SIZE_OFFSET));
+          stat.get(ValueLayout.JAVA_LONG, SIZE_OFFSET), stat.get(ValueLayout.JAVA_INT, DEVICE_OFFSET), stat.get(ValueLayout.JAVA_LONG,
+          INODE_OFFSET));
     }
   }
 }

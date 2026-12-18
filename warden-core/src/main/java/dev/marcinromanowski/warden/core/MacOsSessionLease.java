@@ -5,19 +5,25 @@ import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.Optional;
+import java.util.Map;
 
 final class MacOsSessionLease {
 
   static final int O_RDWR = 0x2;
   static final int O_NOFOLLOW = 0x100;
   static final int O_CLOEXEC = 0x100_0000;
+  static final int O_CREAT = 0x200;
   static final int LOCK_EX = 2;
   static final int LOCK_NB = 4;
   static final int LOCK_UN = 8;
   static final int WOULD_BLOCK = 35;
-  private final Path path;
+  static final int RENAME_EXCL = 0x4;
+  private static final int NO_SUCH_FILE = 2;
+  private Path path;
   private final int descriptor;
   private final MacOsStatLayout layout;
   private boolean released;
@@ -28,18 +34,34 @@ final class MacOsSessionLease {
     this.layout = layout;
   }
 
-  static Optional<MacOsSessionLease> acquire(Path directory) throws IOException {
+  static MacOsLeaseAcquire acquire(Path directory) throws IOException {
     return acquire(directory, CurrentPlatform.current());
   }
 
-  static Optional<MacOsSessionLease> acquire(Path directory, String platform) throws IOException {
+  static MacOsLeaseAcquire acquire(Path directory, String platform) throws IOException {
+    return acquire(directory, platform, () -> {});
+  }
+
+  static MacOsLeaseAcquire acquire(Path directory, String platform, Runnable afterTheOpen) throws IOException {
+    return acquire(directory, MacOsSessionMetadata.FILE_NAME, platform, afterTheOpen);
+  }
+
+  static MacOsLeaseAcquire acquire(Path directory, String name, String platform, Runnable afterTheOpen) throws IOException {
     final MacOsStatLayout layout = MacOsStatLayout.of(platform);
-    Path path = directory.toRealPath()
-        .resolve(MacOsSessionMetadata.FILE_NAME);
+    Path path;
+    try {
+      path = directory.toRealPath()
+          .resolve(name);
+    } catch (NoSuchFileException _) {
+      return new Gone();
+    }
     int descriptor;
     try (Arena arena = Arena.ofConfined()) {
-      descriptor = ErrnoCalls.call(MacOsLeaseCalls.OPEN, arena, () -> {}, arena.allocateFrom(path.toString()),
-          O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+      descriptor = ErrnoCalls.call(MacOsLeaseCalls.OPEN, arena, afterTheOpen, arena.allocateFrom(path.toString()),
+          O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0);
+    }
+    if (descriptor == -NO_SUCH_FILE) {
+      return new Gone();
     }
     if (descriptor < 0) {
       throw new IOException("Cannot open macOS session ownership file " + path + ", errno " + -descriptor);
@@ -47,28 +69,65 @@ final class MacOsSessionLease {
     int locked = flock(descriptor, LOCK_EX | LOCK_NB);
     if (locked == -WOULD_BLOCK) {
       closeDescriptor(descriptor);
-      return Optional.empty();
+      return new Busy();
     }
     MacOsSessionLease lease = new MacOsSessionLease(path, descriptor, layout);
     try {
       if (locked != 0) {
         throw new IOException("Cannot lock macOS session ownership file " + path + ", errno " + -locked);
       }
+      if (lease.unlinked()) {
+        lease.release();
+        return new Gone();
+      }
       lease.verify(false);
-      return Optional.of(lease);
+      return new Acquired(lease);
     } catch (IOException | RuntimeException | Error failure) {
       ResourceCleanup.afterFailure(failure, lease::release);
       throw failure;
     }
   }
 
-  Path path() {
+  synchronized Path path() {
     return path;
+  }
+
+  synchronized void publishAs(String name, Runnable afterTheRename) throws IOException {
+    requireHeld();
+    Path target = path.resolveSibling(name);
+    int renamed;
+    try (Arena arena = Arena.ofConfined()) {
+      renamed = ErrnoCalls.call(MacOsLeaseCalls.RENAMEX_NP, arena, () -> {}, arena.allocateFrom(path.toString()),
+          arena.allocateFrom(target.toString()), RENAME_EXCL);
+    }
+    if (renamed != 0) {
+      throw new IOException("Cannot publish macOS session ownership file " + path + " as " + name + ", errno " + -renamed);
+    }
+    afterTheRename.run();
+    path = target;
   }
 
   synchronized void verify(boolean empty) throws IOException {
     MacOsLeaseStatus status = status();
     MacOsSessionFile.verifyStatus(path, status.mode(), status.links(), status.uid(), status.size(), empty);
+  }
+
+  synchronized boolean stillNamed() throws IOException {
+    MacOsLeaseStatus status = status();
+    Map<String, Object> named;
+    try {
+      named = Files.readAttributes(path, "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+    } catch (NoSuchFileException _) {
+      return false;
+    }
+    Number device = (Number) named.get("dev");
+    Number inode = (Number) named.get("ino");
+    return device.intValue() == status.device() && inode.longValue() == status.inode();
+  }
+
+  private synchronized boolean unlinked() throws IOException {
+    MacOsLeaseStatus status = status();
+    return status.links() == 0;
   }
 
   synchronized long size() throws IOException {
@@ -172,6 +231,31 @@ final class MacOsSessionLease {
   private static int closeDescriptor(int descriptor) {
     try (Arena arena = Arena.ofConfined()) {
       return ErrnoCalls.call(MacOsLeaseCalls.CLOSE, arena, () -> {}, descriptor);
+    }
+  }
+
+  static final class Gone implements MacOsLeaseAcquire {
+
+    private Gone() {
+    }
+  }
+
+  static final class Busy implements MacOsLeaseAcquire {
+
+    private Busy() {
+    }
+  }
+
+  static final class Acquired implements MacOsLeaseAcquire {
+
+    private final MacOsSessionLease lease;
+
+    private Acquired(MacOsSessionLease lease) {
+      this.lease = lease;
+    }
+
+    MacOsSessionLease lease() {
+      return lease;
     }
   }
 }

@@ -14,6 +14,8 @@ import java.lang.classfile.ClassModel;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.classfile.constantpool.MemberRefEntry;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.reflect.AccessFlag;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -30,6 +32,7 @@ class MacOsSessionTeardownPolicyTest {
   private static final String TEARDOWN = "MacOsSessionTeardown";
   private static final String MEMBERSHIP_END = "MembershipPayloadEnd";
   private static final String CONSTRUCTOR = "<init>";
+  private static final String OWNER = "MacOsSessionOwner";
 
   @Test
   void onlyTheTeardownBuildsTheMembershipPayloadEnd() throws Exception {
@@ -133,11 +136,180 @@ class MacOsSessionTeardownPolicyTest {
         .isNotEmpty();
   }
 
+  @Test
+  void onlyTheOwnerPublishesTheStagedRecordOrTakesaNamedLeaseAndOnlyTestClassesPassaCreateStepSeam() throws Exception {
+    String core = "Ldev/marcinromanowski/warden/core/";
+    String seam = "(" + core + "MacOsSessionRootLock$Held;Ljava/nio/file/Path;" + core + "DirectoryAcl;Ljava/util/function/Supplier;"
+        + "Ldev/marcinromanowski/warden/api/SandboxTimeouts;Ljava/util/function/Consumer;Ljava/util/function/Consumer;)" + core
+        + "MacOsSessionOwner;";
+    String named = "(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Runnable;)" + core + "MacOsLeaseAcquire;";
+    assertThat(invokersOf(main(), MacOsSessionLease.class, "publishAs", Optional.of("(Ljava/lang/String;Ljava/lang/Runnable;)V")))
+        .containsExactly(OWNER);
+    assertThat(invokersOf(main(), MacOsSessionLease.class, "acquire", Optional.of(named)))
+        .containsExactly(OWNER);
+    assertThat(invokersOf(main(), MacOsSessionOwner.class, "create", Optional.of(seam)))
+        .isEmpty();
+    assertThat(invokersOf(test(), MacOsSessionOwner.class, "create", Optional.of(seam)))
+        .containsExactly("TestOwners");
+  }
+
+  @Test
+  void onlyTheLauncherAndTheStoreOpenaSessionUnderTheRootLockInMain() throws Exception {
+    String held = "Ldev/marcinromanowski/warden/core/MacOsSessionRootLock$Held;";
+    assertThat(invokersOf(main(), MacOsSessionOwner.class, "create", Optional.empty()))
+        .containsExactly("OsSandboxedProcessLauncher");
+    assertThat(invokersOf(main(), MacOsSessionOwner.class, "recover", Optional.empty()))
+        .containsExactly("MacOsSessionStore");
+    assertThat(invokersOf(main(), MacOsSessionRootLock.class, "take", Optional.empty()))
+        .containsExactly("OsSandboxedProcessLauncher");
+    assertThat(declaredMethods(MacOsSessionOwner.class, "create", "recover"))
+        .allMatch(descriptor -> descriptor.startsWith("(" + held));
+  }
+
+  @Test
+  void onlyTheLaunchUnderItsRootLockMakesaSessionDirectoryInMain() throws Exception {
+    assertThat(declaredMethods(LauncherSessionDirectory.class, "create"))
+        .isEmpty();
+    assertThat(invokersOf(main(), LauncherSessionDirectory.class, "createIn", Optional.empty()))
+        .containsExactly("OsSandboxedProcessLauncher");
+    assertThat(invokingMethods(OsSandboxedProcessLauncher.class, LauncherSessionDirectory.class, "createIn"))
+        .isNotEmpty()
+        .allMatch(method -> method.equals("launchInSession") || method.startsWith("lambda$launchInSession$"));
+  }
+
+  @Test
+  void onlyTheLeaseAndTheRootLockFlockAndOnlyTheStoreRemovesaStagedOnlySession() throws Exception {
+    assertThat(invokersOf(main(), MacOsLeaseCalls.class, "FLOCK", Optional.empty()))
+        .containsExactlyInAnyOrder("MacOsSessionLease", "MacOsSessionRootLock");
+    assertThat(invokersOf(main(), MacOsSessionOwner.class, "removeStagedOnly", Optional.empty()))
+        .containsExactly("MacOsSessionStore");
+  }
+
+  @Test
+  void onlyTestClassesPauseaLaunchAtaRootStepOrPickItsProxyPort() throws Exception {
+    String services = ")Ldev/marcinromanowski/warden/core/MacOsLaunchServices;";
+    assertThat(invokersOf(main(), MacOsLaunchServices.class, "rootSteps", Optional.of("(Ljava/util/function/Consumer;" + services)))
+        .isEmpty();
+    assertThat(invokersOf(main(), MacOsLaunchServices.class, "proxyPortForAttempt", Optional.of("(Ljava/util/function/IntUnaryOperator;"
+        + services)))
+        .isEmpty();
+    assertThat(invokersOf(test(), MacOsLaunchServices.class, "rootSteps", Optional.of("(Ljava/util/function/Consumer;" + services)))
+        .isNotEmpty();
+    assertThat(invokersOf(test(), MacOsLaunchServices.class, "proxyPortForAttempt", Optional.of("(Ljava/util/function/IntUnaryOperator;"
+        + services)))
+        .isNotEmpty();
+  }
+
+  @Test
+  void onlyTestClassesSetThePhaseOneClock() throws Exception {
+    String seam = "(Ljava/util/function/LongSupplier;)Ldev/marcinromanowski/warden/core/MacOsLaunchServices;";
+    assertThat(invokersOf(main(), MacOsLaunchServices.class, "reclaimClock", Optional.of(seam)))
+        .isEmpty();
+    assertThat(invokersOf(test(), MacOsLaunchServices.class, "reclaimClock", Optional.of(seam)))
+        .isNotEmpty();
+  }
+
+  @Test
+  void onlyTheSocketDirectoryWalksaSessionTreeThroughItsDeleteSeamInMain() throws Exception {
+    String seam = "(Ljava/nio/file/Path;Ldev/marcinromanowski/warden/core/MacOsSessionOwner;Ljava/util/function/Consumer;)V";
+    assertThat(invokersOf(main(), SessionSocketDirectory.class, "deleteTree", Optional.of(seam)))
+        .isEmpty();
+    assertThat(invokersOf(test(), SessionSocketDirectory.class, "deleteTree", Optional.of(seam)))
+        .containsExactly("SessionSocketDirectoryDeleteRaceTest");
+  }
+
+  @Test
+  void onlyTheLeaseAcquireAndReleaseFlockaRecordAndPublishingKeepsTheLease() throws Exception {
+    String lease = internal(MacOsSessionLease.class);
+    ClassModel model = classes(main())
+        .stream()
+        .filter(each -> each.thisClass()
+            .asInternalName()
+            .equals(lease))
+        .findFirst()
+        .orElseThrow();
+    List<String> flocking = new ArrayList<>();
+    List<String> publishing = new ArrayList<>();
+    for (MethodModel method : model.methods()) {
+      String signature = method.methodName()
+          .stringValue() + method.methodType()
+          .stringValue();
+      List<String> referenced = referencedBy(method);
+      if (referenced.contains("flock")) {
+        flocking.add(signature);
+      }
+      if (method.methodName()
+          .equalsString("publishAs")) {
+        publishing.addAll(referenced);
+      }
+    }
+    assertThat(flocking)
+        .containsExactlyInAnyOrder("acquire(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Runnable;)"
+            + "Ldev/marcinromanowski/warden/core/MacOsLeaseAcquire;", "release()V");
+    assertThat(publishing)
+        .isNotEmpty()
+        .doesNotContain("release", "closeDescriptor", "flock", "FLOCK", "CLOSE");
+  }
+
   static Stream<Arguments> witnesses() {
     return Stream.of(Arguments.of(MacOsSessionTeardown.PortsReleased.class, MacOsSessionTeardown.class),
         Arguments.of(MacOsSessionTeardown.AllStepsHeld.class, MacOsSessionTeardown.class),
         Arguments.of(MacOsSessionTeardown.GaveUp.class, MacOsSessionTeardown.class),
-        Arguments.of(MembershipPayloadEnd.ConfirmedTarget.class, MembershipPayloadEnd.class));
+        Arguments.of(MembershipPayloadEnd.ConfirmedTarget.class, MembershipPayloadEnd.class),
+        Arguments.of(MacOsSessionRootLock.Held.class, MacOsSessionRootLock.class));
+  }
+
+  private static List<String> referencedBy(MethodModel method) {
+    return method.code()
+        .map(code -> code.elementStream()
+            .flatMap(element -> switch (element) {
+              case InvokeInstruction invoke -> Stream.of(invoke.name()
+                  .stringValue());
+              case FieldInstruction field -> Stream.of(field.name()
+                  .stringValue());
+              default -> Stream.empty();
+            })
+            .toList())
+        .orElse(List.of());
+  }
+
+  private static List<String> invokingMethods(Class<?> caller, Class<?> owner, String name) throws Exception {
+    String callerName = internal(caller);
+    String wanted = internal(owner);
+    return classes(main())
+        .stream()
+        .filter(each -> each.thisClass()
+            .asInternalName()
+            .equals(callerName))
+        .flatMap(each -> each.methods()
+            .stream())
+        .filter(method -> method.code()
+            .map(code -> code.elementStream()
+                .anyMatch(element -> element instanceof InvokeInstruction invoke && invoke.owner()
+                    .asInternalName()
+                    .equals(wanted) && invoke.name()
+                    .equalsString(name)))
+            .orElse(false))
+        .map(method -> method.methodName()
+            .stringValue())
+        .toList();
+  }
+
+  private static List<String> declaredMethods(Class<?> owner, String... names) throws Exception {
+    String wanted = internal(owner);
+    List<String> named = List.of(names);
+    return classes(main())
+        .stream()
+        .filter(each -> each.thisClass()
+            .asInternalName()
+            .equals(wanted))
+        .flatMap(each -> each.methods()
+            .stream())
+        .filter(method -> named.contains(method.methodName()
+            .stringValue()))
+        .map(method -> method.methodType()
+            .stringValue())
+        .toList();
   }
 
   private static List<String> buildersOf(List<ClassModel> everyClass, String witness) {

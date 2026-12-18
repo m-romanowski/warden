@@ -88,8 +88,8 @@ class MacOsSessionTeardownTest {
         .isInstanceOf(SandboxEndUnconfirmedException.class);
     assertThat(session.directory())
         .isDirectory();
-    assertThat(MacOsSessionLease.acquire(session.directory()))
-        .isEmpty();
+    assertThat(TestLeases.answer(session.directory()))
+        .isEqualTo("BUSY");
     assertThat(ledger.reservedDescriptors())
         .isPositive();
 
@@ -277,21 +277,22 @@ class MacOsSessionTeardownTest {
 
   @Test
   void recoveredSessionWhoseEndItCannotConfirmGivesUpKeepingTheRecordAndTheDirectoryAndFreesTheLease() throws IOException {
-    Path directory = LauncherSessionDirectory.create(scratch, new StubDirectoryAcl())
+    Path directory = TestSessionRoots.newSession(scratch, new StubDirectoryAcl())
         .path();
     TestSessions.abandoned(directory, QUICK, Optional.empty(), true);
-    MacOsSessionOwner owner = MacOsSessionOwner.recover(directory, new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
+    MacOsSessionOwner owner = TestOwners.recover(directory, new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
         Duration.ofSeconds(1), NoOp::ignore)
         .orElseThrow();
-    MacOsSessionTeardown recovered = MacOsSessionTeardown.recovered(owner, directory, QUICK, TestLaunchServices.stubbed()
+    MacOsSessionTeardown recovered = MacOsSessionTeardown.recovered(owner, directory, QUICK, QUICK.gracefulShutdown(),
+        TestLaunchServices.stubbed()
         .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> true)), lines::add);
 
     assertThatThrownBy(recovered::runRecovered)
         .isInstanceOf(SandboxEndUnconfirmedException.class);
     assertThat(directory.resolve(MacOsSessionMetadata.FILE_NAME))
         .exists();
-    assertThat(MacOsSessionLease.acquire(directory))
-        .hasValueSatisfying(MacOsSessionLease::release);
+    assertThat(TestLeases.answer(directory))
+        .isEqualTo("ACQUIRED");
   }
 
   @Test
@@ -341,13 +342,14 @@ class MacOsSessionTeardownTest {
   }
 
   private MacOsSessionTeardown recoveredOver(StubMacOsProcessAccess kernel) throws IOException {
-    Path directory = LauncherSessionDirectory.create(scratch, new StubDirectoryAcl())
+    Path directory = TestSessionRoots.newSession(scratch, new StubDirectoryAcl())
         .path();
     TestSessions.abandoned(directory, QUICK, Optional.empty(), true);
-    MacOsSessionOwner owner = MacOsSessionOwner.recover(directory, new StubDirectoryAcl(), () -> kernel, Duration.ofSeconds(1),
+    MacOsSessionOwner owner = TestOwners.recover(directory, new StubDirectoryAcl(), () -> kernel, Duration.ofSeconds(1),
             NoOp::ignore)
         .orElseThrow();
-    return MacOsSessionTeardown.recovered(owner, directory, QUICK, TestLaunchServices.stubbed(), lines::add);
+    return MacOsSessionTeardown.recovered(owner, directory, QUICK, QUICK.gracefulShutdown(), TestLaunchServices.stubbed(),
+        lines::add);
   }
 
   private static List<Integer> kernelCalls(StubMacOsProcessAccess kernel) {

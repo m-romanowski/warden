@@ -154,7 +154,7 @@ class ControlPlanePortHolderTest {
   }
 
   private MacOsSessionOwner owner() {
-    return MacOsSessionOwner.create(LauncherSessionDirectory.create(temporary, new StubDirectoryAcl())
+    return TestOwners.create(TestSessionRoots.newSession(temporary, new StubDirectoryAcl())
         .path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {});
   }
 }

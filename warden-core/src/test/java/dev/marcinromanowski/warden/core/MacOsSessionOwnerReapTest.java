@@ -34,7 +34,7 @@ class MacOsSessionOwnerReapTest {
 
   @BeforeEach
   void createTheDirectory() {
-    directory = LauncherSessionDirectory.create(temporary, new StubDirectoryAcl());
+    directory = TestSessionRoots.newSession(temporary, new StubDirectoryAcl());
   }
 
   @AfterEach
@@ -91,7 +91,7 @@ class MacOsSessionOwnerReapTest {
   void kernelThatCannotBeOpenedIsUnreadableWithItsCause() throws Exception {
     TestSessions.abandoned(directory.path(), TIMEOUTS, Optional.empty(), true);
     IllegalStateException unopened = new IllegalStateException("no process table");
-    MacOsSessionOwner recovered = MacOsSessionOwner.recover(directory.path(), new StubDirectoryAcl(), () -> {
+    MacOsSessionOwner recovered = TestOwners.recover(directory.path(), new StubDirectoryAcl(), () -> {
       throw unopened;
     }, Duration.ofSeconds(3), _ -> {})
         .orElseThrow();
@@ -124,8 +124,8 @@ class MacOsSessionOwnerReapTest {
         .isEqualTo(SandboxEndScanOutcome.notRun());
     assertThatThrownBy(() -> TestSessions.release(owner))
         .isInstanceOf(SandboxEndUnconfirmedException.class);
-    assertThat(MacOsSessionLease.acquire(directory.path()))
-        .isEmpty();
+    assertThat(TestLeases.answer(directory.path()))
+        .isEqualTo("BUSY");
   }
 
   @Test
@@ -145,7 +145,7 @@ class MacOsSessionOwnerReapTest {
   }
 
   private MacOsSessionOwner created() {
-    MacOsSessionOwner owner = MacOsSessionOwner.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
+    MacOsSessionOwner owner = TestOwners.create(directory.path(), new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
         TIMEOUTS, _ -> {});
     owners.add(owner);
     return owner;

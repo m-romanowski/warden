@@ -14,9 +14,11 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
@@ -207,22 +209,52 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     OsSandboxedProcess sandboxedProcess;
     try {
       LaunchInterrupts.refuseIfInterrupted("before warden made the session's directory");
-      SessionSocketDirectory socketDirectory = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.create(services
-              .sessionRoot()
-              .orElse(temporary), services.directoryAcl(),
-          parent -> MacOsSessionStore.sweep(parent, services, request.timeouts(), events, () -> deliverWhileLaunching(outbox,
-              scope))));
-      teardown.madeDirectory(socketDirectory.path());
-      MacOsSessionOwner owner = LaunchInterrupts.setAside(() -> MacOsSessionOwner.create(socketDirectory.path(),
-          services.directoryAcl(), services.kernelFactory(), request.timeouts(), events));
-      teardown.owned(owner);
+      Path parent = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.prepare(services.sessionRoot()
+          .orElse(temporary), services.directoryAcl()));
+      MacOsSessionRootLock lock = MacOsSessionRootLock.take(parent, services.directoryAcl(), request.timeouts()
+          .sessionRootWait(), () -> services.rootSteps()
+          .accept(MacOsSessionRootStep.WAITED));
+      List<String> phaseOne = new ArrayList<>();
+      MacOsSweepOutcome swept = null;
+      MacOsSessionOwner owner;
+      Path sessionDirectory;
+      try {
+        swept = LaunchInterrupts.setAside(() -> MacOsSessionStore.sweep(lock, parent, services, request.timeouts(), phaseOne::add));
+        sessionDirectory = LaunchInterrupts.setAside(() -> LauncherSessionDirectory.createIn(parent, services.directoryAcl()))
+            .path();
+        teardown.madeDirectory(sessionDirectory);
+        owner = LaunchInterrupts.setAside(() -> MacOsSessionOwner.create(lock.held(), sessionDirectory, services.directoryAcl(),
+            services.kernelFactory(), request.timeouts(), events));
+        services.rootSteps()
+            .accept(MacOsSessionRootStep.PUBLISHED);
+        teardown.owned(owner);
+      } catch (Throwable underTheLock) {
+        LaunchCleanup.releaseOnto(underTheLock, lock::release);
+        phaseOne.forEach(line -> LaunchCleanup.releaseOnto(underTheLock, () -> deliverLine(line, events, outbox, scope)));
+        if (swept != null) {
+          MacOsSweepOutcome reclaimed = swept;
+          LaunchCleanup.releaseOnto(underTheLock, () -> reclaimed.deleteDisowned(line -> deliverLine(line, events, outbox, scope)));
+        }
+        throw underTheLock;
+      }
+      Throwable afterTheRelease = attempted(null, lock::release);
+      for (String line : phaseOne) {
+        afterTheRelease = attempted(afterTheRelease, () -> deliverLine(line, events, outbox, scope));
+      }
+      services.rootSteps()
+          .accept(MacOsSessionRootStep.RELEASED);
+      MacOsSweepOutcome reclaimed = swept;
+      afterTheRelease = attempted(afterTheRelease, () -> reclaimed.deleteDisowned(line -> deliverLine(line, events, outbox, scope)));
+      LaunchCleanup.throwIfPresent(afterTheRelease);
+      deliverWhileLaunching(outbox, scope);
       LaunchInterrupts.refuseIfInterrupted("while warden made the session's directory");
       Optional<Integer> controlPlane = controlPlanePort(request);
+      swept.refuseHinted(controlPlane);
       if (controlPlane.isPresent()) {
         teardown.markTheControlPlane(proxySettings.wildcards()
             .linkedBinding(), controlPlane.get());
       }
-      SandboxProxyServer proxy = startProxy(request, outbox.proxySinks());
+      SandboxProxyServer proxy = startProxy(request, outbox.proxySinks(), swept.avoidedPorts());
       teardown.servedBy(proxy);
       teardown.adopted(proxy.adoptHolds());
       reservation.trueUp(teardown.heldDescriptors());
@@ -231,10 +263,10 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       deliverWhileLaunching(outbox, scope);
       LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy and port keeper");
       String profile = services.profileTransform()
-          .apply(profile(request, proxy.port(), ownFiles, socketDirectory.path())) + "\n" + owner.clauses();
+          .apply(profile(request, proxy.port(), ownFiles, sessionDirectory)) + "\n" + owner.clauses();
       SeatbeltCommand seatbelt = SeatbeltCommand.byText(checked.sandboxExec(), profile);
       String proxyUrl = childProxyUrl(proxy);
-      if (argumentBytes(monitoredProcessBuilder(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path()))
+      if (argumentBytes(monitoredProcessBuilder(request, seatbelt.wrap(request.command()), proxyUrl, sessionDirectory))
           > MACOS_ARGUMENT_LIMIT - ARGUMENT_MARGIN) {
         Path profilePath = new SeatbeltProfileFile(temporary, ownFiles)
             .write(profile, host);
@@ -243,11 +275,11 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       }
       LaunchInterrupts.refuseIfInterrupted("before warden checked the session's profile");
       services.profileCheck()
-          .verify(seatbelt, socketDirectory.path(), request.timeouts()
+          .verify(seatbelt, sessionDirectory, request.timeouts()
               .macOsProfileCheck());
       LaunchInterrupts.refuseIfInterrupted("while warden checked the session's profile");
       teardown.enterTheHostStart();
-      process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, socketDirectory.path(),
+      process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, sessionDirectory,
           MonitorEnrollment.of(pid -> {
             owner.enroll(pid);
             started.reserve(pid);
@@ -304,6 +336,20 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     return delivered;
   }
 
+  private static Throwable attempted(Throwable first, Runnable step) {
+    try {
+      step.run();
+      return first;
+    } catch (RuntimeException | Error failed) {
+      return LaunchCleanup.carried(first, failed);
+    }
+  }
+
+  private static void deliverLine(String line, Consumer<String> events, SessionOutbox outbox, CallScope scope) {
+    events.accept(line);
+    deliverWhileLaunching(outbox, scope);
+  }
+
   private static void deliverWhileLaunching(SessionOutbox outbox, CallScope scope) {
     DeliveredFailures delivered;
     scope.launchingClaimHeld(true);
@@ -331,6 +377,10 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
   }
 
   SandboxProxyServer startProxy(SandboxLaunchRequest request, ProxySinks sessionSink) {
+    return startProxy(request, sessionSink, Set.of());
+  }
+
+  private SandboxProxyServer startProxy(SandboxLaunchRequest request, ProxySinks sessionSink, Set<Integer> avoidedPorts) {
     return SandboxProxyServer.startOnLoopback(
         proxySettings.loopback(),
         request.networkRules(),
@@ -340,6 +390,8 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
         sessionSink,
         SandboxProxyServer.assembly(request.limits(), proxySettings.offLoopback(), proxySettings.wildcards(),
             proxySettings.macOsUpstreamResolver())
+            .withPortForAttempt(services.proxyPortForAttempt())
+            .withAvoidedPorts(avoidedPorts)
     );
   }
 

@@ -14,7 +14,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.List;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -65,8 +64,8 @@ class SessionSocketDirectoryLaunchReleaseTest {
     assertThatThrownBy(() -> launcher(parent, UnaryOperator.identity())
         .launch(request))
         .isInstanceOf(SandboxRuleRejectedException.class);
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
   }
 
   @Test
@@ -78,8 +77,8 @@ class SessionSocketDirectoryLaunchReleaseTest {
         .build()))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessage("warden.processStart=refuse forbids SeatbeltProfileValidator starting sandbox-exec");
-    assertThat(children(parent.resolve(LauncherSessionDirectory.NAME)))
-        .isEmpty();
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
   }
 
   @Test
@@ -96,7 +95,7 @@ class SessionSocketDirectoryLaunchReleaseTest {
     Path parent = Files.createDirectory(temporary.resolve("parent"));
     UnaryOperator<String> plantUnremovableEntry = profile -> {
       try {
-        Path directory = children(parent.resolve(LauncherSessionDirectory.NAME))
+        Path directory = TestSessionRoots.sessions(parent.resolve(LauncherSessionDirectory.NAME))
             .getFirst();
         Path stuck = Files.createDirectory(directory.resolve("stuck"));
         Files.writeString(stuck.resolve("file"), "x");
@@ -129,9 +128,4 @@ class SessionSocketDirectoryLaunchReleaseTest {
             .toFile());
   }
 
-  private static List<Path> children(Path parent) throws IOException {
-    try (Stream<Path> children = Files.list(parent)) {
-      return children.toList();
-    }
-  }
 }

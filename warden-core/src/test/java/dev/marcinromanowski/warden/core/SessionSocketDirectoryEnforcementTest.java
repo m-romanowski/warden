@@ -443,10 +443,8 @@ class SessionSocketDirectoryEnforcementTest {
     }
     assertThat(Files.readString(root.resolve("child.log")))
         .contains("OWN stream", "OWN sendto", "OWN sendmsg", "SOCKETPAIR OK");
-    try (Stream<Path> children = Files.list(parent.resolve(LauncherSessionDirectory.NAME))) {
-      assertThat(children.toList())
-          .isEmpty();
-    }
+    assertThat(TestSessionRoots.entries(parent.resolve(LauncherSessionDirectory.NAME)))
+        .containsExactly(TestSessionRoots.ROOT_LOCK);
   }
 
   @Test

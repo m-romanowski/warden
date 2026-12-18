@@ -221,7 +221,7 @@ class MacOsSessionRecordKillEnforcementTest {
   private static void sweep(Path parent) {
     Path sessions = parent.resolve(LauncherSessionDirectory.NAME);
     if (Files.isDirectory(sessions)) {
-      MacOsSessionStore.sweep(sessions, MacOsLaunchServices.defaults()
+      TestSweeps.sweep(sessions, MacOsLaunchServices.defaults()
           .rootedAt(parent), SandboxTimeouts.defaults(), line -> System.out.println("R8 sweep " + parent.getFileName() + ": "
           + line));
     }
@@ -268,8 +268,7 @@ class MacOsSessionRecordKillEnforcementTest {
     Path directory = Path.of(ready.get()
         .substring(WRITING.length()));
     try {
-      MacOsSessionLease lease = MacOsSessionLease.acquire(directory)
-          .orElseThrow();
+      MacOsSessionLease lease = TestLeases.acquired(directory);
       try {
         return readThrough(directory, lease);
       } finally {
