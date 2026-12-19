@@ -21,8 +21,6 @@ class MacOsCloseBoundsTest {
 
     assertThat(MacOsCloseBounds.gracefulClose(defaults))
         .isEqualTo(Duration.ofSeconds(34 + 6));
-    assertThat(MacOsCloseBounds.forcedClose(defaults))
-        .isEqualTo(Duration.ofSeconds(29 + 6));
     assertThat(MacOsCloseBounds.hookClose(defaults))
         .isEqualTo(Duration.ofSeconds(10))
         .isEqualTo(defaults.shutdownWait());
@@ -36,9 +34,6 @@ class MacOsCloseBoundsTest {
 
     assertThat(MacOsCloseBounds.gracefulClose(longest))
         .isEqualTo(Duration.ofSeconds(34 + 6)
-            .plus(added));
-    assertThat(MacOsCloseBounds.forcedClose(longest))
-        .isEqualTo(Duration.ofSeconds(29 + 6)
             .plus(added));
     assertThat(MacOsCloseBounds.hookClose(longest))
         .isEqualTo(SandboxTimeouts.DEFAULT_SHUTDOWN_WAIT);

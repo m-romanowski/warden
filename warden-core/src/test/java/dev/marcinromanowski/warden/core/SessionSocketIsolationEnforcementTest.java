@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
@@ -100,7 +101,7 @@ class SessionSocketIsolationEnforcementTest {
             .resolve("t-" + root.getFileName()))
         : root.resolve("one/two");
     OsSandboxedProcessLauncher launcher = MacOsLaunchers.of(_ -> {}, temporary,
-        UnaryOperator.identity());
+        UnaryOperator.identity(), MacOsPortKeeper::onThisHost);
     Path hostLog = root.resolve("host.log");
     Process host = TestProcesses.startLogging(List.of(PYTHON, "-I", probe.toString(), "host", root.toString(), "plain",
         root.resolve("host/s")
@@ -108,6 +109,10 @@ class SessionSocketIsolationEnforcementTest {
     String victimLog = "";
     String moverLog = "";
     Path victimDirectory = null;
+    long keeper = -1;
+    boolean keeperListedWhileItLives = false;
+    boolean keeperEndedWithTheClose = false;
+    SandboxEndUnconfirmedException unconfirmed = null;
     try {
       await(root.resolve("signals/ready"));
       Files.writeString(root.resolve("signals/directory"), "unused");
@@ -119,6 +124,9 @@ class SessionSocketIsolationEnforcementTest {
       try (SandboxedProcess b = launcher.launch(victim)) {
         await(root.resolve("signals/directory-b"));
         victimDirectory = Path.of(Files.readString(root.resolve("signals/directory-b")));
+        keeper = TestPortKeepers.recordedIn(victimDirectory);
+        keeperListedWhileItLives = TestPortKeepers.listed()
+            .contains(keeper);
         List<String> moverCommand = List.of(PYTHON, "-I", probe.toString(), "mover", root.toString(), route);
         if (mover.equals("unsandboxed")) {
           moverLog = unsandboxed(root, moverCommand);
@@ -136,9 +144,10 @@ class SessionSocketIsolationEnforcementTest {
         assertThat(b.waitFor(TIMEOUT))
             .isTrue();
         victimLog = Files.readString(root.resolve("victim.log"));
-      } catch (java.io.UncheckedIOException failure) {
-        SessionSocketTestSupport.requireExternalRelocationRefusal(mover, moverLog, failure);
+      } catch (SandboxEndUnconfirmedException failure) {
+        unconfirmed = failure;
       }
+      keeperEndedWithTheClose = TestPortKeepers.gone(keeper);
       assertThat(victimDirectory)
           .isNotNull();
       if (!mover.equals("unsandboxed")) {
@@ -151,9 +160,11 @@ class SessionSocketIsolationEnforcementTest {
       assertThat(host.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
     } finally {
+      TestPortKeepers.endIfStillListed(keeper);
       host.destroyForcibly();
       System.out.println("HOST " + root.getFileName() + " " + Files.readString(hostLog));
     }
+    final boolean keeperGoneAtTheEnd = TestPortKeepers.gone(keeper);
     String received = Files.readString(root.resolve("signals/received"));
     System.out.println("CROSS " + route + " " + transport + " mover=" + mover + " moverLog="
         + moverLog.strip()
@@ -161,12 +172,25 @@ class SessionSocketIsolationEnforcementTest {
             .replace('\n', ' ')
         + " received=" + received);
 
+    assertThat(keeper)
+        .isGreaterThan(1);
+    assertThat(keeperListedWhileItLives)
+        .isTrue();
+    assertThat(keeperGoneAtTheEnd)
+        .isTrue();
     if (mover.equals("unsandboxed")) {
+      SessionSocketTestSupport.requireExternalRelocationUnconfirmed(unconfirmed);
+      assertThat(keeperEndedWithTheClose)
+          .isFalse();
       assertThat(moverLog)
           .contains("MOVED OK");
       assertThat(received)
           .isEqualTo("[\"probe\"]");
     } else {
+      assertThat(unconfirmed)
+          .isNull();
+      assertThat(keeperEndedWithTheClose)
+          .isTrue();
       assertThat(received)
           .isEqualTo("[]");
       assertThat(moverLog)

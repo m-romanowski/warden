@@ -41,16 +41,25 @@ final class MacOsSweepOutcome {
   }
 
   void deleteDisowned(Consumer<String> lines) {
+    deleteDisowned(lines, _ -> {});
+  }
+
+  void deleteDisowned(Consumer<String> lines, Consumer<Path> beforeEachDelete) {
     Throwable carried = null;
     for (Path reclaimed : disowned()) {
       try {
-        SessionSocketDirectory.deleteAbandoned(reclaimed, _ -> {});
+        SessionSocketDirectory.deleteAbandoned(reclaimed, beforeEachDelete);
       } catch (IOException | RuntimeException failure) {
-        carried = reported(carried, lines, "Cannot delete the directory of reclaimed macOS session " + reclaimed.getFileName() + ": "
-            + failure);
+        carried = reported(carried, lines, undeleted(reclaimed, failure));
+      } catch (Error failure) {
+        carried = reported(LaunchCleanup.carried(carried, failure), lines, undeleted(reclaimed, failure));
       }
     }
     LaunchCleanup.throwIfPresent(carried);
+  }
+
+  private static String undeleted(Path reclaimed, Throwable failure) {
+    return "Cannot delete the directory of reclaimed macOS session " + reclaimed.getFileName() + ": " + failure;
   }
 
   private static Throwable reported(Throwable carried, Consumer<String> lines, String line) {

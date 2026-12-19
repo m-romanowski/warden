@@ -13,10 +13,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 final class SandboxControlPlaneBindGuard implements AutoCloseable {
 
-  private final Process process;
+  private final LongSupplier treeRoot;
   private final int port;
   private final Runnable onViolation;
   private final GuardReports reports;
@@ -42,7 +43,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   private final Optional<SessionOutbox> ownOutbox;
 
   private SandboxControlPlaneBindGuard(
-      Process process,
+      LongSupplier treeRoot,
       int port,
       Runnable onViolation,
       GuardOutlet outlet,
@@ -52,7 +53,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   ) {
     this.clock = seams.clock();
     this.acts = seams.acts();
-    this.process = process;
+    this.treeRoot = treeRoot;
     this.port = port;
     this.onViolation = onViolation;
     this.reports = new GuardReports(outlet.sinks());
@@ -98,8 +99,8 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   ) {
     SessionOutbox outbox = SessionOutbox.handedOver(Preconditions.nonNull(diagnostics, "diagnostics"),
         Preconditions.nonNull(timeouts, "timeouts"));
-    return start(process, expectedPort, onViolation, new GuardOutlet(outbox.guardSinks(), Optional.of(outbox)), listeners, timeouts,
-        seams);
+    return start(pidOf(process), expectedPort, onViolation, new GuardOutlet(outbox.guardSinks(), Optional.of(outbox)), listeners,
+        timeouts, seams);
   }
 
   static SandboxControlPlaneBindGuard start(
@@ -122,12 +123,12 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       SandboxTimeouts timeouts,
       GuardSeams seams
   ) {
-    return start(process, expectedPort, onViolation, new GuardOutlet(Preconditions.nonNull(sinks, "sinks"), Optional.empty()),
+    return start(pidOf(process), expectedPort, onViolation, new GuardOutlet(Preconditions.nonNull(sinks, "sinks"), Optional.empty()),
         listeners, timeouts, seams);
   }
 
   private static SandboxControlPlaneBindGuard start(
-      Process process,
+      LongSupplier treeRoot,
       int expectedPort,
       Runnable onViolation,
       GuardOutlet outlet,
@@ -136,7 +137,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       GuardSeams seams
   ) {
     SandboxControlPlaneBindGuard guard = new SandboxControlPlaneBindGuard(
-        Preconditions.nonNull(process, "process"),
+        Preconditions.nonNull(treeRoot, "treeRoot"),
         expectedPort,
         Preconditions.nonNull(onViolation, "onViolation"),
         outlet,
@@ -154,6 +155,22 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       throw startFailure;
     }
     return guard;
+  }
+
+  static SandboxControlPlaneBindGuard guarding(
+      LongSupplier treeRoot,
+      int expectedPort,
+      Runnable onViolation,
+      GuardSinks sinks,
+      PortListeners listeners,
+      SandboxTimeouts timeouts
+  ) {
+    return start(treeRoot, expectedPort, onViolation, new GuardOutlet(Preconditions.nonNull(sinks, "sinks"), Optional.empty()),
+        listeners, timeouts, GuardSeams.SYSTEM);
+  }
+
+  private static LongSupplier pidOf(Process process) {
+    return Preconditions.nonNull(process, "process")::pid;
   }
 
   @Override
@@ -294,7 +311,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
           + destroyed(destroyedFailure()) + ", but its report had not arrived" + dropped + "it.";
     }
     if (actReported) {
-      return "control-plane bind guard's report after the destroy of the process tree of pid=" + process.pid()
+      return "control-plane bind guard's report after the destroy of the process tree of pid=" + treeRoot.getAsLong()
           + " had not arrived" + dropped + "it.";
     }
     return "control-plane bind guard found port " + port + " bound outside loopback and" + destroyed(destroyedFailure())
@@ -308,9 +325,9 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
 
   private String destroyed(Throwable failure) {
     if (failure == null) {
-      return " destroyed the process tree of pid=" + process.pid();
+      return " destroyed the process tree of pid=" + treeRoot.getAsLong();
     }
-    return " could not destroy the process tree of pid=" + process.pid() + ": " + failure;
+    return " could not destroy the process tree of pid=" + treeRoot.getAsLong() + ": " + failure;
   }
 
   private boolean stopWhatStillRuns(long stopBy) {
@@ -364,6 +381,12 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
 
   boolean running() {
     return !executor.isShutdown();
+  }
+
+  boolean asking() {
+    synchronized (decision) {
+      return !closed && !acting && running();
+    }
   }
 
   private void stopAsking() {
@@ -461,9 +484,9 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
 
   private String destroying(Throwable failure) {
     if (failure == null) {
-      return " Destroying the process tree of pid=" + process.pid() + ".";
+      return " Destroying the process tree of pid=" + treeRoot.getAsLong() + ".";
     }
-    return " Destroying the process tree of pid=" + process.pid() + " failed, so that tree may still be running: " + failure + ".";
+    return " Destroying the process tree of pid=" + treeRoot.getAsLong() + " failed, so that tree may still be running: " + failure + ".";
   }
 
   private void awaitLastUsers(CompletableFuture<String> users) {
@@ -540,7 +563,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       blind = true;
       blindSinceNanos = System.nanoTime();
       reports.offerRepeating("control-plane bind guard has no answer from netstat about port " + port + ": " + failure
-          + ". It keeps asking, and destroys the process tree of pid=" + process.pid() + " at its first failed query "
+          + ". It keeps asking, and destroys the process tree of pid=" + treeRoot.getAsLong() + " at its first failed query "
           + timeouts.bindGuardBlindLimit()
               .toMillis() + " ms or more after this one, unless one answers before.");
       return;

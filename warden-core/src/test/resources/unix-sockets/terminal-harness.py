@@ -106,6 +106,9 @@ try:
             if keeper<=1:raise SystemExit('keeper pid %d'%keeper)
             try:os.kill(keeper,0);keeper_alive=True
             except ProcessLookupError:keeper_alive=False
+            nonce=(root/'keeper-nonce').read_text().split()[0]
+            listing=subprocess.check_output(['/bin/ps','-x','-ww','-o','pid=,args='],text=True).splitlines()
+            publish('keeper-carriers',json.dumps([int(line.split(None,1)[0]) for line in listing if nonce in line.split()]))
             publish('keeper-alive',json.dumps(keeper_alive))
         if mode in keeper_modes and not (root/'keeper-alive').exists():continue
         if 'READY' in events and not sent:

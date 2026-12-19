@@ -260,14 +260,19 @@ class SessionSocketTerminalEnforcementTest {
         .split(" ");
     String aliveBeforeTheExit = Files.readString(temporary.resolve("keeper-alive"))
         .strip();
+    String carriersBeforeTheExit = Files.readString(temporary.resolve("keeper-carriers"))
+        .strip();
     List<Integer> carriers = carriersOfTheSessionsKeeper();
-    System.out.println("terminal row keeper " + keeper[1] + " alive before the exit " + aliveBeforeTheExit
-        + ", carriers of its nonce once the JVM is gone " + carriers);
+    System.out.println("terminal row keeper " + keeper[1] + " alive before the exit " + aliveBeforeTheExit + ", carriers of its nonce"
+        + " before the exit " + carriersBeforeTheExit + " and once the JVM is gone " + carriers);
 
     assertThat(Integer.parseInt(keeper[1]))
         .isGreaterThan(1);
     assertThat(aliveBeforeTheExit)
         .isEqualTo("true");
+    assertThat(carriersBeforeTheExit.replaceAll("[\\[\\] ]", "")
+        .split(","))
+        .contains(keeper[1]);
     assertThat(carriers)
         .isEmpty();
   }
@@ -535,19 +540,22 @@ class SessionSocketTerminalEnforcementTest {
   }
 
   @Test
-  void consumerWhoseCloseThrowsEndsItsJvmOnceItsMainReturns() throws Exception {
+  void monitorThatEndsWithoutAcknowledgingTheCleanupIsaLineAndItsConsumerJvmEndsOnceItsMainReturns() throws Exception {
     SandboxExecResult result = TestProcesses.run(List.of(Path.of(System.getProperty("java.home"), "bin", "java")
             .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", monitorClasspath("headless-close-refused"),
         SessionSocketTerminalMain.class.getName(), temporary.toString(), "headless-close-refused", "/bin/sh", "-c", "exit 0"));
 
     assertThat(result.exitCode())
-        .isEqualTo(1);
-    assertThat(Files.readString(temporary.resolve("launch-failure")))
+        .isZero();
+    assertThat(Files.readString(temporary.resolve("diagnostics")))
+        .contains("failed, and its end was confirmed: ")
         .contains("macOS session monitor ended without acknowledging process-group cleanup");
     assertThat(Files.readString(temporary.resolve("status")))
         .isEqualTo("Optional[0]");
-    assertThat(temporary.resolve("closed"))
+    assertThat(temporary.resolve("launch-failure"))
         .doesNotExist();
+    assertThat(temporary.resolve("closed"))
+        .exists();
   }
 
   private List<Path> sessionLeftovers() throws Exception {

@@ -105,6 +105,10 @@ final class MacOsSessionLease {
     }
     afterTheRename.run();
     path = target;
+    if (!stillNamed()) {
+      throw new IOException("The published macOS session ownership file " + target + " is not the file this lease holds");
+    }
+    verify(false);
   }
 
   synchronized void verify(boolean empty) throws IOException {

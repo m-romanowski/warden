@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -67,6 +68,8 @@ class MacOsSessionRootLaunchTest {
   private static final int LAUNCHES = 16;
 
   private final AtomicInteger requests = new AtomicInteger();
+  private final AtomicBoolean unconfirmed = new AtomicBoolean(true);
+  private final TestShutdownHooks hooks = new TestShutdownHooks();
 
   @TempDir
   private Path temporary;
@@ -172,7 +175,7 @@ class MacOsSessionRootLaunchTest {
     final Path abandoned = abandoned(Optional.of(new MacOsSessionPorts(proxy, OptionalInt.of(controlPlane))));
     List<Integer> offered = new CopyOnWriteArrayList<>();
     MacOsLaunchServices services = services()
-        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> true))
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, unconfirmed::get))
         .proxyPortForAttempt(attempt -> attempt == 0 ? proxy : 0);
     AtomicReference<String> proxyUrl = new AtomicReference<>();
 
@@ -413,8 +416,10 @@ class MacOsSessionRootLaunchTest {
           clock.addAndGet(advances.get(index));
           return new RecordingDeadline(end, confirmWithin.get(index));
         })
-        .proxyPortForAttempt(attempt -> attempt == 0 ? ports.get(left.get())
-            .proxy() : 0);
+        .proxyPortForAttempt(attempt -> attempt == 0 ? Optional.ofNullable(left.get())
+            .map(ports::get)
+            .map(MacOsSessionPorts::proxy)
+            .orElse(0) : 0);
     Consumer<String> sink = line -> {
       lines.add(line);
       if (line.startsWith(LEFT_FOR_LATER)) {
@@ -429,24 +434,26 @@ class MacOsSessionRootLaunchTest {
     })
         .launch(request(TIMEOUTS, Optional.empty())));
     System.out.println("BUDGET SPENT lines " + lines + " confirm within " + confirmWithin + " offered " + offered);
-    MacOsSessionPorts leftPorts = ports.get(left.get());
-    final Throwable hinted = catchThrowable(() -> launcher(services()
-        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> true)), _ -> {})
-        .launch(request(TIMEOUTS, Optional.of(leftPorts.controlPlane()
-            .orElseThrow()))));
 
     assertThat(first)
         .hasMessage(STARTED);
     assertThat(lines)
         .filteredOn(line -> line.startsWith(LEFT_FOR_LATER))
-        .containsExactly(LEFT_FOR_LATER + left.get() + " for a later launch, because this launch spent its abandonedSessionReclaim of "
+        .singleElement()
+        .isEqualTo(LEFT_FOR_LATER + left.get() + " for a later launch, because this launch spent its abandonedSessionReclaim of "
             + RECLAIM + ", and keeps its ports from this launch");
+    MacOsSessionPorts leftPorts = ports.get(left.get());
+    final Throwable hinted = catchThrowable(() -> launcher(services()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, unconfirmed::get)), _ -> {})
+        .launch(request(TIMEOUTS, Optional.of(leftPorts.controlPlane()
+            .orElseThrow()))));
     assertThat(reaped.get())
         .isEqualTo(2);
     assertThat(confirmWithin.get(1))
         .isNotEmpty()
         .allSatisfy(within -> assertThat(within)
-            .isLessThanOrEqualTo(REAP_FLOOR.toNanos()));
+            .isLessThanOrEqualTo(Duration.ofMillis(1)
+                .toNanos()));
     assertThat(abandoned)
         .filteredOn(directory -> !directory.getFileName()
             .toString()
@@ -694,8 +701,8 @@ class MacOsSessionRootLaunchTest {
     MacOsLaunchServices services = new MacOsLaunchServices((_, _, _) -> {}, acl, StubMacOsLaunchAccess::new,
         Optional.of(temporary.toRealPath()), UnaryOperator.identity())
         .portKeepers(TestPortKeepers::scripted)
-        .registry(new MacOsSessionRegistry(new ShutdownHooks(_ -> {}, _ -> {})))
-        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> true));
+        .registry(hooks.registry())
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, unconfirmed::get));
     switch (unread) {
       case "version 1 record left active" -> TestSessions.asVersion1(abandoned);
       case "open errno 13, neither GONE nor BUSY" -> Files.setPosixFilePermissions(record, Set.of());
@@ -741,8 +748,13 @@ class MacOsSessionRootLaunchTest {
   void hintOnaPortHeldOnlyWhereAnotherFreePortIsNotRefusesWithThePortTypeAndaFreePortLaunchesRightAfter(String held)
       throws Exception {
     int hint = freePort();
+    int other = freePort();
+    while (other == hint) {
+      other = freePort();
+    }
+    int recordsOther = other;
     MacOsLaunchServices services = services()
-        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> true));
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, unconfirmed::get));
     List<ServerSocket> listeners = new ArrayList<>();
     Throwable refused;
     Throwable onaFreePort;
@@ -752,15 +764,20 @@ class MacOsSessionRootLaunchTest {
         case "127.0.0.1, the backstop" -> listeners.add(listening(LOOPBACK, hint));
         case "::1, the backstop" -> listeners.add(listening(InetAddress.ofLiteral("::1"), hint));
         case "the control-plane port of an unconfirmed record" ->
-            abandoned(Optional.of(new MacOsSessionPorts(freePort(), OptionalInt.of(hint))));
-        case "the proxy port of an unconfirmed record" -> abandoned(Optional.of(new MacOsSessionPorts(hint, OptionalInt.of(freePort()))));
+            abandoned(Optional.of(new MacOsSessionPorts(recordsOther, OptionalInt.of(hint))));
+        case "the proxy port of an unconfirmed record" ->
+            abandoned(Optional.of(new MacOsSessionPorts(hint, OptionalInt.of(recordsOther))));
         default -> throw new IllegalArgumentException(held);
       }
       int free = freePort();
+      while (free == hint || free == recordsOther) {
+        free = freePort();
+      }
+      int unheld = free;
       refused = catchThrowable(() -> launcher(services, _ -> {})
           .launch(request(TIMEOUTS, Optional.of(hint))));
       onaFreePort = catchThrowable(() -> launcher(services, _ -> {})
-          .launch(request(TIMEOUTS, Optional.of(free))));
+          .launch(request(TIMEOUTS, Optional.of(unheld))));
     } finally {
       for (ServerSocket listener : listeners) {
         listener.close();
@@ -803,8 +820,16 @@ class MacOsSessionRootLaunchTest {
         .isEqualTo("ACQUIRED");
   }
 
+  @AfterEach
+  void endTheSessionsLeftUnconfirmed() throws InterruptedException {
+    unconfirmed.set(false);
+    assertThat(hooks.runEach())
+        .isEmpty();
+  }
+
   private MacOsLaunchServices services() throws IOException {
     return TestLaunchServices.stubbed()
+        .registry(hooks.registry())
         .rootedAt(temporary.toRealPath());
   }
 
@@ -885,7 +910,7 @@ class MacOsSessionRootLaunchTest {
 
   private static OsSandboxedProcessLauncher launcher(MacOsLaunchServices services, Consumer<String> diagnostics,
       StubSeatbeltStart start) {
-    StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(start, TestHostTools::netstat, services);
+    StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(start, timeouts -> port -> List.of(), services);
     return OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), diagnostics, SeatbeltServiceGrants.DECIDED, host,
         TestHostTools.TRUSTED_FACTS, new ProxyLaunchSettings(LOOPBACK, new ProxyBudgetLedger(() -> new HostCeilings(100_000,
             OptionalLong.of(10_000))), List::of));

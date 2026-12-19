@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxControlPlanePortHeldException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
 import dev.marcinromanowski.warden.api.SandboxShuttingDownException;
@@ -39,6 +40,8 @@ class MacOsLaunchSequenceTest {
 
   private final ScriptedPortKeeperKernel kernel = ScriptedPortKeeperKernel.mirroringThisJvm();
   private final List<String> seen = new CopyOnWriteArrayList<>();
+  private final List<Integer> proxyAttempts = new CopyOnWriteArrayList<>();
+  private final List<Long> reservedAtTheStart = new CopyOnWriteArrayList<>();
 
   @Test
   void hintedLaunchSpawnsTheKeeperOverTheHoldsAndTheMarkerRunsTheSeamBeforeTheLineAndWritesTheLineBeforeTheStart()
@@ -50,6 +53,8 @@ class MacOsLaunchSequenceTest {
 
     assertThat(thrown)
         .hasMessage("started");
+    assertThat(proxyAttempts)
+        .startsWith(0);
     assertThat(seen)
         .hasSize(2);
     assertThat(seen.getFirst())
@@ -70,6 +75,45 @@ class MacOsLaunchSequenceTest {
             .isEqualTo(proxy));
     assertThat(sessions())
         .isEmpty();
+  }
+
+  @Test
+  void hintedLaunchReservesOneDescriptorMoreThanAnUnhintedOneForItsMarker() throws Exception {
+    long unhinted = reservedByaLaunch(Optional.empty());
+    long hinted = reservedByaLaunch(Optional.of(freePort()));
+
+    assertThat(reservedAtTheStart)
+        .hasSize(2);
+    assertThat(hinted - unhinted)
+        .isEqualTo(1);
+  }
+
+  private long reservedByaLaunch(Optional<Integer> controlPlane) {
+    OsSandboxedProcessLauncher launcher = launcher(ScriptedPortKeeperKernel.mirroringThisJvm(), new MacOsSessionRegistry(
+        new ShutdownHooks(_ -> {}, _ -> {})), UnaryOperator.identity(), () -> {});
+    long before = ProxyBudgetLedger.ofThisLoader()
+        .reservedDescriptors();
+    catchThrowable(() -> launcher.launch(request(controlPlane)));
+    return reservedAtTheStart.getLast() - before;
+  }
+
+  @Test
+  void keeperThatEndsBeforeTheHostStartRefusesTheLaunchBeforeThePayloadStarts() {
+    OsSandboxedProcessLauncher launcher = launcher(kernel, new MacOsSessionRegistry(new ShutdownHooks(_ -> {}, _ -> {})),
+        UnaryOperator.identity(), () -> {
+          ScriptedPortKeeperEvents events = kernel.opened.getFirst();
+          events.exit(kernel.processes.get(ScriptedPortKeeperKernel.KEEPER)
+              .token());
+          awaitClosed(events);
+        });
+
+    Throwable thrown = catchThrowable(() -> launcher.launch(request(Optional.empty())));
+
+    assertThat(thrown)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining("port keeper pid " + ScriptedPortKeeperKernel.KEEPER + " ended before the payload started");
+    assertThat(seen)
+        .noneMatch(line -> line.startsWith("at the start: "));
   }
 
   @Test
@@ -106,6 +150,8 @@ class MacOsLaunchSequenceTest {
                 .isEqualTo("another uid or another program");
           });
     }
+    assertThat(proxyAttempts)
+        .isEmpty();
     assertThat(kernel.spawns)
         .isEmpty();
     assertThat(seen)
@@ -209,17 +255,41 @@ class MacOsLaunchSequenceTest {
   }
 
   private OsSandboxedProcessLauncher launcher(MacOsSessionRegistry registry, UnaryOperator<MacOsPayloadEnd> payloadEnds) {
+    return launcher(kernel, registry, payloadEnds, () -> {});
+  }
+
+  private OsSandboxedProcessLauncher launcher(ScriptedPortKeeperKernel scripted, MacOsSessionRegistry registry,
+      UnaryOperator<MacOsPayloadEnd> payloadEnds, Runnable afterTheSpawn) {
     MacOsLaunchServices services = TestLaunchServices.stubbed()
         .rootedAt(temporary)
         .registry(registry)
         .payloadEnds(payloadEnds)
-        .portKeepers((timeouts, outbox) -> new MacOsPortKeeper(kernel, new PortKeeperWatch(kernel), timeouts, outbox))
-        .afterPortKeeperSpawn(() -> seen.add("after the spawn: " + recorded()));
+        .portKeepers((timeouts, outbox) -> new MacOsPortKeeper(scripted, new PortKeeperWatch(scripted), timeouts, outbox))
+        .afterPortKeeperSpawn(() -> {
+          seen.add("after the spawn: " + recorded());
+          afterTheSpawn.run();
+        })
+        .proxyPortForAttempt(attempt -> {
+          proxyAttempts.add(attempt);
+          return 0;
+        });
     StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost((_, _) -> {
       seen.add("at the start: " + recorded());
+      reservedAtTheStart.add(ProxyBudgetLedger.ofThisLoader()
+          .reservedDescriptors());
       throw new IllegalStateException("started");
     }, TestHostTools::netstat, services);
     return OsSandboxedProcessLauncher.launchingThrough(TestHostTools.macOs(), _ -> {}, host, TestHostTools.TRUSTED_FACTS);
+  }
+
+  private static void awaitClosed(ScriptedPortKeeperEvents events) {
+    try {
+      assertThat(events.closed.await(10, java.util.concurrent.TimeUnit.SECONDS))
+          .isTrue();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread()
+          .interrupt();
+    }
   }
 
   private SandboxLaunchRequest request(Optional<Integer> controlPlane) {

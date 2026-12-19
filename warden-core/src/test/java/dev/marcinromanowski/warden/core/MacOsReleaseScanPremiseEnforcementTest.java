@@ -145,6 +145,14 @@ class MacOsReleaseScanPremiseEnforcementTest {
         .isZero();
     assertThat(afterTrueKill)
         .isIn(GONE, ZOMBIE);
+    assertThat(printed)
+        .filteredOn(line -> line.startsWith(R4 + "keeper after the stale version "))
+        .isNotEmpty()
+        .allMatch(line -> line.endsWith(LIVE_SAME_TOKEN));
+    assertThat(printed)
+        .filteredOn(line -> line.startsWith(R4 + "stale version "))
+        .isNotEmpty()
+        .allMatch(line -> line.contains(" returned "));
   }
 
   private String staleSignal(MacOsPortKeeperToken stale, int signal) {

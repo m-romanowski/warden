@@ -36,6 +36,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -62,6 +63,27 @@ class MacOsSessionTeardownEnforcementTest {
   private static final String MARKER = "m-[0-9a-f]{32}";
   private static final SandboxTimeouts TIMEOUTS = SandboxTimeouts.defaults()
       .withGracefulShutdown(Duration.ofMillis(200));
+  private static final SandboxTimeouts LONG_GRACE = SandboxTimeouts.defaults()
+      .withGracefulShutdown(Duration.ofSeconds(20));
+  private static final Duration GUARD_LIMIT = SandboxTimeouts.DEFAULT_BIND_GUARD_POLL_INTERVAL
+      .plus(SandboxTimeouts.DEFAULT_BIND_GUARD_QUERY_TIMEOUT)
+      .multipliedBy(2);
+  private static final String NON_LOOPBACK = "is bound to a non-loopback address";
+  private static final String LISTEN_AT_THE_TRIGGER = "exit 0 if fork; POSIX::setsid(); exit 0 if fork; alarm 120; $| = 1;"
+      + " select(undef, undef, undef, 0.01) until getppid() == 1;"
+      + " open(my $p, q(>), q(child.pid.partial)) or die; print $p qq($$\\n); close $p; rename(q(child.pid.partial), q(child.pid));"
+      + " select(undef, undef, undef, 0.05) until -e q(listen.now);" + " my $s = IO::Socket::INET->new(LocalAddr => $ARGV[1],"
+      + " LocalPort => $ARGV[0], Listen => 5, ReuseAddr => 1, ReusePort => 1); open(my $o, q(>), q(child.out.partial)) or die;"
+      + " print $o ($s ? qq(listening $$) : qq(bind failed $!)), qq(\\n); close $o; rename(q(child.out.partial), q(child.out));"
+      + " exit 1 unless $s; while (my $c = $s->accept) { print $c qq(peer\\n); close $c } sleep 300";
+  private static final String ALIVE_AT_THE_TRIGGER = "alive at listen.now";
+  private static final String ENDED_BEFORE_THE_TRIGGER = "the grandchild ended before listen.now";
+  private static final String LISTEN_AT_THE_TERM = "alarm 120; $| = 1; my $term = 0; $SIG{TERM} = sub { $term = 1 };"
+      + " open(my $p, q(>), q(child.pid.partial)) or die; print $p qq($$\\n); close $p; rename(q(child.pid.partial), q(child.pid));"
+      + " select(undef, undef, undef, 0.05) until $term; my $s = IO::Socket::INET->new(LocalAddr => $ARGV[1],"
+      + " LocalPort => $ARGV[0], Listen => 5, ReuseAddr => 1, ReusePort => 1); open(my $o, q(>), q(child.out.partial)) or die;"
+      + " print $o ($s ? qq(listening $$) : qq(bind failed $!)), qq(\\n); close $o; rename(q(child.out.partial), q(child.out));"
+      + " exit 1 unless $s; while (1) { my $c = $s->accept or next; print $c qq(peer\\n); close $c }";
 
   private final List<String> lines = new CopyOnWriteArrayList<>();
   private final FfmHoldSocketBinding binding = FfmHoldSocketBinding.link();
@@ -71,15 +93,23 @@ class MacOsSessionTeardownEnforcementTest {
 
   @Test
   void endUnconfirmedOnceKeepsTheDirectoryTheLeaseAndThePortAndTheSecondCloseFreesThem() throws Exception {
+    final List<Long> keepersBefore = TestPortKeepers.listed();
     Path root = sessionRoot();
-    SandboxedProcess process = MacOsLaunchers.withPayloadEnds(lines::add, root, end -> TestPayloadEnds.unconfirmedFor(end, 1))
+    SandboxedProcess process = MacOsLaunchers.withPayloadEnds(lines::add, root, end -> TestPayloadEnds.unconfirmedFor(end, 1),
+            MacOsPortKeeper::onThisHost)
         .launch(request("exec /bin/sleep 60"));
     try {
       Path directory = onlySession(root);
       int port = proxyPort();
+      final long keeper = TestPortKeepers.recordedIn(directory);
+      final List<Long> listedWhileItLives = TestPortKeepers.listed();
 
       Throwable first = catchThrowable(process::close);
 
+      assertThat(keeper)
+          .isGreaterThan(1);
+      assertThat(listedWhileItLives)
+          .contains(keeper);
       assertThat(first)
           .isInstanceOfSatisfying(SandboxEndUnconfirmedException.class, unconfirmed -> assertThat(unconfirmed.reason())
               .isEqualTo(SandboxEndUnconfirmedReason.MEMBERS_NOT_ENDED));
@@ -99,13 +129,20 @@ class MacOsSessionTeardownEnforcementTest {
     } finally {
       closeAndRemove(process, root);
     }
+    List<Long> left = TestPortKeepers.leftSince(keepersBefore);
+    for (long pid : left) {
+      TestPortKeepers.endIfStillListed(pid);
+    }
+    assertThat(left)
+        .isEmpty();
   }
 
   @Test
-  void stopThatAlwaysFailsRestartsTheGuardUntilTheReapConfirmsAndThenReportsTheStopAsaLine() throws Exception {
+  void stopThatAlwaysFailsKeepsTheLaunchGuardAskingUntilTheReapConfirmsAndThenReportsTheStopAsaLine() throws Exception {
+    final List<Long> keepersBefore = TestPortKeepers.listed();
     Path root = sessionRoot();
     SandboxedProcess launched = MacOsLaunchers.withPayloadEnds(lines::add, root, end -> new FailingStop(TestPayloadEnds.unconfirmedFor(end,
-            1)))
+            1)), MacOsPortKeeper::onThisHost)
         .launch(SandboxLaunchRequest.command("/bin/sh", "-c", "exec /bin/sleep 60")
             .sandboxRoot(temporary)
             .workingDirectory(temporary.toFile())
@@ -117,31 +154,45 @@ class MacOsSessionTeardownEnforcementTest {
     OsSandboxedProcess process = (OsSandboxedProcess) launched;
     try {
       final Path directory = onlySession(root);
+      final long keeper = TestPortKeepers.recordedIn(directory);
+      final List<Long> listedWhileItLives = TestPortKeepers.listed();
       Optional<SandboxControlPlaneBindGuard> launchGuard = process.controlPlaneBindGuard();
 
       Throwable first = catchThrowable(process::close);
-      Optional<SandboxControlPlaneBindGuard> restarted = process.controlPlaneBindGuard();
+      SandboxControlPlaneBindGuard afterTheFirstClose = process.controlPlaneBindGuard()
+          .orElseThrow();
+      boolean askingAfterTheFirstClose = afterTheFirstClose.asking();
 
+      assertThat(keeper)
+          .isGreaterThan(1);
+      assertThat(listedWhileItLives)
+          .contains(keeper);
       assertThat(first)
           .isInstanceOf(SandboxEndUnconfirmedException.class);
-      assertThat(launchGuard)
-          .isPresent();
-      assertThat(restarted)
-          .isPresent()
-          .isNotEqualTo(launchGuard);
+      assertThat(afterTheFirstClose)
+          .isSameAs(launchGuard.orElseThrow());
+      assertThat(askingAfterTheFirstClose)
+          .isTrue();
 
       process.close();
 
+      assertThat(process.controlPlaneBindGuard()
+          .orElseThrow())
+          .isSameAs(afterTheFirstClose);
+      assertThat(afterTheFirstClose.asking())
+          .isFalse();
       assertThat(lines)
           .filteredOn(line -> line.startsWith("the stop of macOS session"))
           .isNotEmpty();
-      assertThat(awaitEnded(process.pid()))
+      assertThat(endedAtTheFirstRead(process.pid()))
           .matches(ENDED);
       assertThat(directory)
           .doesNotExist();
     } finally {
       closeAndRemove(process, root);
     }
+    assertThat(TestPortKeepers.leftSince(keepersBefore))
+        .isEmpty();
   }
 
   @Test
@@ -165,7 +216,7 @@ class MacOsSessionTeardownEnforcementTest {
           .isSameAs(failure);
       long payload = Long.parseLong(Files.readString(pid)
           .strip());
-      assertThat(awaitEnded(payload))
+      assertThat(endedAtTheFirstRead(payload))
           .matches(ENDED);
       assertThat(sessionsUnder(root))
           .isEmpty();
@@ -175,16 +226,21 @@ class MacOsSessionTeardownEnforcementTest {
   }
 
   @Test
-  void startedLineConsumerFailureAfterTheHandOverEndsThePayloadThroughTheHandedOverCloseAndLeavesNoSession() throws Exception {
+  void startedLineConsumerFailureEndsThePayloadAndLeavesNoSessionAndNoKeeper() throws Exception {
+    final List<Long> keepersBefore = TestPortKeepers.listed();
     Path root = sessionRoot();
     IllegalStateException failure = new IllegalStateException("diagnostics failed on the started line");
+    AtomicLong keeperAtTheStartedLine = new AtomicLong(-1);
+    List<Long> listedAtTheStartedLine = new CopyOnWriteArrayList<>();
     Consumer<String> failing = message -> {
       lines.add(message);
       if (message.startsWith(STARTED)) {
+        keeperAtTheStartedLine.set(liveKeeperOf(root, listedAtTheStartedLine));
         throw failure;
       }
     };
-    OsSandboxedProcessLauncher launcher = MacOsLaunchers.withPayloadEnds(failing, root, UnaryOperator.identity());
+    OsSandboxedProcessLauncher launcher = MacOsLaunchers.withPayloadEnds(failing, root, UnaryOperator.identity(),
+        MacOsPortKeeper::onThisHost);
     try {
       Throwable thrown = catchThrowable(() -> launcher.launch(request("exec /bin/sleep 60")));
       long payload = lines.stream()
@@ -195,24 +251,68 @@ class MacOsSessionTeardownEnforcementTest {
 
       assertThat(thrown)
           .isSameAs(failure);
+      assertThat(keeperAtTheStartedLine.get())
+          .isGreaterThan(1);
+      assertThat(listedAtTheStartedLine)
+          .contains(keeperAtTheStartedLine.get());
       assertThat(payload)
           .isGreaterThan(1);
-      assertThat(awaitEnded(payload))
+      assertThat(endedAtTheFirstRead(payload))
           .matches(ENDED);
       assertThat(sessionsUnder(root))
           .isEmpty();
     } finally {
       removeSessionsUnder(root);
     }
+    assertThat(TestPortKeepers.leftSince(keepersBefore))
+        .isEmpty();
+  }
+
+  @Test
+  void consumerFailureOnTheFirstDeliveryAfterTheKeeperSpawnStartsNoPayloadAndLeavesNoSessionAndNoKeeper() throws Exception {
+    final List<Long> keepersBefore = TestPortKeepers.listed();
+    Path root = sessionRoot();
+    IllegalStateException failure = new IllegalStateException("diagnostics failed after the keeper spawn");
+    AtomicBoolean spawned = new AtomicBoolean();
+    List<String> refusedLine = new CopyOnWriteArrayList<>();
+    Consumer<String> failing = message -> {
+      lines.add(message);
+      if (spawned.get() && refusedLine.isEmpty()) {
+        refusedLine.add(message);
+        throw failure;
+      }
+    };
+    OsSandboxedProcessLauncher launcher = MacOsLaunchers.throughServices(failing, OsSandboxedProcessLauncher::startProcess,
+        new MacOsLaunchServices(SeatbeltProfileValidator::verify, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open,
+            Optional.of(root), UnaryOperator.identity())
+            .afterPortKeeperSpawn(() -> spawned.set(true)));
+    try {
+      Throwable thrown = catchThrowable(() -> launcher.launch(request("exec /bin/sleep 60")));
+      System.out.println("K22b refused at the line " + refusedLine + ", lines " + lines);
+
+      assertThat(thrown)
+          .isSameAs(failure);
+      assertThat(lines)
+          .noneMatch(line -> line.startsWith(STARTED));
+      assertThat(sessionsUnder(root))
+          .isEmpty();
+    } finally {
+      removeSessionsUnder(root);
+    }
+    assertThat(TestPortKeepers.leftSince(keepersBefore))
+        .isEmpty();
   }
 
   @Test
   void secondLoaderSweepAnswersBusyOnTheFirstLoadersLiveRecordAndTheFlockStillRefusesAnotherProcess() throws Exception {
+    final List<Long> keepersBefore = TestPortKeepers.listed();
     Path root = sessionRoot();
-    SandboxedProcess process = MacOsLaunchers.withPayloadEnds(lines::add, root, UnaryOperator.identity())
+    SandboxedProcess process = MacOsLaunchers.withPayloadEnds(lines::add, root, UnaryOperator.identity(), MacOsPortKeeper::onThisHost)
         .launch(request("exec /bin/sleep 60"));
     try {
       Path directory = onlySession(root);
+      final long keeper = TestPortKeepers.recordedIn(directory);
+      final List<Long> listedWhileItLives = TestPortKeepers.listed();
       List<String> swept = new CopyOnWriteArrayList<>();
       try (URLClassLoader second = new URLClassLoader(classPath(), ClassLoader.getPlatformClassLoader())) {
         Class<?> loaded = second.loadClass(SecondLoaderSweepMain.class.getName());
@@ -226,13 +326,20 @@ class MacOsSessionTeardownEnforcementTest {
 
       assertThat(directory.resolve(MacOsSessionMetadata.FILE_NAME))
           .exists();
+      System.out.println("K23 second loader swept " + swept);
+      assertThat(keeper)
+          .isGreaterThan(1);
+      assertThat(listedWhileItLives)
+          .contains(keeper);
       assertThat(swept)
-          .noneMatch(line -> line.startsWith("Reclaimed abandoned macOS session"));
+          .isEmpty();
       assertThat(otherProcessLock(directory))
           .startsWith("BUSY");
     } finally {
       closeAndRemove(process, root);
     }
+    assertThat(TestPortKeepers.leftSince(keepersBefore))
+        .isEmpty();
   }
 
   @Test
@@ -333,6 +440,10 @@ class MacOsSessionTeardownEnforcementTest {
           .getDeclaredMethod("sweep", Path.class, Consumer.class);
       sweep.setAccessible(true);
       for (MacOsSessionCreateStep step : MacOsSessionCreateStep.values()) {
+        if (created.isDone()) {
+          observed.put(step.name(), List.of("the create had ended"));
+          break;
+        }
         observed.put(step.name(), gate.reached(step) ? sweptAt(directory, step == MacOsSessionCreateStep.RENAMED
             ? MacOsSessionMetadata.FILE_NAME : MacOsSessionMetadata.STAGED_FILE_NAME, sweep) : List.of("not reached"));
         gate.release(step);
@@ -347,8 +458,8 @@ class MacOsSessionTeardownEnforcementTest {
       gate.releaseAll();
       creator.join(PROTOCOL_LIMIT.toMillis());
       removeSessionsUnder(root);
+      System.out.println("K24 " + observed + ", creator alive " + creator.isAlive());
     }
-    System.out.println("K24 " + observed);
 
     assertThat(creator.isAlive())
         .isFalse();
@@ -396,11 +507,15 @@ class MacOsSessionTeardownEnforcementTest {
 
   @Test
   void recoveredSweepAfterItsJvmIsKilledReleasesTheKeeperByNonceFreesThePortAndDeletesTheDirectory() throws Exception {
+    final List<Long> keepersBefore = TestPortKeepers.listed();
     Path parent = temporary.toRealPath();
     Path protocol = parent.resolve("protocol");
     Process holder = holder(parent, protocol);
+    long keeper = -1;
     try {
       List<String> ready = protocolLine(holder, protocol);
+      keeper = ready.size() > 3 && ready.get(3)
+          .matches("[1-9][0-9]*") ? Long.parseLong(ready.get(3)) : -1;
       assertThat(ready)
           .first()
           .isEqualTo("ready");
@@ -417,6 +532,12 @@ class MacOsSessionTeardownEnforcementTest {
           SeatbeltProfileValidator::verify, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, Optional.of(parent),
           UnaryOperator.identity()), SandboxTimeouts.defaults(), lines::add);
 
+      final boolean keeperGone = TestPortKeepers.gone(keeper);
+
+      assertThat(keeper)
+          .isGreaterThan(1);
+      assertThat(keeperGone)
+          .isTrue();
       assertThat(bindOnce(port))
           .isZero();
       assertThat(directory)
@@ -425,8 +546,325 @@ class MacOsSessionTeardownEnforcementTest {
           .contains("Reclaimed abandoned macOS session " + directory.getFileName());
     } finally {
       TestProcesses.killProcessGroup(holder);
+      TestPortKeepers.endIfStillListed(keeper);
       removeSessionsUnder(parent);
     }
+    assertThat(TestPortKeepers.leftSince(keepersBefore))
+        .isEmpty();
+  }
+
+  @Test
+  void g1ReturningCloseWithTheEndUnconfirmedLeavesaGuardThatEndsaSetsidChildListeningOnTheWildcardOfTheControlPlanePort()
+      throws Exception {
+    GuardWindow window = afterAnUnconfirmedClose("0.0.0.0");
+
+    assertThat(window.listening())
+        .startsWith("listening ");
+    assertThat(window.goneWithinTheGuardsLimit())
+        .isTrue();
+    assertThat(window.peerAfterTheLimit())
+        .startsWith("refused");
+    assertThat(window.lines())
+        .anyMatch(line -> line.contains(NON_LOOPBACK));
+    assertThat(window.leftAfterTheConfirmingClose())
+        .isEmpty();
+  }
+
+  @Test
+  void g1LoopbackControlChildListeningOnLoopbackAfterTheUnconfirmedCloseRunsOnUntilTheConfirmingClose() throws Exception {
+    GuardWindow window = afterAnUnconfirmedClose("127.0.0.1");
+
+    assertThat(window.listening())
+        .startsWith("listening ");
+    assertThat(window.goneWithinTheGuardsLimit())
+        .isFalse();
+    assertThat(window.peerAfterTheLimit())
+        .startsWith("refused");
+    assertThat(window.lines())
+        .noneMatch(line -> line.contains(NON_LOOPBACK));
+    assertThat(window.leftAfterTheConfirmingClose())
+        .isEmpty();
+  }
+
+  @Test
+  void g2PayloadThatIgnoresTermAndListensOnTheWildcardDuringTheGracefulWaitIsEndedByaGuardBeforeTheWaitEnds() throws Exception {
+    Path root = sessionRoot();
+    Path workspace = temporary.toRealPath();
+    int port = freePort();
+    InetAddress peer = nonLoopbackAddress();
+    SandboxedProcess process = guardRowsLauncher(root, UnaryOperator.identity())
+        .launch(hintedRequest("exec /usr/bin/perl -MIO::Socket::INET -e '" + LISTEN_AT_THE_TERM + "' " + port + " 0.0.0.0", port,
+            LONG_GRACE));
+    long payload = -1;
+    long keeper = -1;
+    String listening = "none";
+    String peerAtTheListen = "not tried";
+    String peerAfterTheLimit = "not tried";
+    List<String> netstat = List.of();
+    boolean goneBeforeTheGraceEnded = false;
+    Duration closeTook = null;
+    Throwable closed = null;
+    try {
+      payload = Long.parseLong(awaitLine(workspace.resolve("child.pid")));
+      keeper = TestPortKeepers.recordedIn(onlySession(root));
+      final long closing = System.nanoTime();
+      AtomicLong closeEnded = new AtomicLong();
+      final CompletableFuture<Throwable> close = CompletableFuture.supplyAsync(() -> {
+        Throwable thrown = catchThrowable(process::close);
+        closeEnded.set(System.nanoTime());
+        return thrown;
+      });
+      listening = awaitLine(workspace.resolve("child.out"));
+      peerAtTheListen = peerConnect(peer, port);
+      goneBeforeTheGraceEnded = goneWithin(payload, GUARD_LIMIT);
+      netstat = listeners(port);
+      peerAfterTheLimit = peerConnect(peer, port);
+      closed = close.get(LONG_GRACE.gracefulShutdown()
+          .plus(PROTOCOL_LIMIT)
+          .toSeconds(), TimeUnit.SECONDS);
+      closeTook = Duration.ofNanos(closeEnded.get() - closing);
+    } finally {
+      closeAndRemove(process, root);
+    }
+    List<String> left = leftOf(payload, keeper);
+    endWhatIsLeft(payload, keeper);
+    System.out.println("G-2 payload " + payload + " " + listening + ", peer at the listen " + peerAtTheListen
+        + ", gone within the guard's limit while the close waits " + goneBeforeTheGraceEnded + ", netstat " + netstat
+        + ", peer after the limit " + peerAfterTheLimit + ", close took " + closeTook + " threw " + closed + ", guard lines "
+        + guardLines() + ", left " + left);
+
+    assertThat(listening)
+        .startsWith("listening ");
+    assertThat(goneBeforeTheGraceEnded)
+        .isTrue();
+    assertThat(peerAfterTheLimit)
+        .startsWith("refused");
+    assertThat(lines)
+        .anyMatch(line -> line.contains(NON_LOOPBACK));
+    assertThat(closed)
+        .isNull();
+    assertThat(closeTook)
+        .isLessThan(LONG_GRACE.gracefulShutdown());
+    assertThat(left)
+        .isEmpty();
+  }
+
+  @Test
+  void g3RunningGuardEndsaSetsidChildListeningOnTheWildcardOfTheControlPlanePortWhileTheSessionIsOpen() throws Exception {
+    Path root = sessionRoot();
+    Path workspace = temporary.toRealPath();
+    int port = freePort();
+    InetAddress peer = nonLoopbackAddress();
+    SandboxedProcess process = guardRowsLauncher(root, UnaryOperator.identity())
+        .launch(hintedRequest(listenAtTheTrigger(port, "0.0.0.0"), port, TIMEOUTS));
+    long child = -1;
+    long keeper = -1;
+    String atTheTrigger = "not reached";
+    String listening = "none";
+    String peerAtTheListen = "not tried";
+    String peerAfterTheLimit = "not tried";
+    boolean gone = false;
+    List<String> netstat = List.of();
+    try {
+      child = Long.parseLong(awaitLine(workspace.resolve("child.pid")));
+      keeper = TestPortKeepers.recordedIn(onlySession(root));
+      atTheTrigger = ended(child) ? ENDED_BEFORE_THE_TRIGGER : ALIVE_AT_THE_TRIGGER;
+      Files.writeString(workspace.resolve("listen.now"), "now");
+      listening = awaitLine(workspace.resolve("child.out"));
+      peerAtTheListen = peerConnect(peer, port);
+      gone = goneWithin(child, GUARD_LIMIT);
+      netstat = listeners(port);
+      peerAfterTheLimit = peerConnect(peer, port);
+    } finally {
+      closeAndRemove(process, root);
+    }
+    List<String> left = leftOf(child, keeper);
+    endWhatIsLeft(child, keeper);
+    System.out.println("G-3 child " + child + " " + atTheTrigger + ", " + listening + ", peer at the listen " + peerAtTheListen
+        + ", gone within the guard's limit " + gone + ", netstat " + netstat + ", peer after the limit " + peerAfterTheLimit
+        + ", guard lines " + guardLines() + ", left " + left);
+
+    assertThat(atTheTrigger)
+        .isEqualTo(ALIVE_AT_THE_TRIGGER);
+    assertThat(listening)
+        .startsWith("listening ");
+    assertThat(gone)
+        .isTrue();
+    assertThat(peerAfterTheLimit)
+        .startsWith("refused");
+    assertThat(lines)
+        .anyMatch(line -> line.contains(NON_LOOPBACK));
+    assertThat(left)
+        .isEmpty();
+  }
+
+  private GuardWindow afterAnUnconfirmedClose(String address) throws Exception {
+    Path root = sessionRoot();
+    Path workspace = temporary.toRealPath();
+    int port = freePort();
+    InetAddress peer = nonLoopbackAddress();
+    SandboxedProcess process = guardRowsLauncher(root, end -> new FailingStop(TestPayloadEnds.unconfirmedFor(end, 1)))
+        .launch(hintedRequest(listenAtTheTrigger(port, address), port, TIMEOUTS));
+    long child = -1;
+    long keeper = -1;
+    Throwable first = null;
+    String atTheTrigger = "not reached";
+    String listening = "none";
+    String peerAtTheListen = "not tried";
+    String peerAfterTheLimit = "not tried";
+    boolean gone = false;
+    List<String> netstat = List.of();
+    try {
+      child = Long.parseLong(awaitLine(workspace.resolve("child.pid")));
+      keeper = TestPortKeepers.recordedIn(onlySession(root));
+      first = catchThrowable(process::close);
+      atTheTrigger = ended(child) ? ENDED_BEFORE_THE_TRIGGER : ALIVE_AT_THE_TRIGGER;
+      Files.writeString(workspace.resolve("listen.now"), "now");
+      listening = awaitLine(workspace.resolve("child.out"));
+      peerAtTheListen = peerConnect(peer, port);
+      gone = goneWithin(child, GUARD_LIMIT);
+      netstat = listeners(port);
+      peerAfterTheLimit = peerConnect(peer, port);
+    } finally {
+      closeAndRemove(process, root);
+    }
+    List<String> left = leftOf(child, keeper);
+    endWhatIsLeft(child, keeper);
+    System.out.println("G-1 " + address + " child " + child + ", first close " + first + ", " + atTheTrigger + ", " + listening
+        + ", peer " + peer + " at the listen " + peerAtTheListen + ", gone within the guard's limit " + gone + ", netstat " + netstat
+        + ", peer after the limit " + peerAfterTheLimit + ", guard lines " + guardLines() + ", left " + left);
+    assertThat(first)
+        .isInstanceOf(SandboxEndUnconfirmedException.class);
+    assertThat(atTheTrigger)
+        .isEqualTo(ALIVE_AT_THE_TRIGGER);
+    return new GuardWindow(listening, gone, peerAfterTheLimit, List.copyOf(lines), left);
+  }
+
+  private OsSandboxedProcessLauncher guardRowsLauncher(Path root, UnaryOperator<MacOsPayloadEnd> payloadEnds) {
+    return MacOsLaunchers.throughServices(lines::add, OsSandboxedProcessLauncher::startProcess, new MacOsLaunchServices(
+        SeatbeltProfileValidator::verify, new MacOsDirectoryAcl(), MacOsNativeProcessAccess::open, Optional.of(root),
+        UnaryOperator.identity())
+        .payloadEnds(payloadEnds));
+  }
+
+  private SandboxLaunchRequest hintedRequest(String script, int port, SandboxTimeouts timeouts) throws IOException {
+    Path workspace = temporary.toRealPath();
+    return SandboxLaunchRequest.command("/bin/sh", "-c", script)
+        .sandboxRoot(workspace)
+        .workingDirectory(workspace.toFile())
+        .filesystemRule(FilesystemRule.allow(RulePath.tree(workspace), "guard rows", AccessKind.READ, AccessKind.WRITE,
+            AccessKind.EXECUTE))
+        .controlPlaneHint(java.net.URI.create("http://127.0.0.1:" + port + "/"))
+        .timeouts(timeouts)
+        .logFile(workspace.resolve("guard.log")
+            .toFile())
+        .build();
+  }
+
+  private static String listenAtTheTrigger(int port, String address) {
+    return "/usr/bin/perl -MIO::Socket::INET -MPOSIX -e '" + LISTEN_AT_THE_TRIGGER + "' " + port + " " + address
+        + "; exec /bin/sleep 60";
+  }
+
+  private List<String> guardLines() {
+    return lines.stream()
+        .filter(line -> line.startsWith("control-plane bind guard") || line.contains(NON_LOOPBACK))
+        .map(line -> line.length() > 200 ? line.substring(0, 200) : line)
+        .toList();
+  }
+
+  private static String awaitLine(Path file) throws IOException {
+    MonotonicDeadline deadline = MonotonicDeadline.after(END_LIMIT);
+    while (!Files.exists(file) && deadline.ahead()) {
+      LockSupport.parkNanos(POLL_NANOS);
+    }
+    return Files.exists(file) ? Files.readString(file)
+        .strip() : "no " + file.getFileName();
+  }
+
+  private static boolean goneWithin(long pid, Duration limit) throws IOException {
+    MonotonicDeadline deadline = MonotonicDeadline.after(limit);
+    while (!ended(pid)) {
+      if (!deadline.ahead()) {
+        return false;
+      }
+      LockSupport.parkNanos(POLL_NANOS);
+    }
+    return true;
+  }
+
+  private static boolean ended(long pid) throws IOException {
+    String state = processState(pid);
+    return state.matches(ENDED);
+  }
+
+  private static boolean awaitEndedMatches(long pid) throws IOException {
+    String state = awaitEnded(pid);
+    return state.matches(ENDED);
+  }
+
+  private static void endWhatIsLeft(long member, long keeper) throws IOException {
+    if (member > 1 && TestProcesses.run(List.of("/bin/ps", "-ww", "-o", "args=", "-p", Long.toString(member)))
+        .output()
+        .contains("child.pid.partial")) {
+      ProcessHandle.of(member)
+          .ifPresent(ProcessHandle::destroyForcibly);
+    }
+    TestPortKeepers.endIfStillListed(keeper);
+  }
+
+  private static List<String> leftOf(long member, long keeper) throws IOException {
+    List<String> left = new ArrayList<>();
+    for (long pid : new long[] {member, keeper}) {
+      if (pid > 1 && !awaitEndedMatches(pid)) {
+        left.add(pid + " " + processState(pid));
+      }
+    }
+    if (keeper <= 1) {
+      left.add("no port keeper pid in the record");
+    }
+    return left;
+  }
+
+  private static InetAddress nonLoopbackAddress() throws IOException {
+    return java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())
+        .stream()
+        .filter(face -> {
+          try {
+            return face.isUp() && !face.isLoopback();
+          } catch (java.net.SocketException unreadable) {
+            return false;
+          }
+        })
+        .flatMap(face -> java.util.Collections.list(face.getInetAddresses())
+            .stream())
+        .filter(address -> address instanceof java.net.Inet4Address && !address.isLinkLocalAddress())
+        .findFirst()
+        .orElseThrow(() -> new IOException("this host has no non-loopback IPv4 address to connect from"));
+  }
+
+  private static String peerConnect(InetAddress peer, int port) {
+    try (java.net.Socket socket = new java.net.Socket()) {
+      socket.connect(new java.net.InetSocketAddress(peer, port), 1000);
+      socket.setSoTimeout(1000);
+      java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(),
+          java.nio.charset.StandardCharsets.US_ASCII));
+      String read = reader.readLine();
+      return "connected, read " + read;
+    } catch (IOException refused) {
+      return "refused " + refused;
+    }
+  }
+
+  private static List<String> listeners(int port) throws IOException {
+    return TestProcesses.run(List.of("/usr/sbin/netstat", "-an", "-p", "tcp"))
+        .output()
+        .lines()
+        .filter(line -> line.contains("LISTEN") && Arrays.stream(line.trim()
+                .split("\\s+"))
+            .anyMatch(column -> column.endsWith("." + port)))
+        .map(String::trim)
+        .toList();
   }
 
   private Path sessionRoot() throws IOException {
@@ -680,6 +1118,23 @@ class MacOsSessionTeardownEnforcementTest {
       LockSupport.parkNanos(POLL_NANOS);
     }
     return List.of("no protocol line, holder alive " + holder.isAlive());
+  }
+
+  private static String endedAtTheFirstRead(long pid) throws IOException {
+    String first = processState(pid);
+    String last = awaitEnded(pid);
+    System.out.println("PAYLOAD pid " + pid + " first read " + first + ", last read " + last);
+    return first;
+  }
+
+  private static long liveKeeperOf(Path root, List<Long> listed) {
+    try {
+      long keeper = TestPortKeepers.recordedIn(onlySession(root));
+      listed.addAll(TestPortKeepers.listed());
+      return keeper;
+    } catch (IOException unread) {
+      throw new UncheckedIOException(unread);
+    }
   }
 
   private static String awaitEnded(long pid) throws IOException {

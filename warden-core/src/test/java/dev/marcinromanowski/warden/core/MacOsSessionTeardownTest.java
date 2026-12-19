@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.eclipse.jetty.server.Server;
@@ -101,6 +102,67 @@ class MacOsSessionTeardownTest {
         .doesNotExist();
     assertThat(ledger.reservedDescriptors())
         .isZero();
+  }
+
+  @Test
+  void closeWhoseEarlierRunWasUnconfirmedWithaFailureReturnsOnceEveryStepHolds() {
+    AtomicBoolean running = new AtomicBoolean(true);
+    AtomicBoolean failing = new AtomicBoolean(true);
+    TeardownTestSession session = session(TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, running::get)), new ForcedStubProcess(Optional.empty(), true),
+        stopping(failing), lines::add);
+
+    Throwable first = catchThrowable(session.process()::close);
+    running.set(false);
+    failing.set(false);
+    Throwable second = catchThrowable(session.process()::close);
+
+    assertThat(first)
+        .isInstanceOf(SandboxEndUnconfirmedException.class);
+    assertThat(first.getSuppressed())
+        .extracting(Throwable::getMessage)
+        .contains("Failed to stop sandbox proxy server");
+    assertThat(second)
+        .isNull();
+    assertThat(session.directory())
+        .doesNotExist();
+  }
+
+  @Test
+  void shutdownCloseThatFailsaStepLeavesTheFailureForTheConsumersClose() {
+    AtomicBoolean failing = new AtomicBoolean(true);
+    TeardownTestSession session = session(TestLaunchServices.stubbed(), new ForcedStubProcess(Optional.empty(), true),
+        stopping(failing), lines::add);
+
+    session.teardown()
+        .closeAtShutdown();
+    failing.set(false);
+    Throwable consumers = catchThrowable(session.process()::close);
+
+    assertThat(consumers)
+        .isInstanceOfSatisfying(SandboxCleanupIncompleteException.class, incomplete -> assertThat(incomplete.resources())
+            .containsExactly(SandboxResource.PROXY));
+    assertThat(session.directory())
+        .doesNotExist();
+  }
+
+  @Test
+  void recoveredRunOfaLaunchedSessionIsRefusedAndKeepsItsLease() {
+    TeardownTestSession session = session(TestLaunchServices.stubbed(), new ForcedStubProcess(Optional.empty(), true), new Server(),
+        lines::add);
+
+    Throwable refused = catchThrowable(session.teardown()::runRecovered);
+    String lease = TestLeases.answer(session.directory());
+    session.process()
+        .close();
+
+    assertThat(refused)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("recovered");
+    assertThat(lease)
+        .isEqualTo("BUSY");
+    assertThat(session.directory())
+        .doesNotExist();
   }
 
   @Test
@@ -320,6 +382,22 @@ class MacOsSessionTeardownTest {
   void recoveredLeaseReleaseRefusesaNullProof() {
     assertThatThrownBy(() -> MacOsSessionOwner.releaseRecovered(null))
         .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void forcedDestroyBeforeThePayloadStartedForcesTheEndThroughTheSessionsMembers() {
+    AtomicInteger proofs = new AtomicInteger();
+    MacOsLaunchServices services = TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> proofs.incrementAndGet() < 0));
+    ProxyReservation reservation = ledger.reserve(1, 1, ProxyFixedShare.MAC_OS, 0);
+    MacOsSessionTeardown teardown = TestSessions.prepared(services, reservation, SessionOutbox.handedOver(lines::add, QUICK), QUICK);
+
+    teardown.destroyForcibly();
+    final int afterTheDestroy = proofs.get();
+    teardown.failedLaunch(new IllegalStateException("the host start failed"));
+
+    assertThat(afterTheDestroy)
+        .isEqualTo(1);
   }
 
   @Test

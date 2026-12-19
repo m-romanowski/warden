@@ -85,7 +85,7 @@ class OsSandboxedProcessCloseTest {
     SessionSocketDirectory directory = SessionSocketTestSupport.directory(temporary);
     SandboxProxyServer proxy = SessionSocketTestSupport.proxy(temporary.toString(), _ -> {});
     OsSandboxedProcess sandboxed = SessionSocketTestSupport.sandboxed(process, proxy, profile, directory, SandboxTimeouts.defaults()
-            .withGracefulShutdown(Duration.ofSeconds(1)));
+            .withGracefulShutdown(Duration.ofSeconds(60)));
 
     sandboxed.close();
 

@@ -370,6 +370,7 @@ class MacOsLaunchKeeperEnforcementTest {
             .isFalse();
       } else {
         assertThat(refused)
+            .isInstanceOf(SandboxControlPlanePortHeldException.class)
             .hasMessageContaining(session.getFileName()
                 .toString());
       }
@@ -689,9 +690,15 @@ class MacOsLaunchKeeperEnforcementTest {
           ended = endedTheReapersWay(record, workspace);
         }
       } finally {
-        Files.writeString(workspace.resolve(MacOsLaunchHolderMain.CHAIN_STOP), "stop");
-        cleanUp(root);
-        killIfStillAlive(keeper);
+        try {
+          Files.writeString(workspace.resolve(MacOsLaunchHolderMain.CHAIN_STOP), "stop");
+        } finally {
+          try {
+            cleanUp(root);
+          } finally {
+            killIfStillAlive(keeper);
+          }
+        }
       }
     }
     System.out.println("SURV-CHAIN launched while the census or the beat showed the chain alive at its proxy attempt "
@@ -1565,19 +1572,22 @@ class MacOsLaunchKeeperEnforcementTest {
   void k12SystemExitFromaSinkOraConsumerProcessDuringTheCloseOrTheHookStillEndsTheJvmWithinTheShutdownWait() throws Exception {
     ShutdownExitLeg inaClose = shutdownExit(MacOsLaunchHolderMain.SINK_EXITS_IN_A_CLOSE);
     ShutdownExitLeg onaHookLine = shutdownExit(MacOsLaunchHolderMain.SINK_EXITS_ON_A_HOOK_LINE);
-    ShutdownExitLeg onaProxyLine = shutdownExit(MacOsLaunchHolderMain.SINK_EXITS_ON_A_PROXY_LINE);
+    ShutdownExitLeg onAnyLine = shutdownExit(MacOsLaunchHolderMain.SINK_EXITS_ON_ANY_LINE);
     ShutdownExitLeg embedded = shutdownExit(MacOsLaunchHolderMain.EMBEDDED_PROCESS_EXITS);
 
-    System.out.println("K12 hook-time markers, sink-exits-on-a-hook-line " + onaHookLine.reached() + ", sink-exits-on-a-proxy-line "
-        + onaProxyLine.reached() + ", embedded-process-exits " + embedded.reached());
+    System.out.println("K12 hook-time markers, sink-exits-on-a-hook-line " + onaHookLine.reached() + ", sink-exits-on-any-line "
+        + onAnyLine.reached() + ", embedded-process-exits " + embedded.reached());
 
     assertThat(inaClose.reached())
         .containsExactly(MacOsLaunchHolderMain.SINK_REACHED);
+    assertThat(inaClose.sinkThread())
+        .isNotEmpty()
+        .isNotEqualTo("warden-shutdown-close");
     assertThat(onaHookLine.carriersAtTheEnd())
         .isEmpty();
     assertThat(onaHookLine.directoryAtTheEnd())
         .isFalse();
-    assertThat(List.of(inaClose, onaHookLine, onaProxyLine, embedded))
+    assertThat(List.of(inaClose, onaHookLine, onAnyLine, embedded))
         .allSatisfy(leg -> {
           assertThat(leg.ended())
               .isTrue();
@@ -1759,8 +1769,14 @@ class MacOsLaunchKeeperEnforcementTest {
       SandboxedProcess next = launcher.launch(request(root, SLEEP, 0));
       next.close();
 
+      Path sinkReached = root.resolve(MacOsLaunchHolderMain.SINK_REACHED);
+      String sinkThread = Files.exists(sinkReached) ? Files.readString(sinkReached)
+          .strip()
+          .substring(MacOsLaunchHolderMain.SINK_REACHED.length())
+          .strip() : "";
       ShutdownExitLeg leg = new ShutdownExitLeg(mode, ended, exit, took, keeper, reached, carriersAtTheEnd, bindAtTheEnd,
-          directoryAtTheEnd, payloadEnded, carriers(nonce), asNobody("4", LOOPBACK.getHostAddress(), proxy, 1, 0), Files.exists(session));
+          directoryAtTheEnd, payloadEnded, carriers(nonce), asNobody("4", LOOPBACK.getHostAddress(), proxy, 1, 0), Files.exists(session),
+          sinkThread);
       System.out.println("EXIT " + leg + ", printed " + printed.readSoFar());
       return leg;
     } finally {

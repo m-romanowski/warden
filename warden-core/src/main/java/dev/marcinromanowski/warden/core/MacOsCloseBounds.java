@@ -19,12 +19,6 @@ final class MacOsCloseBounds {
         bindGuard);
   }
 
-  static Duration forcedClose(SandboxTimeouts timeouts) {
-    Duration bindGuard = timeouts.effectiveBindGuardCloseWait();
-    return sum(bindGuard, timeouts.gracefulShutdown(), MONITOR_CONTROL, PROXY_STOP, reap(timeouts),
-        timeouts.portKeeperRelease(), bindGuard);
-  }
-
   static Duration hookClose(SandboxTimeouts timeouts) {
     return timeouts.shutdownWait();
   }

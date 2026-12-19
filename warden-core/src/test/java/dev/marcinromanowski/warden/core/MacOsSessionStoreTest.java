@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -298,6 +299,29 @@ class MacOsSessionStoreTest {
               + ": java.nio.file.AccessDeniedException: " + directory, "records left 1");
           default -> throw new IllegalArgumentException(vanish);
         });
+  }
+
+  @Test
+  void sessionDirectoryWhoseRecordCannotBeStatedIsUnreadAndRefusesEveryHint() throws Exception {
+    Path directory = abandon(false);
+    List<String> lines = new ArrayList<>();
+    MacOsSweepOutcome outcome;
+    Files.setPosixFilePermissions(directory, Set.of());
+    try {
+      outcome = TestSweeps.sweep(directory.getParent(), new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(),
+          StubMacOsProcessAccess::new, Optional.of(directory.getParent()), UnaryOperator.identity())
+          .portKeepers(TestPortKeepers::scripted), TIMEOUTS, lines::add);
+    } finally {
+      Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
+    }
+
+    assertThat(lines)
+        .containsExactly("Cannot reclaim macOS session " + directory.getFileName() + ": java.nio.file.AccessDeniedException: "
+            + directory.resolve(MacOsSessionMetadata.FILE_NAME));
+    assertThatThrownBy(() -> outcome.refuseHinted(Optional.of(41_002)))
+        .isExactlyInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageStartingWith("warden refuses this launch with control-plane port 41002, because it could not read the ports of"
+            + " macOS session " + directory.getFileName());
   }
 
   private Path abandon(boolean enroll) throws Exception {

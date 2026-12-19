@@ -12,12 +12,17 @@ final class TestLaunchServices {
   static final long ENROLLED_ROOT = 42;
 
   private static Path sessionRoot;
+  private static int openClasses;
 
   private TestLaunchServices() {
   }
 
   static MacOsLaunchServices stubbed() {
-    return new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), StubMacOsLaunchAccess::new, Optional.of(sessionRoot()),
+    return stubbedAt(sessionRoot());
+  }
+
+  static MacOsLaunchServices stubbedAt(Path root) {
+    return new MacOsLaunchServices((_, _, _) -> {}, new StubDirectoryAcl(), StubMacOsLaunchAccess::new, Optional.of(root),
         UnaryOperator.identity())
         .portKeepers(TestPortKeepers::scripted)
         .registry(new MacOsSessionRegistry(new ShutdownHooks(_ -> {}, _ -> {})));
@@ -33,5 +38,18 @@ final class TestLaunchServices {
       }
     }
     return sessionRoot;
+  }
+
+  static synchronized void classStarted() {
+    openClasses++;
+  }
+
+  static synchronized Optional<Path> classEnded() {
+    openClasses--;
+    Optional<Path> ended = openClasses == 0 ? Optional.ofNullable(sessionRoot) : Optional.empty();
+    if (ended.isPresent()) {
+      sessionRoot = null;
+    }
+    return ended;
   }
 }

@@ -18,37 +18,31 @@ final class OsSandboxedProcess implements SandboxedProcess {
   private final MacOsSessionTeardown teardown;
   private final Optional<URI> resolvedControlPlaneUri;
   private final SessionOutbox outbox;
-  private final Supplier<PortListeners> portListeners;
-  private final SandboxTimeouts timeouts;
 
   private OsSandboxedProcess(
       Process process,
       MacOsSessionTeardown teardown,
       Optional<URI> controlPlaneUri,
-      SessionOutbox outbox,
-      SandboxTimeouts timeouts,
-      Supplier<PortListeners> portListeners
+      SessionOutbox outbox
   ) {
-    this.timeouts = timeouts;
     this.process = process;
     this.terminal = process instanceof MacOsSessionProcess session ? session.embeddedTerminalControl() : Optional.empty();
     this.teardown = Preconditions.nonNull(teardown, "teardown");
     this.resolvedControlPlaneUri = controlPlaneUri;
     this.outbox = outbox;
-    this.portListeners = portListeners;
-    teardown.guardedBy(this::startTheBindGuard);
   }
 
   static OsSandboxedProcess inSession(Process process, MacOsSessionTeardown teardown, Optional<URI> controlPlaneUri,
-      SessionOutbox outbox, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
-    return new OsSandboxedProcess(process, teardown, controlPlaneUri, outbox, timeouts, portListeners);
+      SessionOutbox outbox) {
+    return new OsSandboxedProcess(process, teardown, controlPlaneUri, outbox);
   }
 
-  private Optional<SandboxControlPlaneBindGuard> startTheBindGuard() {
-    return resolvedControlPlaneUri
+  static Supplier<Optional<SandboxControlPlaneBindGuard>> bindGuardStarter(MacOsSessionTeardown teardown,
+      Optional<URI> controlPlaneUri, SessionOutbox outbox, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
+    return () -> controlPlaneUri
         .map(URI::getPort)
         .filter(port -> port > 0)
-        .map(port -> SandboxControlPlaneBindGuard.start(process, port, teardown::destroyForcibly, outbox.guardSinks(),
+        .map(port -> SandboxControlPlaneBindGuard.guarding(teardown::treeRoot, port, teardown::destroyForcibly, outbox.guardSinks(),
             portListeners.get(), timeouts));
   }
 

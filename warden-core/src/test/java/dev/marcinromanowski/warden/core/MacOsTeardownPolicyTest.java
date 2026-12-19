@@ -99,7 +99,7 @@ class MacOsTeardownPolicyTest {
     assertThat(nonPrivateMethods(mainClasses, SessionHolds.class))
         .containsExactlyInAnyOrder("descriptors", "close", "snapshot");
     assertThat(nonPrivateMethods(mainClasses, ControlPlaneMarker.class))
-        .containsExactlyInAnyOrder("hold", "port", "descriptor", "close");
+        .containsExactlyInAnyOrder("hold", "hold", "port", "descriptor", "close");
   }
 
   private static void sort(String member, String types, List<String> exposing, List<String> wide) {

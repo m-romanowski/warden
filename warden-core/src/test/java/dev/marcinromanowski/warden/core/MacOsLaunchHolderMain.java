@@ -103,7 +103,6 @@ final class MacOsLaunchHolderMain {
         exit 0 if $next;
         POSIX::setsid();
         $hop++;
-        next if $hop % 10;
         open(my $beat, '>', "chain.beat.$$") or next;
         print $beat $hop;
         close($beat);
@@ -153,7 +152,7 @@ final class MacOsLaunchHolderMain {
   static final String LAUNCHES_IN_A_HOOK_WITH_A_SESSION = "launches-in-a-hook-with-a-session";
   static final String SINK_EXITS_IN_A_CLOSE = "sink-exits-in-a-close";
   static final String SINK_EXITS_ON_A_HOOK_LINE = "sink-exits-on-a-hook-line";
-  static final String SINK_EXITS_ON_A_PROXY_LINE = "sink-exits-on-a-proxy-line";
+  static final String SINK_EXITS_ON_ANY_LINE = "sink-exits-on-any-line";
   static final String EMBEDDED_PROCESS_EXITS = "embedded-process-exits";
   static final String EXITS_WITH_A_TERM_IGNORING_PAYLOAD = "exits-with-a-term-ignoring-payload";
   static final String EXITING = "exiting";
@@ -203,7 +202,7 @@ final class MacOsLaunchHolderMain {
           halted, HALTED_AFTER_THE_KEEPER_KILL));
       case EXITS_WHILE_A_CLOSE_STICKS -> services.payloadEnds(end -> new StickingPayloadEnd(end, root.resolve(STUCK)));
       case SINK_EXITS_IN_A_CLOSE, SINK_EXITS_ON_A_HOOK_LINE -> services.payloadEnds(StopFailingPayloadEnd::new);
-      case SINK_EXITS_ON_A_PROXY_LINE -> services.payloadEnds(end -> new PausingPayloadEnd(end, PROXY_LINE_WINDOW));
+      case SINK_EXITS_ON_ANY_LINE -> services.payloadEnds(end -> new PausingPayloadEnd(end, PROXY_LINE_WINDOW));
       case UNCONFIRMED_ONCE -> services.payloadEnds(end -> TestPayloadEnds.unconfirmedFor(end, 1));
       default -> services;
     };
@@ -220,7 +219,7 @@ final class MacOsLaunchHolderMain {
     keeper.set(keeperOf(session));
     awaitGo(root.resolve(GO));
     switch (mode) {
-      case EXITS, SINK_EXITS_ON_A_HOOK_LINE, SINK_EXITS_ON_A_PROXY_LINE, EMBEDDED_PROCESS_EXITS, EXITS_WITH_A_TERM_IGNORING_PAYLOAD ->
+      case EXITS, SINK_EXITS_ON_A_HOOK_LINE, SINK_EXITS_ON_ANY_LINE, EMBEDDED_PROCESS_EXITS, EXITS_WITH_A_TERM_IGNORING_PAYLOAD ->
           exit(root);
       case EXITS_WHILE_A_CLOSE_STICKS -> {
         Thread.ofPlatform()
@@ -265,7 +264,7 @@ final class MacOsLaunchHolderMain {
       System.out.println(line);
       boolean exitsHere = switch (mode) {
         case SINK_EXITS_IN_A_CLOSE, SINK_EXITS_ON_A_HOOK_LINE -> line.contains(STOP_FAILED);
-        case SINK_EXITS_ON_A_PROXY_LINE -> true;
+        case SINK_EXITS_ON_ANY_LINE -> true;
         default -> false;
       };
       if (!exiting || !exitsHere) {
@@ -282,11 +281,11 @@ final class MacOsLaunchHolderMain {
 
   private static SandboxLaunchRequest requestOf(Path root, String mode, int controlPlane) throws IOException {
     return switch (mode) {
-      case SINK_EXITS_ON_A_PROXY_LINE -> request(root, controlPlane, "while :; do /usr/bin/curl -s -o /dev/null http://denied.invalid/;"
+      case SINK_EXITS_ON_ANY_LINE -> request(root, controlPlane, "while :; do /usr/bin/curl -s -o /dev/null http://denied.invalid/;"
           + " /bin/sleep 0.05; done", shortlyWaited());
       case EMBEDDED_PROCESS_EXITS -> embedded(root, controlPlane);
-      case SURVIVOR_SLEEP -> request(root, controlPlane, "echo $$ > " + ROOT_PID + " && exec /bin/sleep 600", SandboxTimeouts.defaults());
-      case SURVIVOR_IGNORING -> request(root, controlPlane, "trap '' HUP TERM INT && echo $$ > " + ROOT_PID + " && exec /bin/sleep 600",
+      case SURVIVOR_SLEEP -> request(root, controlPlane, rootPidWritten() + " && exec /bin/sleep 600", SandboxTimeouts.defaults());
+      case SURVIVOR_IGNORING -> request(root, controlPlane, "trap '' HUP TERM INT && " + rootPidWritten() + " && exec /bin/sleep 600",
           SandboxTimeouts.defaults());
       case SURVIVOR_SETSID -> scripted(root, controlPlane, SETSID_SCRIPT, SETSID_CHILD, "");
       case SURVIVOR_CONNECTS -> scripted(root, controlPlane, CONNECTS_SCRIPT, CONNECTS_CHILD, "");
@@ -305,8 +304,12 @@ final class MacOsLaunchHolderMain {
       throws IOException {
     Path workspace = Files.createDirectories(root.resolve("workspace"));
     Files.writeString(workspace.resolve(name), script);
-    return request(root, controlPlane, "echo $$ > " + ROOT_PID + " && exec /usr/bin/perl " + name + arguments,
+    return request(root, controlPlane, rootPidWritten() + " && exec /usr/bin/perl " + name + arguments,
         SandboxTimeouts.defaults());
+  }
+
+  private static String rootPidWritten() {
+    return "echo $$ > " + ROOT_PID + ".partial && /bin/mv " + ROOT_PID + ".partial " + ROOT_PID;
   }
 
   private static SandboxTimeouts shortlyWaited() {

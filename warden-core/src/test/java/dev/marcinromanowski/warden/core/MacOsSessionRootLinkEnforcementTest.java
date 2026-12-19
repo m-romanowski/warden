@@ -205,12 +205,16 @@ class MacOsSessionRootLinkEnforcementTest {
         assertThat(control.exitCode())
             .isZero();
         for (String label : probed.keySet()) {
-          assertThat(outcome(unsandboxed, label, "name", "link"))
-              .startsWith("errno 0 ");
+          for (String route : ROUTES) {
+            assertThat(outcome(unsandboxed, label, route, "link"))
+                .startsWith("errno 0 ");
+          }
         }
         for (String label : List.of("root-lock", "second-record", "second-staged", "own-record")) {
-          assertThat(outcome(unsandboxed, label, "name", "clone"))
-              .startsWith("errno 0 ");
+          for (String route : ROUTES) {
+            assertThat(outcome(unsandboxed, label, route, "clone"))
+                .startsWith("errno 0 ");
+          }
         }
       } finally {
         standIns.addAll(0, entriesOf(made));

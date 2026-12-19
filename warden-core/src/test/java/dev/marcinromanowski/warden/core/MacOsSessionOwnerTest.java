@@ -154,8 +154,8 @@ class MacOsSessionOwnerTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"STAGED", "LOCKED", "MARKED", "VERIFIED", "WRITTEN", "RENAMING"})
-  void createThatFailsBeforeTheRenameReleasesTheStagedLeaseAndTheFailedLaunchDeletesTheDirectory(String step) throws Exception {
+  @ValueSource(strings = {"STAGED", "LOCKED", "MARKED", "VERIFIED", "WRITTEN", "RENAMING", "RENAMED"})
+  void createThatFailsAtAnyStepReleasesItsLeaseAndTheFailedLaunchDeletesTheDirectory(String step) throws Exception {
     Path directory = directory(new StubDirectoryAcl());
     IllegalStateException stopped = new IllegalStateException("stopped at " + step);
     Throwable refused = catchThrowable(() -> TestOwners.create(directory, new StubDirectoryAcl(), StubMacOsLaunchAccess::new,
@@ -165,8 +165,9 @@ class MacOsSessionOwnerTest {
             throw stopped;
           }
         }));
+    String locked = step.equals("RENAMED") ? RECORD : STAGED;
     List<String> observed = new ArrayList<>(namesAndMarkers(directory));
-    observed.add(STAGED + " " + TestLeases.answer(directory, STAGED));
+    observed.add(locked + " " + TestLeases.answer(directory, locked));
     TestSessions.failedLaunch(directory, refused);
     observed.add("suppressed " + refused.getSuppressed().length);
     observed.add(Files.exists(directory) ? "directory kept" : "directory deleted");
@@ -174,8 +175,43 @@ class MacOsSessionOwnerTest {
     assertThat(refused)
         .isSameAs(stopped);
     assertThat(observed)
-        .isEqualTo(List.of("names [" + CONTROL + ", " + STAGED + "]", "markers " + (List.of("STAGED", "LOCKED")
-            .contains(step) ? 0 : 64), STAGED + " ACQUIRED", "suppressed 0", "directory deleted"));
+        .isEqualTo(List.of("names [" + CONTROL + ", " + locked + "]", "markers " + (List.of("STAGED", "LOCKED")
+            .contains(step) ? 0 : 64), locked + " ACQUIRED", "suppressed 0", "directory deleted"));
+  }
+
+  @Test
+  void recordSwappedForAnotherPrivateFileAtTheRenameRefusesTheCreateAndTheFailedLaunchDeletesTheDirectory() throws Exception {
+    Path directory = directory(new StubDirectoryAcl());
+    Path record = directory.resolve(RECORD);
+    List<MacOsSessionOwner> created = new ArrayList<>();
+    Throwable refused = catchThrowable(() -> created.add(TestOwners.create(directory, new StubDirectoryAcl(),
+        StubMacOsLaunchAccess::new, TIMEOUTS, _ -> {}, reached -> {
+          if (reached == MacOsSessionCreateStep.RENAMED) {
+            swap(record);
+          }
+        })));
+    if (refused != null) {
+      TestSessions.failedLaunch(directory, refused);
+    }
+
+    assertThat(created)
+        .isEmpty();
+    assertThat(refused)
+        .isExactlyInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("Cannot establish macOS session ownership")
+        .cause()
+        .hasMessage("The published macOS session ownership file " + record + " is not the file this lease holds");
+    assertThat(directory)
+        .doesNotExist();
+  }
+
+  private static void swap(Path record) {
+    try {
+      Files.delete(record);
+      MacOsSessionFile.create(record);
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
   }
 
   private Path directory(DirectoryAcl acl) throws IOException {

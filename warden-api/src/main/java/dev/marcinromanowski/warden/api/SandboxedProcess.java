@@ -69,13 +69,12 @@ public interface SandboxedProcess extends AutoCloseable {
   /**
    * Tears down the sandbox (proxy, generated profile and bridging processes), the process itself, and on macOS the
    * session socket directory, then delivers its lines, on the closing thread unless another close or call takes them.
-   * warden's own close never calls the starter's {@link Process}, so reading it there is the consumer's own call.
-   *
-   * <p>On Linux a close ends with {@link SandboxEndUnconfirmedException} when the end is unconfirmed, or
-   * {@link SandboxCleanupIncompleteException} when it is confirmed and named resources stayed. A later call retries only
-   * the proxy, a re-entrant call from elsewhere still throws {@link IllegalStateException}, and a call during the delivery
-   * repeats the verdict. On macOS a close throws neither, a close whose stop throws leaves the proxy and a bind guard
-   * running, and a later call returns without running the close again.
+   * warden's own close never calls the starter's {@link Process}, so reading it there is the consumer's own call. An
+   * unconfirmed end throws {@link SandboxEndUnconfirmedException}, and on macOS keeps the proxy, its holds, a bind
+   * guard and the session's lock. A failed release after a confirmed end throws {@link
+   * SandboxCleanupIncompleteException}, and a stop that threw with the end confirmed is a delivered line. A later call
+   * retries only the proxy on Linux and reruns only an unfinished close on macOS. On Linux a re-entrant call from
+   * elsewhere throws {@link IllegalStateException} and a call during the delivery repeats the verdict.
    */
   @Override
   void close();

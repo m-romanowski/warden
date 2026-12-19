@@ -1471,9 +1471,10 @@ that half is refused with a `SandboxEstablishmentException` naming what it needs
 to lower `SandboxLimits.proxyConnections` or `SandboxLimits.proxyThreads`, and a launch whose count
 before the start passes it is refused before any child starts. The reservation is returned once, when
 the process closes and when the launch fails after reserving, an `Error` from the Linux session store
-included. On macOS a close whose stop throws, or whose proxy fails to stop, keeps the reservation
+included. On macOS a close whose end stays unconfirmed, or whose proxy fails to stop, keeps the reservation
 with the proxy's holds while the consumer's JVM lives, and so does a launch that fails after its process
-started when ending that process throws, so the budget never counts as free what is still held. The
+started when ending that process throws, so the budget never counts as free what is still held. A stop
+that throws while the end is confirmed is a diagnostics line, and that close returns the reservation. The
 proxy's threads are daemon threads, so what is kept does not keep that JVM alive. On
 Linux every refusal after the reservation returns it: at the capture,
 at the `payloadStart` and `setupCeiling` bounds, at the byte that lets the payload go and its exit wait,

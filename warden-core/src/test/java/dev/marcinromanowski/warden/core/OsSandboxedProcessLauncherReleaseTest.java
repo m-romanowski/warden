@@ -159,7 +159,6 @@ class OsSandboxedProcessLauncherReleaseTest {
   void failedLaunchCarriesTheConsumersFailuresOnTheProxyStopAndTheSessionCleanupAsSuppressed(@TempDir Path scratchParameter)
       throws IOException {
     Path scratch = scratchParameter.toRealPath();
-    IllegalStateException guardFailure = new IllegalStateException("the bind guard could not be set up");
     List<Throwable> refused = new CopyOnWriteArrayList<>();
     SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
         .sandboxRoot(scratch)
@@ -173,10 +172,8 @@ class OsSandboxedProcessLauncherReleaseTest {
         refused.add(failure);
         throw failure;
       }
-    }, new StubSeatbeltLaunchHost(() -> new MacOsSessionProcess(new StubProcess(), signal -> false),
-        timeouts -> {
-          throw guardFailure;
-        }));
+    }, new StubSeatbeltLaunchHost(() -> interruptingTheLaunch(new MacOsSessionProcess(new StubProcess(), signal -> false)),
+        timeouts -> port -> List.of()));
     final LedgerAndSessions before = LedgerAndSessions.now();
 
     Throwable thrown = failedWithin(launcher, request);
@@ -190,7 +187,7 @@ class OsSandboxedProcessLauncherReleaseTest {
         .anySatisfy(message -> assertThat(message)
             .startsWith("the consumer refused macOS session cleanup scans="));
     assertThat(thrown)
-        .isSameAs(guardFailure);
+        .isInstanceOf(SandboxLaunchInterruptedException.class);
     assertThat(thrown.getSuppressed())
         .containsAll(refused);
   }
@@ -306,11 +303,10 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void launchWhoseProcessObjectCannotBeBuiltKillsTheWholeTreeStopsTheProxyAndRemovesTheProfile(@TempDir Path scratchParameter)
+  void launchThatFailsAfterTheHostStartKillsTheWholeTreeStopsTheProxyAndRemovesTheProfile(@TempDir Path scratchParameter)
       throws Exception {
     Path scratch = scratchParameter.toRealPath();
     List<String> diagnostics = new ArrayList<>();
-    IllegalStateException guardFailure = new IllegalStateException("the bind guard could not be set up");
     AtomicReference<Process> started = new AtomicReference<>();
     List<ProcessHandle> children = new CopyOnWriteArrayList<>();
     SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
@@ -326,15 +322,13 @@ class OsSandboxedProcessLauncherReleaseTest {
           started.set(process);
           children.addAll(process.children()
               .toList());
-          return process;
-        }, timeouts -> {
-          throw guardFailure;
-        }));
+          return interruptingTheLaunch(process);
+        }, timeouts -> port -> List.of()));
 
     Throwable thrown = failedWithin(launcher, request);
 
     assertThat(thrown)
-        .isSameAs(guardFailure);
+        .isInstanceOf(SandboxLaunchInterruptedException.class);
     assertThat(children)
         .hasSize(2);
     assertThat(started.get()
@@ -349,6 +343,12 @@ class OsSandboxedProcessLauncherReleaseTest {
         .anyMatch(message -> message.startsWith("proxy stopped port="));
     assertThat(profiles())
         .isEqualTo(profilesBefore);
+  }
+
+  private static Process interruptingTheLaunch(Process started) {
+    Thread.currentThread()
+        .interrupt();
+    return started;
   }
 
   private static Process startedWithTwoChildren() {
@@ -782,7 +782,7 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   @Test
-  void forcedDestroyOnAnotherThreadDuringTheReleaseKillsWithoutWaitingForIt(@TempDir Path scratchParameter) throws Exception {
+  void forcedDestroyOnAnotherThreadDuringTheReleaseReturnsWithoutWaitingAndKillsNothing(@TempDir Path scratchParameter) throws Exception {
     CountDownLatch releasing = new CountDownLatch(1);
     CountDownLatch finish = new CountDownLatch(1);
     ScriptedProcess direct = new ScriptedProcess(false, Stream::empty);
@@ -811,11 +811,59 @@ class OsSandboxedProcessLauncherReleaseTest {
     assertThat(returnedDuringTheRelease)
         .isTrue();
     assertThat(direct.killed)
+        .hasValue(0);
+  }
+
+  @Test
+  void forcedDestroyOnAnotherThreadWhileTheCloseStopsThePayloadReturnsWithoutWaitingAndKillsOnce(@TempDir Path scratchParameter)
+      throws Exception {
+    CountDownLatch stopping = new CountDownLatch(1);
+    CountDownLatch released = new CountDownLatch(1);
+    ScriptedProcess direct = new ScriptedProcess(true, Stream::empty);
+    MacOsLaunchServices services = TestLaunchServices.stubbed()
+        .payloadEnds(end -> new HeldStop(end, stopping, released));
+    Path profile = Files.createFile(scratchParameter.toRealPath()
+        .resolve("profile-" + System.nanoTime() + ".sb"));
+    SessionOutbox outbox = SessionOutbox.handedOver(_ -> {}, SandboxTimeouts.defaults());
+    SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
+        "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
+    OsSandboxedProcess process = TestSessions.open(services, direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(),
+        outbox, SandboxTimeouts.defaults(), TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
+    Thread closing = Thread.ofPlatform()
+        .start(() -> catchThrowable(process::close));
+    boolean held;
+    boolean returnedDuringTheStop;
+    int killedDuringTheStop;
+    boolean closed;
+    try {
+      held = stopping.await(5, TimeUnit.SECONDS);
+      returnedDuringTheStop = Thread.ofPlatform()
+          .start(() -> catchThrowable(process::destroyForcibly))
+          .join(Duration.ofSeconds(1));
+      killedDuringTheStop = direct.killed.get();
+    } finally {
+      released.countDown();
+      closed = closing.join(Duration.ofSeconds(5));
+      if (!closed) {
+        closing.interrupt();
+        closing.join(Duration.ofSeconds(5));
+      }
+    }
+
+    assertThat(held)
+        .isTrue();
+    assertThat(returnedDuringTheStop)
+        .isTrue();
+    assertThat(killedDuringTheStop)
+        .isEqualTo(1);
+    assertThat(closed)
+        .isTrue();
+    assertThat(direct.killed)
         .hasValue(1);
   }
 
   @Test
-  void forcedDestroyFromTheDiagnosticsConsumerAtTheDeliveryStillKillsTheTree(@TempDir Path scratchParameter) throws Exception {
+  void forcedDestroyFromTheDiagnosticsConsumerAfterTheConfirmedEndKillsNothing(@TempDir Path scratchParameter) throws Exception {
     AtomicInteger killedBeforeTheProxyStopped = new AtomicInteger(-1);
     AtomicReference<OsSandboxedProcess> self = new AtomicReference<>();
     ScriptedProcess direct = new ScriptedProcess(false, Stream::empty);
@@ -833,7 +881,7 @@ class OsSandboxedProcessLauncherReleaseTest {
     assertThat(killedBeforeTheProxyStopped)
         .hasValue(0);
     assertThat(direct.killed)
-        .hasValue(1);
+        .hasValue(0);
   }
 
   @Test

@@ -21,25 +21,33 @@ class SessionHoldsTest {
   private static final InetAddress IPV4_WILDCARD = InetAddress.ofLiteral("0.0.0.0");
 
   @Test
-  @EnabledOnOs(OS.MAC)
-  void adoptionTakesEveryHoldSoTheEmptiedProxyPortHoldClosesNoneOfThem(@TempDir Path sessions) {
+  void adoptionTakesEveryHoldSoTheEmptiedProxyPortHoldClosesNoneOfThem() {
     RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.asSet();
-    SessionHolds holds;
     int heldBefore;
     int heldAfter;
     try (ProxyPortHold hold = scripted(binding)) {
       heldBefore = hold.held();
-      holds = hold.adopt();
+      hold.adopt();
       heldAfter = hold.held();
     }
-    List<String> closesBeforeTheProof = closes(binding);
-
-    TestEndProofs.closeHolds(sessions, holds);
 
     assertThat(List.of(heldBefore, heldAfter))
         .containsExactly(2, 0);
-    assertThat(closesBeforeTheProof)
+    assertThat(closes(binding))
         .isEmpty();
+  }
+
+  @Test
+  @EnabledOnOs(OS.MAC)
+  void adoptedHoldsCloseThroughTheEndProof(@TempDir Path sessions) {
+    RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.asSet();
+    SessionHolds holds;
+    try (ProxyPortHold hold = scripted(binding)) {
+      holds = hold.adopt();
+    }
+
+    TestEndProofs.closeHolds(sessions, holds);
+
     assertThat(closes(binding))
         .containsExactly("close 7", "close 7");
   }

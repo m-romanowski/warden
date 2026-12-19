@@ -257,7 +257,7 @@ class LaunchHostToolsTest {
     StubSeatbeltLaunchHost host = new StubSeatbeltLaunchHost(() -> {
       throw new IllegalStateException("started");
     });
-    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(TestHostTools.macOs(), host,
+    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherWithoutOffLoopbackHolds(TestHostTools.macOs(), host,
         TestHostTools.TRUSTED_FACTS);
 
     Throwable thrown = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(request())));
@@ -353,7 +353,7 @@ class LaunchHostToolsTest {
         return UserTemporaryDirectories.filePlace();
       }
     };
-    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(throughLinks, host, facts);
+    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherWithoutOffLoopbackHolds(throughLinks, host, facts);
     int controlPlane = SandboxedPayloadRows.freePort();
 
     Throwable failed = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(SandboxLaunchRequest.command(
@@ -501,7 +501,7 @@ class LaunchHostToolsTest {
   @EnabledOnOs(OS.MAC)
   void profileGoesAsTextWhileItFitsAndNoFileIsWritten() {
     List<List<String>> commands = new CopyOnWriteArrayList<>();
-    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherHoldingOnlyLoopback(TestHostTools.macOs(),
+    OsSandboxedProcessLauncher launcher = TestHostTools.macOsLauncherWithoutOffLoopbackHolds(TestHostTools.macOs(),
         recordingSeatbeltHost(commands), TestHostTools.TRUSTED_FACTS);
 
     withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(request())));

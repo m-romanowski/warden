@@ -45,19 +45,20 @@ final class TestSessions {
 
   static MacOsSessionTeardown teardown(MacOsLaunchServices services, Path directory, ReservedProxy proxy, Path profile,
       SessionOutbox outbox, SandboxTimeouts timeouts) {
-    MacOsSessionTeardown teardown = MacOsSessionTeardown.launching(outbox, timeouts, proxy.reservation(), services);
-    teardown.madeDirectory(directory);
-    teardown.owned(TestOwners.create(directory, services.directoryAcl(), services.kernelFactory(), timeouts,
-        outbox.sink(LineClass.EVENT)));
+    MacOsSessionTeardown teardown = preparedIn(services, directory, proxy.reservation(), outbox, timeouts);
     attach(teardown, proxy.server(), profile);
     return teardown;
   }
 
   static MacOsSessionTeardown prepared(MacOsLaunchServices services, ProxyReservation reservation, SessionOutbox outbox,
       SandboxTimeouts timeouts) {
-    Path directory = TestSessionRoots.newSession(services.sessionRoot()
+    return preparedIn(services, TestSessionRoots.newSession(services.sessionRoot()
         .orElseThrow(), services.directoryAcl())
-        .path();
+        .path(), reservation, outbox, timeouts);
+  }
+
+  static MacOsSessionTeardown preparedIn(MacOsLaunchServices services, Path directory, ProxyReservation reservation,
+      SessionOutbox outbox, SandboxTimeouts timeouts) {
     MacOsSessionTeardown teardown = MacOsSessionTeardown.launching(outbox, timeouts, reservation, services);
     teardown.madeDirectory(directory);
     teardown.owned(TestOwners.create(directory, services.directoryAcl(), services.kernelFactory(), timeouts,
@@ -166,8 +167,9 @@ final class TestSessions {
 
   private static OsSandboxedProcess opened(MacOsSessionTeardown teardown, Process process, Optional<URI> controlPlaneUri,
       SessionOutbox outbox, SandboxTimeouts timeouts, Supplier<PortListeners> portListeners) {
+    teardown.guardedBy(OsSandboxedProcess.bindGuardStarter(teardown, controlPlaneUri, outbox, timeouts, portListeners));
     teardown.started(process);
-    OsSandboxedProcess opened = OsSandboxedProcess.inSession(process, teardown, controlPlaneUri, outbox, timeouts, portListeners);
+    OsSandboxedProcess opened = OsSandboxedProcess.inSession(process, teardown, controlPlaneUri, outbox);
     teardown.handOver();
     return opened;
   }

@@ -42,8 +42,8 @@ final class TestPayloadEnds implements MacOsPayloadEnd {
 
   @Override
   public EndProof forceEnd(long deadlineNanos) {
-    EndProof proof = delegate.forceEnd(deadlineNanos);
-    return running.getAsBoolean() ? unconfirmed() : proof;
+    delegate.stop(StopMode.FORCED, deadlineNanos);
+    return running.getAsBoolean() ? unconfirmed() : delegate.forceEnd(deadlineNanos);
   }
 
   @Override

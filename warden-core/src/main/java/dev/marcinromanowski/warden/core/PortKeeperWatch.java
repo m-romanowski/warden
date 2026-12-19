@@ -56,8 +56,9 @@ final class PortKeeperWatch {
       OptionalLong exited;
       try {
         exited = opened.next();
-      } catch (RuntimeException failure) {
-        unwatchAll(opened, failure);
+      } catch (RuntimeException | Error failure) {
+        Throwable reactions = unwatchAll(opened, failure);
+        LaunchCleanup.throwIfPresent(failure instanceof Error ? LaunchCleanup.carried(failure, reactions) : reactions);
         return;
       }
       PortKeeperWatched lost;
@@ -68,7 +69,11 @@ final class PortKeeperWatch {
         MacOsPortKeeperToken token = lost.token();
         queue(lost, "macOS port keeper pid " + token.pid() + " unique ID " + Long.toUnsignedString(token.uniqueId())
             + " ended at monotonic " + kernel.nanoTime() + " ns while it held its session's ports");
-        react(lost);
+        try {
+          react(lost);
+        } catch (Error failure) {
+          LaunchCleanup.throwIfPresent(LaunchCleanup.carried(failure, unwatchAll(opened, failure)));
+        }
       }
       synchronized (this) {
         watching = !endIfNoneArmed(opened);
@@ -76,17 +81,24 @@ final class PortKeeperWatch {
     }
   }
 
-  private void unwatchAll(PortKeeperEvents opened, RuntimeException failure) {
+  private Throwable unwatchAll(PortKeeperEvents opened, Throwable failure) {
     List<PortKeeperWatched> unwatched;
     synchronized (this) {
       unwatched = new ArrayList<>(armed.values());
       armed.clear();
       endIfNoneArmed(opened);
     }
+    Throwable carried = null;
     for (PortKeeperWatched keeper : unwatched) {
       queue(keeper, "macOS port keeper pid " + keeper.token()
           .pid() + " is no longer watched: " + failure);
+      try {
+        react(keeper);
+      } catch (Error reaction) {
+        carried = LaunchCleanup.carried(carried, reaction);
+      }
     }
+    return carried;
   }
 
   private static void queue(PortKeeperWatched keeper, String line) {

@@ -254,7 +254,7 @@ final class MacOsPortKeeper {
     }
     int embedded = Byte.toUnsignedInt(local[2]) << Byte.SIZE | Byte.toUnsignedInt(local[3]);
     return Arrays.equals(local, 0, 2, LINK_LOCAL_ONE, 0, 2) && Arrays.equals(local, 4, 16, LINK_LOCAL_ONE, 4, 16)
-        && (embedded == 0 || embedded == loopbackIndex());
+        && embedded == loopbackIndex();
   }
 
   private static int loopbackIndex() {
@@ -267,19 +267,18 @@ final class MacOsPortKeeper {
   }
 
   synchronized OptionalInt keeperHoldingTheMarker(int port) {
-    int uid;
     try {
-      uid = ownToken()
+      int uid = ownToken()
           .uid();
-    } catch (SandboxEstablishmentException unreadable) {
+      for (int pid : kernel.ownUserProcesses()) {
+        if (pid != kernel.ownPid() && ownedBy(pid, uid) && keeperShaped(pid) && holdsTheMarker(pid, port)) {
+          return OptionalInt.of(pid);
+        }
+      }
+      return OptionalInt.empty();
+    } catch (RuntimeException unreadable) {
       return OptionalInt.empty();
     }
-    for (int pid : kernel.ownUserProcesses()) {
-      if (pid != kernel.ownPid() && ownedBy(pid, uid) && keeperShaped(pid) && holdsTheMarker(pid, port)) {
-        return OptionalInt.of(pid);
-      }
-    }
-    return OptionalInt.empty();
   }
 
   private boolean ownedBy(int pid, int uid) {
@@ -435,6 +434,7 @@ final class MacOsPortKeeper {
 
   private boolean sameToken(MacOsPortKeeperToken token) {
     return kernel.read(token.pid())
+        .filter(read -> !read.zombie())
         .map(PortKeeperRead::token)
         .filter(token::equals)
         .isPresent();

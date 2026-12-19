@@ -27,6 +27,7 @@ final class ScriptedKeeperProcess {
   boolean survivesKill;
   int readRefusal;
   int readRefusalBytes;
+  int readsBeforeRefusal;
   int signalRefusal;
   boolean unlisted;
   boolean gone;

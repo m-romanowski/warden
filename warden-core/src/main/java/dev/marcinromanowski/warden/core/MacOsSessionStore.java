@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -33,14 +34,31 @@ final class MacOsSessionStore {
     }
     MacOsReclaimBudget budget = new MacOsReclaimBudget(timeouts.abandonedSessionReclaim(), lock.waited(), services.reclaimClock());
     for (Path directory : directories) {
-      if (regularFile(directory.resolve(MacOsSessionMetadata.FILE_NAME))) {
+      Optional<BasicFileAttributes> record;
+      try {
+        record = attributes(directory.resolve(MacOsSessionMetadata.FILE_NAME));
+      } catch (IOException unstated) {
+        diagnostics.accept("Cannot reclaim macOS session " + directory.getFileName() + ": " + unstated);
+        outcome.unread(directory.getFileName()
+            .toString(), unstated.toString());
+        continue;
+      }
+      if (record.filter(BasicFileAttributes::isRegularFile)
+          .isPresent()) {
         reclaim(held, budget, directory, services, timeouts, diagnostics, outcome);
-      } else if (MacOsSessionFile.absent(directory.resolve(MacOsSessionMetadata.FILE_NAME))
-          && regularFile(directory.resolve(MacOsSessionMetadata.STAGED_FILE_NAME))) {
+      } else if (record.isEmpty() && regularFile(directory.resolve(MacOsSessionMetadata.STAGED_FILE_NAME))) {
         MacOsSessionOwner.removeStagedOnly(held, directory, services.directoryAcl(), diagnostics, () -> {}, _ -> {});
       }
     }
     return outcome;
+  }
+
+  private static Optional<BasicFileAttributes> attributes(Path record) throws IOException {
+    try {
+      return Optional.of(Files.readAttributes(record, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS));
+    } catch (NoSuchFileException _) {
+      return Optional.empty();
+    }
   }
 
   private static boolean sessionName(Path directory) {

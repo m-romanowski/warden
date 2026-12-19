@@ -33,6 +33,41 @@ class MacOsSessionTeardownPolicyTest {
   private static final String MEMBERSHIP_END = "MembershipPayloadEnd";
   private static final String CONSTRUCTOR = "<init>";
   private static final String OWNER = "MacOsSessionOwner";
+  private static final String CORE = "dev/marcinromanowski/warden/core/";
+  private static final List<String> TEARDOWN_METHODS = List.of("adopted(L" + CORE + "SessionHolds;)V",
+      "close()V",
+      "closeAtShutdown()V",
+      "delivered(Ljava/lang/Thread;)V",
+      "destroyForcibly()V",
+      "directory()Ljava/nio/file/Path;",
+      "enterTheHostStart(Ljava/util/function/Supplier;)V",
+      "failedLaunch(Ljava/lang/Throwable;)V",
+      "guard()Ljava/util/Optional;",
+      "guardedBy(Ljava/util/function/Supplier;)V",
+      "handOver()V",
+      "heldDescriptors()I",
+      "holds()L" + CORE + "SessionHolds;",
+      "madeDirectory(Ljava/nio/file/Path;)V",
+      "markTheControlPlane(L" + CORE + "HoldSocketBinding;I)V",
+      "marked(L" + CORE + "ControlPlaneMarker;)V",
+      "marker()Ljava/util/Optional;",
+      "owned(L" + CORE + "MacOsSessionOwner;)V",
+      "owner()L" + CORE + "MacOsSessionOwner;",
+      "portKeeperEnded(L" + CORE + "MacOsPortKeeperToken;)V",
+      "profileAt(Ljava/nio/file/Path;)V",
+      "rememberedFor(Ljava/lang/Thread;)Ljava/util/Optional;",
+      "runRecovered()Z",
+      "servedBy(L" + CORE + "SandboxProxyServer;)V",
+      "shutdownWait()Ljava/time/Duration;",
+      "signals()L" + CORE + "SignalGate;",
+      "spawnThePortKeeper()L" + CORE + "MacOsPortKeeperToken;",
+      "started(Ljava/lang/Process;)V",
+      "treeRoot()J",
+      "static launching(L" + CORE + "SessionOutbox;Ldev/marcinromanowski/warden/api/SandboxTimeouts;L" + CORE + "ProxyReservation;L"
+          + CORE + "MacOsLaunchServices;)L" + CORE + "MacOsSessionTeardown;",
+      "static recovered(L" + CORE + "MacOsSessionOwner;Ljava/nio/file/Path;Ldev/marcinromanowski/warden/api/SandboxTimeouts;"
+          + "Ljava/time/Duration;L" + CORE + "MacOsLaunchServices;Ljava/util/function/Consumer;)L" + CORE + "MacOsSessionTeardown;",
+      "static refuseLaunchWhileClosing()V");
 
   @Test
   void onlyTheTeardownBuildsTheMembershipPayloadEnd() throws Exception {
@@ -151,6 +186,23 @@ class MacOsSessionTeardownPolicyTest {
         .isEmpty();
     assertThat(invokersOf(test(), MacOsSessionOwner.class, "create", Optional.of(seam)))
         .containsExactly("TestOwners");
+    assertThat(invokingMethods(MacOsSessionOwner.class, MacOsSessionOwner.class, "create", Optional.of(seam)))
+        .containsExactly("create" + seam.replace("Ljava/util/function/Consumer;)", ")"));
+  }
+
+  @Test
+  void onlyTheOwnersStepSeamCreateAndTheMetadatasOwnCreatePassaMarkerSeam() throws Exception {
+    String core = "Ldev/marcinromanowski/warden/core/";
+    String fields = "(Ljava/nio/file/Path;Ljava/nio/file/Path;" + core + "DirectoryAcl;" + core + "MacOsSessionBounds;";
+    String seam = fields + "Ljava/lang/Runnable;)" + core + "MacOsSessionMetadata;";
+    assertThat(invokersOf(main(), MacOsSessionMetadata.class, "create", Optional.of(seam)))
+        .containsExactly(OWNER);
+    assertThat(invokingMethods(MacOsSessionOwner.class, MacOsSessionMetadata.class, "create", Optional.of(seam)))
+        .containsExactly("create(" + core + "MacOsSessionRootLock$Held;Ljava/nio/file/Path;" + core + "DirectoryAcl;"
+            + "Ljava/util/function/Supplier;Ldev/marcinromanowski/warden/api/SandboxTimeouts;Ljava/util/function/Consumer;"
+            + "Ljava/util/function/Consumer;)" + core + "MacOsSessionOwner;");
+    assertThat(invokingMethods(MacOsSessionMetadata.class, MacOsSessionMetadata.class, "create", Optional.of(seam)))
+        .containsExactly("create" + fields + ")" + core + "MacOsSessionMetadata;");
   }
 
   @Test
@@ -172,9 +224,9 @@ class MacOsSessionTeardownPolicyTest {
         .isEmpty();
     assertThat(invokersOf(main(), LauncherSessionDirectory.class, "createIn", Optional.empty()))
         .containsExactly("OsSandboxedProcessLauncher");
-    assertThat(invokingMethods(OsSandboxedProcessLauncher.class, LauncherSessionDirectory.class, "createIn"))
+    assertThat(invokingMethods(OsSandboxedProcessLauncher.class, LauncherSessionDirectory.class, "createIn", Optional.empty()))
         .isNotEmpty()
-        .allMatch(method -> method.equals("launchInSession") || method.startsWith("lambda$launchInSession$"));
+        .allMatch(method -> method.startsWith("launchInSession(") || method.startsWith("lambda$launchInSession$"));
   }
 
   @Test
@@ -182,6 +234,18 @@ class MacOsSessionTeardownPolicyTest {
     assertThat(invokersOf(main(), MacOsLeaseCalls.class, "FLOCK", Optional.empty()))
         .containsExactlyInAnyOrder("MacOsSessionLease", "MacOsSessionRootLock");
     assertThat(invokersOf(main(), MacOsSessionOwner.class, "removeStagedOnly", Optional.empty()))
+        .containsExactly("MacOsSessionStore");
+  }
+
+  @Test
+  void onlyTheStagedOnlyRemovalAndTheDisownedDeleteRemoveanAbandonedSessionTreeInMain() throws Exception {
+    assertThat(invokersOf(main(), SessionSocketDirectory.class, "deleteAbandoned", Optional.empty()))
+        .containsExactlyInAnyOrder(OWNER, "MacOsSweepOutcome");
+  }
+
+  @Test
+  void onlyTheSweepRunsaRecoveredTeardownInMain() throws Exception {
+    assertThat(invokersOf(main(), MacOsSessionTeardown.class, "runRecovered", Optional.empty()))
         .containsExactly("MacOsSessionStore");
   }
 
@@ -251,6 +315,68 @@ class MacOsSessionTeardownPolicyTest {
         .doesNotContain("release", "closeDescriptor", "flock", "FLOCK", "CLOSE");
   }
 
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("hosts")
+  void hostHasExactlyItsNestItsConstructorsItsNonPrivateMethodsAndItsBuildersAndOnlyPrivateFields(Class<?> host,
+      List<String> nest, List<String> constructors, List<String> methods, List<String> builders) throws Exception {
+    String name = internal(host);
+    List<ClassModel> everyClass = new ArrayList<>(classes(main()));
+    everyClass.addAll(classes(test()));
+    ClassModel model = everyClass.stream()
+        .filter(each -> each.thisClass()
+            .asInternalName()
+            .equals(name))
+        .findFirst()
+        .orElseThrow();
+
+    assertThat(everyClass.stream()
+        .map(each -> each.thisClass()
+            .asInternalName())
+        .filter(each -> each.startsWith(name + "$"))
+        .map(each -> each.substring(name.length() + 1)))
+        .containsExactlyInAnyOrderElementsOf(nest);
+    assertThat(model.fields())
+        .allMatch(field -> field.flags()
+            .has(AccessFlag.PRIVATE));
+    assertThat(model.methods()
+        .stream()
+        .filter(method -> method.methodName()
+            .equalsString(CONSTRUCTOR))
+        .map(method -> method.methodType()
+            .stringValue()))
+        .containsExactlyInAnyOrderElementsOf(constructors);
+    assertThat(model.methods()
+        .stream()
+        .filter(method -> !method.flags()
+            .has(AccessFlag.PRIVATE) && !method.methodName()
+            .equalsString(CONSTRUCTOR) && !method.methodName()
+            .equalsString("<clinit>"))
+        .map(method -> (method.flags()
+            .has(AccessFlag.STATIC) ? "static " : "") + method.methodName()
+            .stringValue() + method.methodType()
+            .stringValue()))
+        .containsExactlyInAnyOrderElementsOf(methods);
+    assertThat(buildersOf(everyClass, name))
+        .containsExactlyInAnyOrderElementsOf(builders.stream()
+            .map(builder -> CORE + builder)
+            .toList());
+  }
+
+  static Stream<Arguments> hosts() {
+    return Stream.of(Arguments.of(MacOsSessionTeardown.class, List.of("AllStepsHeld", "GaveUp", "PortsReleased"),
+            List.of("(L" + CORE + "SessionOutbox;Ljava/util/function/Consumer;Ldev/marcinromanowski/warden/api/SandboxTimeouts;"
+                + "Ljava/time/Duration;L" + CORE + "MacOsLaunchServices;L" + CORE + "ProxyReservation;Z)V"),
+            TEARDOWN_METHODS, List.of(TEARDOWN)),
+        Arguments.of(MembershipPayloadEnd.class, List.of("ConfirmedTarget"),
+            List.of("(L" + CORE + "MacOsSessionTarget;Ljava/util/Optional;L" + CORE + "SignalGate;)V"),
+            List.of("confirm(J)L" + CORE + "EndProof;", "ended()Z", "forceEnd(J)L" + CORE + "EndProof;",
+                "stop(L" + CORE + "StopMode;J)V"), List.of(TEARDOWN, "TestEndProofs")),
+        Arguments.of(EndConfirmed.class, List.of(),
+            List.of("(L" + CORE + "MembershipPayloadEnd$ConfirmedTarget;Ldev/marcinromanowski/warden/api/SandboxEndScanOutcome;)V"),
+            List.of("scan()Ldev/marcinromanowski/warden/api/SandboxEndScanOutcome;", "target()L" + CORE + "MacOsSessionTarget;"),
+            List.of(MEMBERSHIP_END, "EndConfirmedTest")));
+  }
+
   static Stream<Arguments> witnesses() {
     return Stream.of(Arguments.of(MacOsSessionTeardown.PortsReleased.class, MacOsSessionTeardown.class),
         Arguments.of(MacOsSessionTeardown.AllStepsHeld.class, MacOsSessionTeardown.class),
@@ -273,7 +399,8 @@ class MacOsSessionTeardownPolicyTest {
         .orElse(List.of());
   }
 
-  private static List<String> invokingMethods(Class<?> caller, Class<?> owner, String name) throws Exception {
+  private static List<String> invokingMethods(Class<?> caller, Class<?> owner, String name, Optional<String> type)
+      throws Exception {
     String callerName = internal(caller);
     String wanted = internal(owner);
     return classes(main())
@@ -288,9 +415,11 @@ class MacOsSessionTeardownPolicyTest {
                 .anyMatch(element -> element instanceof InvokeInstruction invoke && invoke.owner()
                     .asInternalName()
                     .equals(wanted) && invoke.name()
-                    .equalsString(name)))
+                    .equalsString(name) && type.map(invoke.type()::equalsString)
+                    .orElse(true)))
             .orElse(false))
         .map(method -> method.methodName()
+            .stringValue() + method.methodType()
             .stringValue())
         .toList();
   }

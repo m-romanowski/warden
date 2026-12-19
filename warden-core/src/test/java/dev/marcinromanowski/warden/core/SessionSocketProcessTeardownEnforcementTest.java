@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -19,6 +20,9 @@ import org.junit.jupiter.api.io.TempDir;
 @dev.marcinromanowski.warden.kernelguard.KernelTest
 @EnabledOnOs(OS.MAC)
 class SessionSocketProcessTeardownEnforcementTest {
+
+  private static final List<String> STARTED_COMMANDS = List.of("/bin/bash -c ", "/bin/sh -c ", "/bin/sleep ");
+  private static final Pattern STARTED_PYTHON = Pattern.compile("(?s)\\S*[Pp]ython\\S* -I -c .*");
 
   private final List<Long> started = new ArrayList<>();
 
@@ -37,24 +41,54 @@ class SessionSocketProcessTeardownEnforcementTest {
       }
     }
     for (long pid : started) {
-      ProcessHandle.of(pid)
-          .ifPresent(ProcessHandle::destroyForcibly);
+      if (pid > 1 && startedHere(pid)) {
+        ProcessHandle.of(pid)
+            .ifPresent(ProcessHandle::destroyForcibly);
+      }
     }
   }
 
+  private static boolean startedHere(long pid) throws IOException {
+    String arguments = TestProcesses.run(List.of("/bin/ps", "-ww", "-o", "args=", "-p", Long.toString(pid)))
+        .output()
+        .strip();
+    return STARTED_COMMANDS.stream()
+        .anyMatch(arguments::startsWith) || STARTED_PYTHON.matcher(arguments)
+        .matches();
+  }
+
   private OsSandboxedProcess session(String script, Duration grace) throws IOException {
+    SandboxTimeouts timeouts = SandboxTimeouts.defaults()
+        .withGracefulShutdown(grace);
     SessionSocketDirectory directory = SessionSocketTestSupport.directory(temporary);
+    SandboxProxyServer proxy = SessionSocketTestSupport.proxy(temporary.toString(), _ -> {});
+    SessionOutbox outbox = SessionOutbox.handedOver(_ -> {}, timeouts);
+    MacOsSessionTeardown prepared;
+    try {
+      prepared = TestSessions.preparedIn(TestLaunchServices.stubbedAt(temporary), directory.path(),
+          TestReservations.unbudgeted(proxy)
+              .reservation(), outbox, timeouts);
+    } catch (RuntimeException unprepared) {
+      LaunchCleanup.releaseOnto(unprepared, proxy::close);
+      throw unprepared;
+    }
     ProcessBuilder builder = TestProcesses.builder(
         List.of("/bin/bash", "-c", "cd '" + temporary + "' || exit 9\n" + script))
         .redirectErrorStream(true)
         .redirectOutput(temporary.resolve("payload-" + System.nanoTime() + ".log")
         .toFile());
-    Process payload = MacOsSessionControl.start(builder, directory.path(), Duration.ofSeconds(5), TestProcesses::startBuilder);
+    Process payload;
+    try {
+      payload = MacOsSessionControl.start(builder, directory.path(), Duration.ofSeconds(5), TestProcesses::startBuilder);
+    } catch (IOException | RuntimeException unstarted) {
+      prepared.failedLaunch(unstarted);
+      LaunchCleanup.releaseOnto(unstarted, proxy::close);
+      throw unstarted;
+    }
     started.add(payload.pid());
     Path profile = Files.createFile(temporary.resolve("profile-" + payload.pid() + ".sb"));
-    SandboxProxyServer proxy = SessionSocketTestSupport.proxy(temporary.toString(), _ -> {});
-    return SessionSocketTestSupport.sandboxed(payload, proxy, profile, directory, SandboxTimeouts.defaults()
-            .withGracefulShutdown(grace));
+    return TestSessions.openPrepared(prepared, payload, proxy, profile, Optional.empty(), outbox, timeouts,
+        TestHostTools.netstatQueries(timeouts));
   }
 
   private void await(Path signal) throws InterruptedException {

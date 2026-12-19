@@ -196,7 +196,8 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     ProxyReservation reservation = proxySettings.ledger()
         .reserve(limits.proxyConnections(), limits.proxyThreads(), ProxyFixedShare.MAC_OS,
         heldAddresses);
-    SessionOutbox outbox = SessionOutbox.over(diagnostics, request.timeouts());
+    SessionOutbox outbox = new SessionOutbox(diagnostics, request.timeouts()
+        .diagnosticsStall(), services.outboxSeams());
     return outbox.launch(scope -> launchInSession(request, checked, temporary, ownFiles, reservation, outbox, scope));
   }
 
@@ -278,7 +279,8 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
           .verify(seatbelt, sessionDirectory, request.timeouts()
               .macOsProfileCheck());
       LaunchInterrupts.refuseIfInterrupted("while warden checked the session's profile");
-      teardown.enterTheHostStart();
+      teardown.enterTheHostStart(OsSandboxedProcess.bindGuardStarter(teardown, request.controlPlaneHint(), outbox, request.timeouts(),
+          () -> host.portListeners(request.timeouts(), checked.netstat())));
       process = host.start(request, seatbelt.wrap(request.command()), proxyUrl, sessionDirectory,
           MonitorEnrollment.of(pid -> {
             owner.enroll(pid);
@@ -287,14 +289,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       teardown.started(process);
       LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("once sandbox-exec started");
       owner.requireEnrolled();
-      sandboxedProcess = OsSandboxedProcess.inSession(
-          process,
-          teardown,
-          request.controlPlaneHint(),
-          outbox,
-          request.timeouts(),
-          () -> host.portListeners(request.timeouts(), checked.netstat())
-      );
+      sandboxedProcess = OsSandboxedProcess.inSession(process, teardown, request.controlPlaneHint(), outbox);
       started.fill(process.pid());
       LaunchInterrupts.refuseIfInterruptedOnceThePayloadMayRun("before warden handed the payload over");
     } catch (Throwable launchFailure) {
@@ -305,6 +300,11 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       DeliveredFailures delivered = outbox.deliverAt(scope);
       Throwable primary = delivered.primaryOver(launchFailure);
       outbox.handOverUnattended(delivered.unattended(), primary);
+      try {
+        outbox.handOver();
+      } catch (RuntimeException | Error undelivered) {
+        LaunchCleanup.suppressOnto(primary == null ? launchFailure : primary, undelivered);
+      }
       LaunchCleanup.throwIfPresent(primary);
       throw launchFailure;
     }

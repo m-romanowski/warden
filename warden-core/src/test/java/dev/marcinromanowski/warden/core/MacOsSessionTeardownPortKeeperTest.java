@@ -10,6 +10,7 @@ import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -18,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -34,6 +36,9 @@ class MacOsSessionTeardownPortKeeperTest {
   private static final IntFunction<SandboxEstablishmentException> HELD_BY = port -> new SandboxEstablishmentException("held "
       + port);
   private static final String MARKER_CLOSE = "close 30";
+  private static final int RACE_ROUNDS = 1000;
+  private static final int STAGGER_STEPS = 100;
+  private static final long STAGGER_STEP_NANOS = 200;
   private static final String EXIT_LINE = "macOS port keeper pid 4101 unique ID 94101 ended at monotonic ";
 
   private final ScriptedPortKeeperKernel kernel = new ScriptedPortKeeperKernel();
@@ -82,6 +87,7 @@ class MacOsSessionTeardownPortKeeperTest {
 
   @Test
   void armedKeeperThatEndsWhileTheEndIsUnconfirmedForcesTheEndOnceAndReportsTheAct() throws Exception {
+    final List<LiveThread> before = WardenThreads.live();
     AtomicBoolean running = new AtomicBoolean(true);
     MacOsSessionTeardown teardown = prepared(services()
         .payloadEnds(end -> counting(TestPayloadEnds.unconfirmedWhile(end, running::get))));
@@ -106,6 +112,153 @@ class MacOsSessionTeardownPortKeeperTest {
             .startsWith("warden forced the end of macOS session " + teardown.directory()
                 .getFileName() + " because its port keeper pid 4101 ended before the end was confirmed: ")
             .contains("SandboxEndUnconfirmedException"));
+    assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(WAIT_SECONDS)))
+        .isEmpty();
+  }
+
+  @Test
+  void watchThatFailsWithaKeeperArmedForcesTheEndOnceAndReportsTheLostWatch() throws Exception {
+    AtomicBoolean running = new AtomicBoolean(true);
+    MacOsSessionTeardown teardown = prepared(services()
+        .payloadEnds(end -> counting(TestPayloadEnds.unconfirmedWhile(end, running::get))));
+    teardown.spawnThePortKeeper();
+    teardown.started(payload());
+    teardown.handOver();
+
+    kernel.opened.getFirst()
+        .fail(new IllegalStateException("kevent failed with errno 9"));
+
+    assertThat(forced.await(WAIT_SECONDS, TimeUnit.SECONDS))
+        .isTrue();
+    joinTheActThreads();
+    running.set(false);
+    teardown.close();
+    assertThat(forceEnds)
+        .hasValue(1);
+    assertThat(delivered(teardown))
+        .anySatisfy(line -> assertThat(line)
+            .startsWith("macOS port keeper pid 4101 is no longer watched: ")
+            .contains("kevent failed with errno 9"));
+  }
+
+  @Test
+  void keeperThatEndsBeforeaFailedLaunchsHostStartForcesTheEndOnceTheFailedLaunchRuns() throws Exception {
+    AtomicBoolean running = new AtomicBoolean(true);
+    MacOsSessionTeardown teardown = prepared(services()
+        .payloadEnds(end -> counting(TestPayloadEnds.unconfirmedWhile(end, running::get))));
+    MacOsPortKeeperToken keeper = teardown.spawnThePortKeeper();
+    ScriptedPortKeeperEvents events = kernel.opened.getFirst();
+    events.exit(keeper);
+    assertThat(events.closed.await(WAIT_SECONDS, TimeUnit.SECONDS))
+        .isTrue();
+    IllegalStateException launchFailure = new IllegalStateException("the host start failed");
+
+    teardown.failedLaunch(launchFailure);
+
+    assertThat(forced.await(WAIT_SECONDS, TimeUnit.SECONDS))
+        .isTrue();
+    joinTheActThreads();
+    running.set(false);
+    teardown.close();
+    assertThat(forceEnds)
+        .hasValue(1);
+  }
+
+  @Test
+  void keeperThatEndsBetweenTheConfirmAndItsRecordSignalsNoMemberAndReportsaConfirmedEnd() throws Exception {
+    StubProcess member = new StubProcess();
+    AtomicInteger forcedAtTheConfirm = new AtomicInteger(-1);
+    AtomicReference<MacOsSessionTeardown> made = new AtomicReference<>();
+    MacOsPortKeeperToken lost = new MacOsPortKeeperToken(ScriptedPortKeeperKernel.KEEPER, ScriptedPortKeeperKernel.UID, 94_101, 1,
+        1, ScriptedPortKeeperKernel.KEEPER);
+    MacOsSessionTeardown teardown = prepared(services()
+        .payloadEnds(end -> exitingAfterTheConfirm(counting(end), () -> {
+          forcedAtTheConfirm.set(member.forced);
+          made.get()
+              .portKeeperEnded(lost);
+          joinTheActThreads();
+        })));
+    made.set(teardown);
+    teardown.started(new MacOsSessionProcess(member, _ -> true));
+    teardown.handOver();
+
+    teardown.close();
+
+    assertThat(forceEnds)
+        .hasValue(1);
+    assertThat(member.forced)
+        .isEqualTo(forcedAtTheConfirm.get());
+    assertThat(delivered(teardown))
+        .singleElement()
+        .asString()
+        .endsWith("ended before the end was confirmed: the end is confirmed");
+  }
+
+  @Test
+  void keeperThatEndsAfteraConfirmedCloseWhoseReleaseFailedForcesNothingAndReportsOnlyItsExit() throws Exception {
+    MacOsSessionTeardown teardown = prepared(services()
+        .payloadEnds(this::counting));
+    final MacOsPortKeeperToken keeper = teardown.spawnThePortKeeper();
+    final ScriptedPortKeeperEvents events = kernel.opened.getFirst();
+    teardown.started(payload());
+    teardown.handOver();
+    kernel.own.readRefusal = 1;
+
+    Throwable first = catchThrowable(teardown::close);
+    events.exit(keeper);
+
+    assertThat(first)
+        .isInstanceOf(SandboxCleanupIncompleteException.class)
+        .hasMessageContaining(SandboxResource.PORT_HOLDS.name());
+    assertThat(events.closed.await(WAIT_SECONDS, TimeUnit.SECONDS))
+        .isTrue();
+    joinTheActThreads();
+    kernel.own.readRefusal = 0;
+    teardown.close();
+    assertThat(forceEnds)
+        .hasValue(0);
+    assertThat(delivered(teardown))
+        .singleElement()
+        .asString()
+        .startsWith(EXIT_LINE);
+  }
+
+  @Test
+  void keeperExitRacingThePayloadStartForcesTheEndExactlyOnce() throws Exception {
+    MacOsPortKeeperToken lost = new MacOsPortKeeperToken(ScriptedPortKeeperKernel.KEEPER, ScriptedPortKeeperKernel.UID, 94_101, 1,
+        1, ScriptedPortKeeperKernel.KEEPER);
+    List<Integer> acts = new ArrayList<>();
+    for (int round = 0; round < RACE_ROUNDS; round++) {
+      forceEnds.set(0);
+      MacOsSessionTeardown teardown = TestSessions.prepared(services()
+          .payloadEnds(this::counting), TestReservations.unbudgeted(), SessionOutbox.handedOver(NoOp::ignore, QUICK), QUICK);
+      AtomicInteger arrived = new AtomicInteger();
+      Process payload = payload();
+      long stagger = STAGGER_STEP_NANOS * (round % STAGGER_STEPS);
+      Thread ending = new Thread(() -> {
+        arriveTogether(arrived);
+        long until = System.nanoTime() + stagger;
+        while (System.nanoTime() - until < 0) {
+          Thread.onSpinWait();
+        }
+        teardown.portKeeperEnded(lost);
+      });
+      Thread starting = new Thread(() -> {
+        arriveTogether(arrived);
+        teardown.started(payload);
+      });
+      ending.start();
+      starting.start();
+      ending.join();
+      starting.join();
+      joinTheActThreads();
+      acts.add(forceEnds.get());
+      teardown.handOver();
+      teardown.close();
+    }
+
+    assertThat(acts)
+        .containsOnly(1);
   }
 
   @Test
@@ -312,6 +465,46 @@ class MacOsSessionTeardownPortKeeperTest {
       @Override
       public EndProof confirm(long deadlineNanos) {
         return delegate.confirm(deadlineNanos);
+      }
+
+      @Override
+      public boolean ended() {
+        return delegate.ended();
+      }
+    };
+  }
+
+  private static void arriveTogether(AtomicInteger arrived) {
+    arrived.incrementAndGet();
+    while (arrived.get() < 2) {
+      Thread.onSpinWait();
+    }
+  }
+
+  private static MacOsPayloadEnd exitingAfterTheConfirm(MacOsPayloadEnd delegate, InterruptibleAction afterTheConfirm) {
+    return new MacOsPayloadEnd() {
+      @Override
+      public void stop(StopMode mode, long deadlineNanos) {
+        delegate.stop(mode, deadlineNanos);
+      }
+
+      @Override
+      public EndProof forceEnd(long deadlineNanos) {
+        return delegate.forceEnd(deadlineNanos);
+      }
+
+      @Override
+      public EndProof confirm(long deadlineNanos) {
+        EndProof proof = delegate.confirm(deadlineNanos);
+        if (proof instanceof EndConfirmed) {
+          try {
+            afterTheConfirm.run();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread()
+                .interrupt();
+          }
+        }
+        return proof;
       }
 
       @Override

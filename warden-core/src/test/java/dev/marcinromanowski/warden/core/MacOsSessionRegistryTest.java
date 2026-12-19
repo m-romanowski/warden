@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -154,6 +155,34 @@ class MacOsSessionRegistryTest {
         .containsExactly("closed on warden-shutdown-close");
     assertThat(longer.closes())
         .containsExactly("closed on warden-shutdown-close");
+  }
+
+  @Test
+  void hookInterruptedWhileItWaitsForaStuckWorkerStillWaitsItsShutdownWaitAndKeepsTheInterrupt() throws Exception {
+    MacOsSessionRegistry registry = new MacOsSessionRegistry(recording());
+    registry.enterTheHostStart(stuck(Duration.ofSeconds(2)));
+    Thread hook = added.getFirst();
+    AtomicBoolean interruptedAtTheEnd = new AtomicBoolean();
+    Thread runner = new Thread(() -> {
+      hook.run();
+      interruptedAtTheEnd.set(Thread.currentThread()
+          .isInterrupted());
+    });
+
+    final long started = System.nanoTime();
+    runner.start();
+    LockSupport.parkNanos(Duration.ofMillis(300)
+        .toNanos());
+    runner.interrupt();
+    runner.join(Duration.ofSeconds(10));
+    Duration took = Duration.ofNanos(System.nanoTime() - started);
+
+    assertThat(runner.isAlive())
+        .isFalse();
+    assertThat(took)
+        .isGreaterThanOrEqualTo(Duration.ofSeconds(2));
+    assertThat(interruptedAtTheEnd)
+        .isTrue();
   }
 
   @Test

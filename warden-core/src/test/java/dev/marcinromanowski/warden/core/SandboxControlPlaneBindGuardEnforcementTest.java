@@ -3,6 +3,7 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.SandboxControlPlanePortHeldException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
@@ -10,6 +11,9 @@ import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -42,6 +46,7 @@ class SandboxControlPlaneBindGuardEnforcementTest {
           + "LocalAddr => $address, LocalPort => $ARGV[0], Listen => 1, ReuseAddr => 1, ReusePort => 1)"
           + " or die qq(bind $address: $!\\n) } print qq(listening $$\\n); sleep 300";
   private static final int SOCKET_TABLE_HOLDERS = 11;
+  private static final int PEER_TIMEOUT_MILLIS = 2_000;
   private static final int CLOSES_DURING_THE_ACT = 40;
   private static final String LEAVE_THE_TREE =
       "my $first = fork; if ($first) { sleep 300; exit 0 } POSIX::setsid(); POSIX::_exit(0) if fork; ";
@@ -156,25 +161,36 @@ class SandboxControlPlaneBindGuardEnforcementTest {
   }
 
   @Test
-  void listenerOfAnotherUserOnThePortCostsThePayloadAndStaysRunning(@TempDir Path scratch) throws Exception {
+  void listenerOfAnotherUserOnThePortRefusesTheLaunchNamingItAndStaysRunning(@TempDir Path scratch) throws Exception {
     int port = SandboxedPayloadRows.freePort();
     Process root = TestProcesses.start(List.of("/usr/bin/sudo", "-n", "/usr/bin/perl", "-MIO::Socket::INET", "-e",
-        "$| = 1; my $socket = IO::Socket::INET->new(LocalAddr => qq(0.0.0.0), LocalPort => $ARGV[0], Listen => 1, ReuseAddr => 1)"
-            + " or die qq(bind: $!\\n); print qq(listening\\n); sleep 15", String.valueOf(port)));
-    assertThat(new BufferedReader(new InputStreamReader(root.getInputStream(), StandardCharsets.US_ASCII))
-        .readLine())
-        .isEqualTo("listening");
+        "alarm 30; $| = 1; my $socket = IO::Socket::INET->new(LocalAddr => qq(0.0.0.0), LocalPort => $ARGV[0], Listen => 1,"
+            + " ReuseAddr => 1) or die qq(bind: $!\\n); print qq(listening\\n);"
+            + " while (my $c = $socket->accept) { print $c qq(peer\\n); close $c } sleep 15", String.valueOf(port)));
+    try {
+      assertThat(new BufferedReader(new InputStreamReader(root.getInputStream(), StandardCharsets.US_ASCII))
+          .readLine())
+          .isEqualTo("listening");
 
-    try (GuardedPayload guarded = launchOnPort(scratch, port, "exec /bin/sleep 300 TOKEN", message -> {})) {
-      assertThat(guarded.processAliveAfterTheGuardsLimit())
-          .isFalse();
+      Throwable refused = catchThrowable(() -> launchOnPort(scratch, port, "exec /bin/sleep 300 TOKEN", message -> {}));
+      String peerAfterTheRefusal = peerLine(port);
+
+      assertThat(refused)
+          .isInstanceOfSatisfying(SandboxControlPlanePortHeldException.class, held -> {
+            assertThat(held.port())
+                .isEqualTo(port);
+            assertThat(held.holder())
+                .isEqualTo("another uid or another program");
+          });
       assertThat(root.isAlive())
           .isTrue();
-      List<String> reported = guarded.reportedThroughWhatStillListens();
-      assertThat(reported)
-          .anyMatch(message -> message.contains("(wildcard address \"*\")"));
-      assertThat(reported)
-          .anyMatch(message -> message.contains("still listens, outside the process tree and left running"));
+      assertThat(peerAfterTheRefusal)
+          .isEqualTo("peer");
+    } finally {
+      if (root.pid() > 1) {
+        root.destroy();
+        root.waitFor(10, TimeUnit.SECONDS);
+      }
     }
   }
 
@@ -435,6 +451,18 @@ class SandboxControlPlaneBindGuardEnforcementTest {
 
   private static GuardedPayload launch(Path scratch, String script, Consumer<String> consumer) throws IOException {
     return launchOnPort(scratch, SandboxedPayloadRows.freePort(), script, consumer);
+  }
+
+  private static String peerLine(int port) {
+    try (Socket socket = new Socket()) {
+      socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), PEER_TIMEOUT_MILLIS);
+      socket.setSoTimeout(PEER_TIMEOUT_MILLIS);
+      String line = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+          .readLine();
+      return String.valueOf(line);
+    } catch (IOException refused) {
+      return "refused " + refused;
+    }
   }
 
   private static GuardedPayload launchOnPort(Path scratchParameter, int port, String script, Consumer<String> consumer) throws IOException {

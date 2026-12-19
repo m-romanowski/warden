@@ -116,6 +116,22 @@ class ControlPlanePortHolderTest {
         .isEqualTo(OptionalLong.of(HOLDER));
   }
 
+  @Test
+  void processListingThatThrowsNamesNoHolderAndKeepsThePortType() {
+    kernel.carrier(HOLDER, "another-nonce").descriptors.put(3, ScriptedKeeperDescriptor.socketAt(0xB3,
+        ScriptedKeeperDescriptor.LINK_LOCAL_LOOPBACK, CONTROL_PLANE));
+    kernel.listingFailure = new IllegalStateException("proc_listpids failed with errno 12");
+
+    SandboxControlPlanePortHeldException held = named();
+
+    assertThat(held.port())
+        .isEqualTo(CONTROL_PLANE);
+    assertThat(held.holder())
+        .isEqualTo(NOBODY_WARDEN_KNOWS);
+    assertThat(held.holderPid())
+        .isEmpty();
+  }
+
   @ParameterizedTest(name = "{0}")
   @MethodSource("notTheMarkerHolder")
   void processThatDoesNotHoldTheMarkerAsaPortKeeperIsNotNamed(String which, Consumer<ScriptedKeeperProcess> shape) {

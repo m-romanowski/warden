@@ -4,10 +4,12 @@ import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
@@ -26,7 +28,7 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
   private static final Map<Thread, String> CLOSING = new ConcurrentHashMap<>();
   private static final long NONE = -1;
   private static final String KEEPER_ACT_THREAD = "warden-port-keeper-ended";
-  private static final Set<TeardownStep> BEFORE_THE_LEASE = EnumSet.range(TeardownStep.GUARD_CLOSED,
+  private static final Set<TeardownStep> BEFORE_THE_LEASE = EnumSet.range(TeardownStep.PAYLOAD_STOPPED,
       TeardownStep.RESERVATION_CLOSED);
 
   private final SessionOutbox outbox;
@@ -54,8 +56,10 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
   private volatile Path profile;
   private volatile Process process;
   private volatile MacOsPayloadEnd payloadEnd;
+  private final Object guards = new Object();
+  private final List<SandboxControlPlaneBindGuard> everyGuard = new ArrayList<>();
   private volatile Optional<SandboxControlPlaneBindGuard> guard = Optional.empty();
-  private volatile Optional<SandboxControlPlaneBindGuard> restarted = Optional.empty();
+  private boolean guardsClosed;
   private volatile MacOsPortKeeperToken endedKeeper;
   private volatile boolean endConfirmed;
   private Supplier<Optional<SandboxControlPlaneBindGuard>> guardStarter = Optional::empty;
@@ -183,13 +187,14 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
   }
 
   void guardedBy(Supplier<Optional<SandboxControlPlaneBindGuard>> starter) {
-    guardStarter = Preconditions.nonNull(starter, "starter");
-    guard = starter.get();
+    synchronized (guards) {
+      guardStarter = Preconditions.nonNull(starter, "starter");
+      startTheGuard();
+    }
   }
 
   Optional<SandboxControlPlaneBindGuard> guard() {
-    Optional<SandboxControlPlaneBindGuard> pending = restarted;
-    return pending.isPresent() ? pending : guard;
+    return guard;
   }
 
   SignalGate signals() {
@@ -204,14 +209,20 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     delivering.remove(closer);
   }
 
-  void enterTheHostStart() {
+  void enterTheHostStart(Supplier<Optional<SandboxControlPlaneBindGuard>> guardStarter) {
+    MacOsPortKeeperToken ended = endedKeeper;
+    if (ended != null) {
+      throw new SandboxEstablishmentException("warden refused the launch of macOS session " + sessionId()
+          + " because its port keeper pid " + ended.pid() + " ended before the payload started");
+    }
     registry.enterTheHostStart(this);
+    guardedBy(guardStarter);
   }
 
   @Override
   public void closeAtShutdown() {
     if (claim(Thread.currentThread())) {
-      runUnderTheClaim(StopMode.FORCED);
+      runUnderTheClaim(StopMode.FORCED, false);
     }
   }
 
@@ -225,13 +236,13 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     if (!claim(closer)) {
       return;
     }
-    Throwable verdict = runUnderTheClaim(StopMode.GRACEFUL);
+    Throwable verdict = runUnderTheClaim(StopMode.GRACEFUL, true);
     delivering.put(closer, Optional.ofNullable(verdict));
     LaunchCleanup.throwIfPresent(verdict);
   }
 
   void failedLaunch(Throwable launchFailure) {
-    Throwable verdict = runUnderTheClaim(StopMode.GRACEFUL);
+    Throwable verdict = runUnderTheClaim(StopMode.GRACEFUL, true);
     if (verdict instanceof SandboxCleanupIncompleteException incomplete) {
       LaunchCleanup.suppressAll(launchFailure, incomplete.getSuppressed());
       return;
@@ -242,7 +253,11 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
   }
 
   boolean runRecovered() {
-    Throwable verdict = runUnderTheClaim(StopMode.FORCED);
+    if (!recovered) {
+      throw new IllegalStateException("warden runs a recovered teardown only for a recovered macOS session, and session "
+          + sessionId() + " was launched by this JVM");
+    }
+    Throwable verdict = runUnderTheClaim(StopMode.FORCED, true);
     boolean ended = done();
     if (!ended) {
       verdict = LaunchCleanup.carried(verdict, releaseRecoveredLease());
@@ -251,14 +266,38 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     return ended;
   }
 
+  long treeRoot() {
+    Process started = process;
+    if (started != null) {
+      return started.pid();
+    }
+    return Optional.ofNullable(owner)
+        .flatMap(made -> made.metadata()
+            .root())
+        .map(MacOsSessionRoot::pid)
+        .map(Integer::longValue)
+        .orElse(NONE);
+  }
+
   void destroyForcibly() {
-    MacOsPayloadEnd end = payloadEnd;
+    MacOsPayloadEnd end = payloadEndOrMembership();
     if (end == null) {
       return;
     }
-    EndProof proof = end.forceEnd(System.nanoTime() + reapBound.toNanos());
+    EndProof proof = null;
+    Throwable notRestarted = null;
+    try {
+      proof = end.forceEnd(System.nanoTime() + reapBound.toNanos());
+    } finally {
+      if (!(proof instanceof EndConfirmed)) {
+        notRestarted = restartTheGuard();
+      }
+    }
     if (proof instanceof EndUnconfirmed unconfirmed) {
-      throw unconfirmed(unconfirmed);
+      SandboxEndUnconfirmedException refusal = unconfirmed(unconfirmed);
+      Optional.ofNullable(notRestarted)
+          .ifPresent(refusal::addSuppressed);
+      throw refusal;
     }
     endConfirmed = proof instanceof EndConfirmed;
   }
@@ -325,12 +364,12 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     return true;
   }
 
-  private Throwable runUnderTheClaim(StopMode mode) {
+  private Throwable runUnderTheClaim(StopMode mode, boolean delivered) {
     Thread runner = Thread.currentThread();
     CLOSING.put(runner, sessionId());
     Throwable verdict;
     try {
-      verdict = run(mode);
+      verdict = run(mode, delivered);
     } finally {
       CLOSING.remove(runner);
       synchronized (this) {
@@ -346,11 +385,11 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     return verdict;
   }
 
-  private Throwable run(StopMode mode) {
+  private Throwable run(StopMode mode, boolean delivered) {
     boolean interrupted = Thread.interrupted();
     TeardownRun run = new TeardownRun();
     try {
-      step(run, TeardownStep.GUARD_CLOSED, SandboxResource.CONTROL_PLANE, this::closeTheGuard);
+      closeTheGuardsThatStoppedAsking(run);
       stopThePayload(run, mode);
       step(run, TeardownStep.SERVING_STOPPED, SandboxResource.PROXY, this::stopServing);
       step(run, TeardownStep.PROFILE_ABSENT, SandboxResource.SESSION_FILES, this::removeTheProfiles);
@@ -361,9 +400,9 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
         afterTheConfirmation(run, confirmed);
       } else if (owner == null) {
         afterNoOwner(run);
-      }
-      if (run.proof instanceof EndConfirmed || owner == null) {
-        step(run, TeardownStep.GUARD_CLOSED_AGAIN, SandboxResource.CONTROL_PLANE, this::closeTheRestartedGuard);
+        closeEveryGuard(run);
+      } else {
+        keepaGuardAsking(run);
       }
       deleteTheDirectory(run);
       closeTheReservation(run);
@@ -375,7 +414,7 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
             .interrupt();
       }
     }
-    return verdict(run);
+    return verdict(run, delivered);
   }
 
   private void stopThePayload(TeardownRun run, StopMode mode) {
@@ -391,32 +430,58 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
       held.add(TeardownStep.PAYLOAD_STOPPED);
     } catch (RuntimeException | Error failed) {
       run.stopFailure = failed;
-      restartTheGuard(run);
     }
   }
 
-  private void restartTheGuard(TeardownRun run) {
-    Optional<SandboxControlPlaneBindGuard> pending = restarted;
-    if (pending.filter(SandboxControlPlaneBindGuard::running)
-        .isPresent()) {
-      return;
+  private void keepaGuardAsking(TeardownRun run) {
+    Throwable notRestarted = restartTheGuard();
+    if (notRestarted != null) {
+      run.failed(SandboxResource.CONTROL_PLANE, notRestarted);
     }
-    try {
-      restarted = guardStarter.get();
-    } catch (RuntimeException | Error failed) {
-      run.failed(SandboxResource.CONTROL_PLANE, failed);
-      return;
+  }
+
+  private Throwable restartTheGuard() {
+    synchronized (guards) {
+      if (guardsClosed || guard.filter(SandboxControlPlaneBindGuard::asking)
+          .isPresent()) {
+        return null;
+      }
+      try {
+        startTheGuard();
+        return null;
+      } catch (RuntimeException | Error failed) {
+        events.accept("warden could not restart the control-plane bind guard of macOS session " + sessionId()
+            + " after its end stayed unconfirmed: " + failed);
+        return failed;
+      }
     }
-    held.remove(TeardownStep.GUARD_CLOSED_AGAIN);
-    pending.ifPresent(stopped -> attempt(run, SandboxResource.CONTROL_PLANE, stopped::close));
+  }
+
+  private void startTheGuard() {
+    Optional<SandboxControlPlaneBindGuard> next = guardStarter.get();
+    next.ifPresent(everyGuard::add);
+    guard = next;
+  }
+
+  private MacOsPayloadEnd payloadEndOrMembership() {
+    MacOsPayloadEnd end;
+    boolean made = false;
+    synchronized (this) {
+      end = payloadEnd;
+      if (end == null && owner != null) {
+        end = payloadEnds.apply(new MembershipPayloadEnd(this, Optional.empty(), signals));
+        payloadEnd = end;
+        made = true;
+      }
+    }
+    if (made) {
+      actOnTheEndedKeeper();
+    }
+    return end;
   }
 
   private EndProof confirmTheEnd(TeardownRun run) {
-    MacOsPayloadEnd end = payloadEnd;
-    if (end == null && owner != null) {
-      end = payloadEnds.apply(new MembershipPayloadEnd(this, Optional.empty(), signals));
-      payloadEnd = end;
-    }
+    MacOsPayloadEnd end = payloadEndOrMembership();
     if (end == null) {
       return null;
     }
@@ -434,6 +499,7 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
       held.add(TeardownStep.PAYLOAD_STOPPED);
     }
     step(run, TeardownStep.RETIRED, SandboxResource.OWNERSHIP, () -> MacOsSessionOwner.retire(confirmed));
+    closeEveryGuard(run);
     releaseThePorts(run, confirmed);
     closeTheCopies(run, confirmed);
     closeTheMarker(run, confirmed);
@@ -553,12 +619,29 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
     }
   }
 
-  private void closeTheGuard() {
-    guard.ifPresent(SandboxControlPlaneBindGuard::close);
+  private void closeEveryGuard(TeardownRun run) {
+    step(run, TeardownStep.GUARD_CLOSED, SandboxResource.CONTROL_PLANE, this::closeTheGuards);
   }
 
-  private void closeTheRestartedGuard() {
-    restarted.ifPresent(SandboxControlPlaneBindGuard::close);
+  private void closeTheGuardsThatStoppedAsking(TeardownRun run) {
+    List<SandboxControlPlaneBindGuard> stopped;
+    synchronized (guards) {
+      stopped = everyGuard.stream()
+          .filter(each -> !each.asking())
+          .toList();
+    }
+    stopped.forEach(each -> attempt(run, SandboxResource.CONTROL_PLANE, each::close));
+  }
+
+  private void closeTheGuards() {
+    List<SandboxControlPlaneBindGuard> every;
+    synchronized (guards) {
+      guardsClosed = true;
+      every = List.copyOf(everyGuard);
+    }
+    LaunchCleanup.runEach(every.stream()
+        .map(each -> (Runnable) each::close)
+        .toArray(Runnable[]::new));
   }
 
   private void stopServing() {
@@ -597,8 +680,10 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
         .toNanos(), Math.max(left, shortest)));
   }
 
-  private Throwable verdict(TeardownRun run) {
-    run.failures.forEach((resource, failure) -> unsurfaced.merge(resource, failure, LaunchCleanup::carried));
+  private Throwable verdict(TeardownRun run, boolean delivered) {
+    if (!delivered) {
+      return kept(run);
+    }
     Error error = run.firstError();
     if (run.proof instanceof EndUnconfirmed unconfirmed) {
       SandboxEndUnconfirmedException refusal = unconfirmed(unconfirmed);
@@ -608,6 +693,7 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
           .forEach(failure -> LaunchCleanup.suppressOnto(refusal, failure));
       return error == null ? refusal : LaunchCleanup.carried(error, refusal);
     }
+    keepTheFailures(run);
     reportTheStopFailure(run);
     SandboxCleanupIncompleteException incomplete = surfaced(error);
     if (error == null) {
@@ -617,6 +703,18 @@ final class MacOsSessionTeardown implements MacOsSessionTarget, MacOsShutdownEnt
       LaunchCleanup.suppressOnto(error, incomplete);
     }
     return error;
+  }
+
+  private Throwable kept(TeardownRun run) {
+    keepTheFailures(run);
+    if (!(run.proof instanceof EndUnconfirmed)) {
+      reportTheStopFailure(run);
+    }
+    return null;
+  }
+
+  private void keepTheFailures(TeardownRun run) {
+    run.failures.forEach((resource, failure) -> unsurfaced.merge(resource, failure, LaunchCleanup::carried));
   }
 
   private void reportTheStopFailure(TeardownRun run) {

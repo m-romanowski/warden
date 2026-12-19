@@ -1466,29 +1466,31 @@ concurrent forced kill.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest.termRacingForcedDestroyOnMacIsHandledByNoPayloadProcessOnceTheForcedCallReturned`.
 > `OsSandboxedProcessLauncherReleaseEnforcementTest`: `closeEndsChildIgnoringTermInsideTheSandbox`
 
-A close whose stop throws keeps what protects the host while the consumer's JVM lives: the proxy with
-its holds on the other loopback addresses and the wildcards, the budget reservation that counts them,
-and a bind guard on the control-plane port. This holds for any throw from the stop. Every thread they
-run on is a daemon thread, Jetty's pool and the server's and the client's schedulers included, so they
-do not keep the JVM alive: a JVM whose main thread returns after such a throw ends, and the holds end
-with it. A payload process the stop missed, a `setsid` child outside the killed group for example,
-then keeps a profile pinned to a proxy port that nothing holds any more, as it already did when the
-consumer called `System.exit` after the throw. Before, Jetty's threads were not daemon threads, so
-the JVM lived on them after its main thread returned until it was killed.
+A close whose end stays unconfirmed throws `SandboxEndUnconfirmedException` and keeps what protects
+the host while the consumer's JVM lives: the proxy with its holds on the other loopback addresses and
+the wildcards, the budget reservation that counts them, and a bind guard on the control-plane port. A
+stop that throws while the end is confirmed is a diagnostics line, not a throw, and that close
+releases all of it, as on Linux. Every thread they run on is a daemon thread, Jetty's pool and the
+server's and the client's schedulers included, so they do not keep the JVM alive: a JVM whose main
+thread returns after a close, thrown or not, ends, and the holds end with it. A payload process an
+unconfirmed end left, a `setsid` child outside the killed group for example, then keeps a profile
+pinned to a proxy port that nothing holds any more, as it already did when the consumer called
+`System.exit` after the throw. Before, Jetty's threads were not daemon threads, so the JVM lived on
+them after its main thread returned until it was killed.
 
-> `SessionSocketTerminalEnforcementTest#consumerWhoseCloseThrowsEndsItsJvmOnceItsMainReturns`,
+> `SessionSocketTerminalEnforcementTest#monitorThatEndsWithoutAcknowledgingTheCleanupIsaLineAndItsConsumerJvmEndsOnceItsMainReturns`,
 > `LaunchThreadsEnforcementTest#runningSessionHoldsNoThreadThatKeepsTheConsumersJvmAlive`,
 > `SandboxProxyThreadPoolTest#startsNoThreadThatKeepsTheJvmAliveWhileItForwards`
 
 The guard closes before the stop, so a kill it has begun ends
-before any TERM, and a new one starts on the same port when the stop throws. That new guard reaches
+before any TERM, and a new one starts on the same port when the end stays unconfirmed. That new guard reaches
 only the tree it can walk, so a child macOS reparented away from that tree is outside it, an open
 gap held by no test that needs the tree read through libproc. A proxy that fails to stop keeps its
 holds and the reservation too. A launch that fails after its process started, and whose end of that
 process throws, keeps the proxy and the reservation the same way. When that end does not throw it
 has only sent a forced kill, and the proxy and the reservation are released without waiting for the
 tree to end, an open gap held by no test that also needs the tree read through libproc. On a close,
-only a stop that succeeds releases them, once. The profile file is removed either way.
+only a confirmed end releases them, once, whether or not its stop threw. The profile file is removed either way.
 
 > `OsSandboxedProcessStopFailureTest`: `closeWhoseStopOfaLivePayloadThrowsKeepsTheProxysHoldsAndItsReservation`,
 > `closeWhoseStopThrowsAfterTheDirectChildEndedKeepsTheHoldsWhileaDescendantLives`,

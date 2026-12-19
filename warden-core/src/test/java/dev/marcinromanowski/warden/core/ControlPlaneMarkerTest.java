@@ -108,6 +108,40 @@ class ControlPlaneMarkerTest {
         .isEmpty();
   }
 
+  @ParameterizedTest(name = "backstop bind errno {0}")
+  @ValueSource(ints = {1, 13})
+  void backstopErrnoOtherThanAddressInUseOrNotAvailableRefusesWithTheEstablishmentTypeAndClosesTheMarker(int errno) {
+    RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.opening(MARKER, 0, -errno);
+
+    Throwable refused = catchThrowable(() -> ControlPlaneMarker.hold(binding, PORT, heldBy));
+
+    assertThat(refused)
+        .isExactlyInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining("127.0.0.1")
+        .hasMessageContaining("errno " + errno);
+    assertThat(asked)
+        .isEmpty();
+    assertThat(binding.calls())
+        .contains("close 21")
+        .endsWith("close 20");
+  }
+
+  @Test
+  void hostWithoutLoopbackInterfaceRefusesWithTheEstablishmentTypeBeforeOpeningaSocket() {
+    RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.opening(MARKER);
+
+    Throwable refused = catchThrowable(() -> ControlPlaneMarker.hold(binding, PORT, heldBy, _ -> null));
+
+    assertThat(refused)
+        .isExactlyInstanceOf(SandboxEstablishmentException.class)
+        .hasMessage("warden marks a hinted control-plane port on fe80::1 on lo0, and this host has no lo0, so it refuses hinted"
+            + " launches");
+    assertThat(asked)
+        .isEmpty();
+    assertThat(binding.calls())
+        .isEmpty();
+  }
+
   @Test
   void hostWithoutTheLinkLocalLoopbackRefusesTheHintedLaunchWithoutNamingaHolder() {
     RecordingHoldSocketBinding binding = RecordingHoldSocketBinding.opening(MARKER, ADDRESS_NOT_AVAILABLE);

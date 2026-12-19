@@ -22,6 +22,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -177,6 +178,7 @@ class MacOsPortKeeperEnforcementTest {
     Path recorded = temporary.toRealPath()
         .resolve("directory");
     Process holder = holder(protocol, recorded, IGNORING_HANGUP_AND_INTERRUPT);
+    List<String> findings = new ArrayList<>();
     try {
       List<String> ready = protocolLine(holder, protocol);
       assertThat(ready)
@@ -213,8 +215,10 @@ class MacOsPortKeeperEnforcementTest {
       assertThat(goneWithin(token, END_LIMIT))
           .isTrue();
     } finally {
-      endTheHolderAndReleaseItsKeeper(holder, recorded);
+      findings.addAll(endTheHolderAndReleaseItsKeeper(holder, recorded, protocol, false));
     }
+    assertThat(findings)
+        .isEmpty();
   }
 
   @Test
@@ -224,6 +228,8 @@ class MacOsPortKeeperEnforcementTest {
     Path recorded = temporary.toRealPath()
         .resolve("directory");
     Process holder = holder(protocol, recorded, List.of());
+    List<String> findings = new ArrayList<>();
+    AtomicBoolean released = new AtomicBoolean();
     try {
       List<String> ready = protocolLine(holder, protocol);
       assertThat(ready)
@@ -249,6 +255,7 @@ class MacOsPortKeeperEnforcementTest {
             .release(TestEndProofs.confirmed(new TestSessionTarget(owner)));
       } finally {
         TestSessions.release(owner);
+        released.set(true);
       }
       OptionalLong killToGone = timing.killToGone();
       System.out.println("port keeper KILL to ESRCH or zombie " + (killToGone.isPresent() ? killToGone.getAsLong() + " ns"
@@ -268,8 +275,10 @@ class MacOsPortKeeperEnforcementTest {
       assertThat(bindOnce(port))
           .isZero();
     } finally {
-      endTheHolderAndReleaseItsKeeper(holder, recorded);
+      findings.addAll(endTheHolderAndReleaseItsKeeper(holder, recorded, protocol, released.get()));
     }
+    assertThat(findings)
+        .isEmpty();
   }
 
   private Process holder(Path protocol, Path recorded, List<String> launcher) throws IOException {
@@ -308,19 +317,61 @@ class MacOsPortKeeperEnforcementTest {
         .map(PortKeeperRead::token);
   }
 
-  private void endTheHolderAndReleaseItsKeeper(Process holder, Path recorded) throws Exception {
-    TestProcesses.killProcessGroup(holder);
-    assertThat(holder.waitFor(END_LIMIT.toSeconds(), TimeUnit.SECONDS))
-        .isTrue();
+  private List<String> endTheHolderAndReleaseItsKeeper(Process holder, Path recorded, Path protocol, boolean releasedByTheRow)
+      throws Exception {
+    List<String> findings = new ArrayList<>();
+    try {
+      TestProcesses.killProcessGroup(holder);
+      assertThat(holder.waitFor(END_LIMIT.toSeconds(), TimeUnit.SECONDS))
+          .isTrue();
+      if (!releasedByTheRow) {
+        Optional<String> unreleased = releaseTheRecordedSession(recorded);
+        unreleased.ifPresent(findings::add);
+      }
+    } finally {
+      Optional<String> outlived = killTheRecordedKeeper(protocol);
+      outlived.ifPresent(findings::add);
+    }
+    findings.forEach(System.out::println);
+    return findings;
+  }
+
+  private Optional<String> releaseTheRecordedSession(Path recorded) throws Exception {
     if (!Files.exists(recorded)) {
-      return;
+      return Optional.of("the holder recorded no session directory, so no recovery release ran");
     }
     String written = Files.readString(recorded);
     Path directory = Path.of(written.strip());
     if (!written.endsWith("\n") || !Files.isDirectory(directory)) {
-      return;
+      return Optional.of("the holder's record " + written.strip() + " names no session directory, so no recovery release ran");
     }
     releaseAndClose(MacOsPortKeeper.onThisHost(TIMEOUTS, outbox()), new TestSessionTarget(recovered(directory)));
+    return Optional.empty();
+  }
+
+  private Optional<String> killTheRecordedKeeper(Path protocol) throws IOException {
+    if (!Files.exists(protocol)) {
+      return Optional.empty();
+    }
+    List<String> ready = List.of(Files.readString(protocol)
+        .strip()
+        .split(" "));
+    if (ready.size() < 6 || !ready.get(4)
+        .matches("[0-9]+") || Integer.parseInt(ready.get(4)) <= 1) {
+      return Optional.empty();
+    }
+    Optional<MacOsPortKeeperToken> live;
+    try {
+      live = kernel.read(Integer.parseInt(ready.get(4)))
+          .filter(read -> !read.zombie())
+          .map(PortKeeperRead::token)
+          .filter(token -> Long.toUnsignedString(token.uniqueId())
+              .equals(ready.get(5)));
+    } catch (PortKeeperReadRefused refused) {
+      return Optional.of("the recorded keeper " + ready.get(4) + " could not be read after the release: " + refused.getMessage());
+    }
+    return live.map(token -> "the recorded keeper " + ready.get(4) + " outlived the release, KILL returned " + kernel.signal(token,
+        KILL));
   }
 
   private static void releaseAndClose(MacOsPortKeeper keeper, TestSessionTarget target) {

@@ -20,6 +20,7 @@ final class MacOsStatLayout {
   private static final long LINKS_OFFSET = 6;
   private static final long UID_OFFSET = 16;
   private static final long SIZE_OFFSET = 96;
+  private static final int FILE_TYPE_MASK = 0170000;
   private final MethodHandle fstat;
 
   private MacOsStatLayout(String fstatSymbol) {
@@ -34,6 +35,14 @@ final class MacOsStatLayout {
       default -> throw new IOException("The macOS session lease knows the struct stat layout and the fstat symbol of darwin-arm64"
           + " and darwin-x64 only, and refuses to read one on " + platform);
     };
+  }
+
+  int fileType(int descriptor) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment stat = arena.allocate(STAT64_BYTES, Long.BYTES);
+      int result = ErrnoCalls.call(fstat, arena, () -> {}, descriptor, stat);
+      return result < 0 ? result : Short.toUnsignedInt(stat.get(ValueLayout.JAVA_SHORT, MODE_OFFSET)) & FILE_TYPE_MASK;
+    }
   }
 
   MacOsLeaseStatus status(int descriptor, Path path) throws IOException {

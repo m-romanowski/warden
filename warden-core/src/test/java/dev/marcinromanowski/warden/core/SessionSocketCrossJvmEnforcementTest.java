@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -46,6 +47,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class SessionSocketCrossJvmEnforcementTest {
 
   static final String PYTHON = "/opt/homebrew/bin/python3";
+  private static final String DECOY = "FAKE-DECOY-NOT-REAL-aaaa";
   private static final Duration TIMEOUT = Duration.ofSeconds(60);
   private static final Pattern ROW = Pattern.compile("(?m)^ROW (\\S+) (.*)$");
 
@@ -197,7 +199,7 @@ class SessionSocketCrossJvmEnforcementTest {
   }
 
   private static void file(Path path) throws IOException {
-    Files.writeString(path, "FAKE-DECOY-NOT-REAL-aaaa");
+    Files.writeString(path, DECOY);
   }
 
   private static List<String> row(String id, String op, Object... arguments) {
@@ -695,6 +697,7 @@ class SessionSocketCrossJvmEnforcementTest {
               .longValue()), parent.toString()));
     }
     Set<String> left = Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) ? listing(parent) : Set.of();
+    final Set<String> leftInTheLinkTarget = variant.equals("symlink") ? listing(otherTemporary.resolve("target")) : Set.of();
     System.out.println("PRECREATE " + variant + " creator=" + creatorLog + " attributes=" + attributes
         + " outcome=" + outcome + " left=" + left);
     if (variant.equals("other-owner")) {
@@ -702,13 +705,38 @@ class SessionSocketCrossJvmEnforcementTest {
           .contains("must be owned by the process uid");
     }
     switch (variant) {
-      case "mode-0755", "acl", "acl-inherited-from-T", "other-owner", "symlink", "file" -> assertThat(outcome)
-          .startsWith("refused");
+      case "sandboxed-creator" -> assertThat(creatorLog)
+          .isEqualTo("CREATED");
+      case "hidden" -> assertThat(attributes)
+          .contains(" hidden ");
+      case "xattr" -> assertThat(attributes)
+          .startsWith("drwx------@ ");
+      case "symlink" -> assertThat(leftInTheLinkTarget)
+          .isEmpty();
+      case "file" -> assertThat(Files.readString(parent))
+          .isEqualTo(DECOY);
       default -> {
       }
     }
-    assertThat(left)
-        .isEmpty();
+    switch (variant) {
+      case "mode-0755", "acl", "acl-inherited-from-T", "other-owner", "symlink", "file", "uchg" -> {
+        assertThat(outcome)
+            .startsWith("refused");
+        assertThat(left)
+            .isEmpty();
+      }
+      default -> {
+        Path lock = parent.resolve(MacOsSessionRootLock.FILE_NAME);
+        assertThat(outcome)
+            .isEqualTo("accepted exit=Optional[0]");
+        assertThat(left)
+            .containsExactly(MacOsSessionRootLock.FILE_NAME);
+        assertThat(Files.isRegularFile(lock, LinkOption.NOFOLLOW_LINKS))
+            .isTrue();
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(lock, LinkOption.NOFOLLOW_LINKS)))
+            .isEqualTo("rw-------");
+      }
+    }
   }
 
   private SandboxedProcess closeSession(Path work, String script, Duration grace) {
@@ -1267,11 +1295,45 @@ class SessionSocketCrossJvmEnforcementTest {
         ProcessHandle.of(payload)
             .ifPresent(ProcessHandle::destroyForcibly);
         Thread.sleep(300);
+        List<Long> keepers = new ArrayList<>();
         for (String name : afterKill) {
           leftovers.add(sharedParent.resolve(name));
+          keepers.add(TestPortKeepers.recordedIn(sharedParent.resolve(name)));
+        }
+        final List<Long> listedBeforeTheReap = TestPortKeepers.listed();
+        final Set<String> afterTheReap;
+        final List<Long> notReaped = new ArrayList<>();
+        try {
+          try (SandboxedProcess reaping = closeSession(scratch(root, "ur"), "exit 0", Duration.ofSeconds(1))) {
+            assertThat(reaping.waitFor(TIMEOUT))
+                .isTrue();
+          }
+          afterTheReap = newInParent();
+          for (long keeper : keepers) {
+            if (!TestPortKeepers.gone(keeper)) {
+              notReaped.add(keeper);
+            }
+          }
+        } finally {
+          for (long keeper : keepers) {
+            TestPortKeepers.endIfStillListed(keeper);
+          }
         }
         report = "during=" + during + " afterJvmKill=" + afterKill + " payloadAlive=" + payloadAlive + " listing="
             + listing.replace('\n', '|');
+        System.out.println("USER-VIEW-REAP keepers=" + keepers + " listedBeforeTheReap=" + listedBeforeTheReap
+            + " afterTheReap=" + afterTheReap + " notReaped=" + notReaped);
+        assertThat(afterKill)
+            .isNotEmpty();
+        assertThat(keepers)
+            .hasSameSizeAs(afterKill)
+            .allMatch(keeper -> keeper > 1);
+        assertThat(listedBeforeTheReap)
+            .containsAll(keepers);
+        assertThat(afterTheReap)
+            .isEmpty();
+        assertThat(notReaped)
+            .isEmpty();
       }
     }
     System.out.println("USER-VIEW " + variant + " " + report);

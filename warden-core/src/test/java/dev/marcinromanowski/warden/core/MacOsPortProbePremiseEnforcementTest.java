@@ -303,8 +303,11 @@ class MacOsPortProbePremiseEnforcementTest {
   private static List<String> tcpStates(int port) throws IOException {
     String local = "." + port;
     List<String> states = new ArrayList<>();
-    for (String line : TestProcesses.run(List.of(NETSTAT, "-an"))
-        .output()
+    SandboxExecResult netstat = TestProcesses.run(List.of(NETSTAT, "-an"));
+    if (netstat.exitCode() != 0) {
+      throw new IOException(NETSTAT + " -an exited " + netstat.exitCode() + ": " + netstat.output());
+    }
+    for (String line : netstat.output()
         .lines()
         .toList()) {
       String[] columns = line.trim()

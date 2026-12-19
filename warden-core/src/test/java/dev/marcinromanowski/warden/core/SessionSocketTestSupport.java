@@ -2,9 +2,13 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.marcinromanowski.warden.api.SandboxEndScanKind;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -38,14 +42,17 @@ final class SessionSocketTestSupport {
         }, new StubDirectoryAcl(), StubMacOsLaunchAccess::new);
   }
 
-  static void requireExternalRelocationRefusal(String mover, String moverLog, java.io.UncheckedIOException failure) {
-    assertThat(mover)
-        .isEqualTo("unsandboxed");
-    assertThat(moverLog)
-        .contains("MOVED OK");
-    assertThat(failure)
-        .hasMessage("Cannot verify macOS session signature files")
-        .hasCauseInstanceOf(java.nio.file.NoSuchFileException.class);
+  static void requireExternalRelocationUnconfirmed(SandboxEndUnconfirmedException unconfirmed) {
+    assertThat(unconfirmed)
+        .isNotNull()
+        .hasCauseInstanceOf(NoSuchFileException.class);
+    assertThat(unconfirmed.reason())
+        .isEqualTo(SandboxEndUnconfirmedReason.MEMBERS_NOT_ENDED);
+    assertThat(unconfirmed.scan()
+        .kind())
+        .isEqualTo(SandboxEndScanKind.NOT_RUN);
+    assertThat(unconfirmed.pids())
+        .isEmpty();
   }
 
 }

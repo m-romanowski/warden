@@ -131,8 +131,11 @@ class MacOsPortKeeperTest {
 
     assertThat(kernel.spawns.getFirst()
         .fileActions())
-        .containsSubsequence(PortKeeperFileAction.inherit(7), PortKeeperFileAction.inherit(8),
-            PortKeeperFileAction.inherit(ScriptedPortKeeperKernel.MARKER), PortKeeperFileAction.chdir("/"));
+        .containsExactlyInAnyOrder(PortKeeperFileAction.open(0, MacOsPortKeeper.DEV_NULL, MacOsPortKeeper.READ_ONLY),
+            PortKeeperFileAction.open(1, MacOsPortKeeper.DEV_NULL, MacOsPortKeeper.WRITE_ONLY),
+            PortKeeperFileAction.open(2, MacOsPortKeeper.DEV_NULL, MacOsPortKeeper.WRITE_ONLY), PortKeeperFileAction.inherit(7),
+            PortKeeperFileAction.inherit(8), PortKeeperFileAction.inherit(ScriptedPortKeeperKernel.MARKER),
+            PortKeeperFileAction.chdir("/"));
     assertThat(kernel.processes.get(ScriptedPortKeeperKernel.KEEPER).descriptors)
         .containsKeys(7, 8, ScriptedPortKeeperKernel.MARKER);
     assertThat(owner.metadata()
@@ -176,7 +179,8 @@ class MacOsPortKeeperTest {
         Arguments.of("fe80::2", InetAddress.ofLiteral("fe80::2"), ScriptedPortKeeperKernel.CONTROL_PLANE),
         Arguments.of("fe80::1 embedding another interface's scope", InetAddress.ofLiteral("fe80:7f::1"),
             ScriptedPortKeeperKernel.CONTROL_PLANE),
-        Arguments.of("fe80::1 on the proxy port", ScriptedKeeperDescriptor.LINK_LOCAL_LOOPBACK, ScriptedPortKeeperKernel.PORT));
+        Arguments.of("fe80::1 on the proxy port", ScriptedKeeperDescriptor.LINK_LOCAL_LOOPBACK, ScriptedPortKeeperKernel.PORT),
+        Arguments.of("fe80::1 read with scope 0", InetAddress.ofLiteral("fe80::1"), ScriptedPortKeeperKernel.CONTROL_PLANE));
   }
 
   @Test
@@ -228,6 +232,10 @@ class MacOsPortKeeperTest {
         .contains("port-keeper -");
   }
 
+  private static void keeperTurnsZombie(ScriptedPortKeeperKernel scripted) {
+    scripted.processes.get(ScriptedPortKeeperKernel.KEEPER).status = 5;
+  }
+
   static Stream<Arguments> refusals() {
     return Stream.of(
         refusal("spawn errno", kernel -> kernel.spawnError = 12, "failed with errno 12"),
@@ -255,6 +263,8 @@ class MacOsPortKeeperTest {
         refusal("0-2 vnode not /dev/null", keeperShaped(process -> process.descriptors.put(1, new ScriptedKeeperDescriptor(
             MacOsPortKeeper.VNODE, 0, 0, "/dev/ttys001", ScriptedKeeperDescriptor.ANY))), "descriptor 1 on something other than /dev/null"),
         refusal("kqueue error", kernel -> kernel.watchError = 3, "exit watch failed with errno 3"),
+        unverified("zombie after the watch", kernel -> kernel.onArm = MacOsPortKeeperTest::keeperTurnsZombie,
+            "changed while its exit watch was set"),
         refusal("token changed after the watch", keeperShaped(process -> process.reads.addAll(List.of(process.token(),
             process.token(), changed(process)))), "changed while its exit watch was set"));
   }
@@ -374,6 +384,10 @@ class MacOsPortKeeperTest {
   static Stream<Arguments> undecidedCandidates() {
     return Stream.of(carrierShaped("argument read empty", process -> process.arguments = Optional.empty()),
         carrierShaped("identity read EPERM with 0 bytes", process -> process.readRefusal = 1),
+        carrierShaped("identity re-read EPERM with 0 bytes", process -> {
+          process.readRefusal = 1;
+          process.readsBeforeRefusal = 1;
+        }),
         carrierShaped("sandbox_check -1", process -> process.sandboxed = -1),
         carrierShaped("other arguments and a changed re-read", process -> {
           process.arguments = process.arguments.map(MacOsPortKeeperTest::withExtra);

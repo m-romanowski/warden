@@ -7,6 +7,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -51,9 +52,6 @@ final class FfmHoldSocketBinding implements HoldSocketBinding {
   private static final long VERSIONS_OFFSET = 288;
   private static final long LOCAL_ADDRESS_OFFSET = 312;
   private static final int ADDRESS_BYTES = 16;
-  private static final int STAT_BYTES = 144;
-  private static final long MODE_OFFSET = 4;
-  private static final int FILE_TYPE_MASK = 0170000;
 
   private final MethodHandle socketCall;
   private final MethodHandle setsockoptCall;
@@ -61,7 +59,7 @@ final class FfmHoldSocketBinding implements HoldSocketBinding {
   private final MethodHandle bindCall;
   private final MethodHandle closeCall;
   private final MethodHandle fcntlCall;
-  private final MethodHandle fstatCall;
+  private final MacOsStatLayout stat;
   private final MethodHandle pidinfoCall;
   private final MethodHandle pidfdinfoCall;
 
@@ -72,11 +70,18 @@ final class FfmHoldSocketBinding implements HoldSocketBinding {
     this.bindCall = linked("bind", FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
     this.closeCall = linked("close", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
     this.fcntlCall = linked("fcntl", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT), Linker.Option.firstVariadicArg(2));
-    this.fstatCall = linked(System.getProperty("os.arch")
-        .equals("aarch64") ? "fstat" : "fstat$INODE64", FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
+    this.stat = statLayout();
     this.pidinfoCall = linkedIn(proc, "proc_pidinfo", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, ADDRESS, JAVA_INT));
     this.pidfdinfoCall = linkedIn(proc, "proc_pidfdinfo", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS,
         JAVA_INT));
+  }
+
+  private static MacOsStatLayout statLayout() {
+    try {
+      return MacOsStatLayout.of(CurrentPlatform.current());
+    } catch (IOException unknown) {
+      throw new IllegalStateException(unknown.getMessage(), unknown);
+    }
   }
 
   static FfmHoldSocketBinding link() {
@@ -134,11 +139,7 @@ final class FfmHoldSocketBinding implements HoldSocketBinding {
 
   @Override
   public int fileType(int descriptor) {
-    try (Arena arena = Arena.ofConfined()) {
-      MemorySegment stat = arena.allocate(STAT_BYTES, Long.BYTES);
-      int result = call(fstatCall, arena, descriptor, stat);
-      return result < 0 ? result : Short.toUnsignedInt(stat.get(JAVA_SHORT, MODE_OFFSET)) & FILE_TYPE_MASK;
-    }
+    return stat.fileType(descriptor);
   }
 
   @Override

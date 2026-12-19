@@ -48,6 +48,10 @@ final class MembershipPayloadEnd implements MacOsPayloadEnd {
 
   @Override
   public EndProof forceEnd(long deadlineNanos) {
+    EndConfirmed held = confirmed;
+    if (held != null) {
+      return held;
+    }
     RuntimeException killFailure = null;
     if (process.isPresent()) {
       try {

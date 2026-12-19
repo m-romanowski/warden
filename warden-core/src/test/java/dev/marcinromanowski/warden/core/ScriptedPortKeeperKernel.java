@@ -39,8 +39,10 @@ final class ScriptedPortKeeperKernel implements PortKeeperKernel {
   int intermediateStatus;
   boolean intermediateExits = true;
   int watchError;
+  RuntimeException listingFailure;
   Consumer<ScriptedKeeperProcess> keeperShape = _ -> {};
   Consumer<ScriptedPortKeeperKernel> afterSpawn = _ -> {};
+  Consumer<ScriptedPortKeeperKernel> onArm = _ -> {};
   private IntFunction<SocketAnswer> ownSockets;
   private long now = 1_000_000_000L;
 
@@ -96,6 +98,9 @@ final class ScriptedPortKeeperKernel implements PortKeeperKernel {
   @Override
   public List<Integer> ownUserProcesses() {
     calls.add("list");
+    if (listingFailure != null) {
+      throw listingFailure;
+    }
     return processes.values()
         .stream()
         .filter(process -> !process.unlisted)
@@ -110,7 +115,7 @@ final class ScriptedPortKeeperKernel implements PortKeeperKernel {
     if (process == null || process.gone) {
       return Optional.empty();
     }
-    if (process.readRefusal != 0) {
+    if (process.readRefusal != 0 && process.readsBeforeRefusal-- <= 0) {
       throw new PortKeeperReadRefused(pid, process.readRefusalBytes, process.readRefusal);
     }
     return Optional.of(new PortKeeperRead(process.read(), process.exited ? 5 : process.status));
@@ -243,6 +248,7 @@ final class ScriptedPortKeeperKernel implements PortKeeperKernel {
     calls.add("events");
     ScriptedPortKeeperEvents events = new ScriptedPortKeeperEvents();
     events.addError = watchError;
+    events.onAdd = () -> onArm.accept(this);
     opened.add(events);
     return events;
   }

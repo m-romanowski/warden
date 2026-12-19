@@ -11,16 +11,24 @@ final class ScriptedPortKeeperEvents implements PortKeeperEvents {
   final List<MacOsPortKeeperToken> added = new CopyOnWriteArrayList<>();
   final CountDownLatch closed = new CountDownLatch(1);
   volatile int addError;
+  volatile Runnable onAdd = () -> {};
+  private volatile RuntimeException failure;
   private final LinkedBlockingQueue<OptionalLong> queue = new LinkedBlockingQueue<>();
 
   @Override
   public int add(MacOsPortKeeperToken token) {
     added.add(token);
+    onAdd.run();
     return addError;
   }
 
   @Override
   public void wake() {
+    queue.add(OptionalLong.empty());
+  }
+
+  void fail(RuntimeException failed) {
+    failure = failed;
     queue.add(OptionalLong.empty());
   }
 
@@ -31,7 +39,12 @@ final class ScriptedPortKeeperEvents implements PortKeeperEvents {
   @Override
   public OptionalLong next() {
     try {
-      return queue.take();
+      OptionalLong next = queue.take();
+      RuntimeException failed = failure;
+      if (failed != null) {
+        throw failed;
+      }
+      return next;
     } catch (InterruptedException interrupted) {
       Thread.currentThread()
           .interrupt();
