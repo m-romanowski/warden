@@ -86,8 +86,8 @@ final class ClientExchange {
       }
       settled = true;
     }
-    lines.settled(this);
     lines.write(unansweredSubject + " " + RefusalReason.WITHOUT_ANSWER + " " + DiagnosticsTarget.escaped(words));
+    lines.settled(this);
   }
 
   private void claim(ClaimedLine line) {
@@ -167,8 +167,8 @@ final class ClientExchange {
       settled = true;
       line = claimed == null ? unclaimed() : claimedLine();
     }
-    lines.settled(this);
     line.ifPresent(lines::write);
+    lines.settled(this);
   }
 
   private Optional<String> claimedLine() {

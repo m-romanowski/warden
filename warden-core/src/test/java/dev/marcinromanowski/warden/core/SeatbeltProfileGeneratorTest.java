@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 class SeatbeltProfileGeneratorTest {
@@ -482,12 +483,41 @@ class SeatbeltProfileGeneratorTest {
             "(deny process-info*)",
             "(allow process-info* (target same-sandbox))",
             "(deny syscall-unix (syscall-number 459))",
+            "(deny syscall-unix (syscall-number 251))",
+            "(deny syscall-unix (syscall-number 252))",
+            "(deny syscall-unix (syscall-number 253))",
+            "(deny syscall-unix (syscall-number 254))",
+            "(deny syscall-unix (syscall-number 255))",
+            "(deny syscall-unix (syscall-number 256))",
+            "(deny syscall-unix (syscall-number 258))",
+            "(deny syscall-unix (syscall-number 259))",
+            "(deny syscall-unix (syscall-number 260))",
+            "(deny syscall-unix (syscall-number 261))",
+            "(deny syscall-unix (syscall-number 262))",
+            "(deny syscall-unix (syscall-number 263))",
+            "(deny syscall-unix (syscall-number 264))",
+            "(deny syscall-unix (syscall-number 265))",
+            "(deny syscall-unix (syscall-number 418))",
+            "(deny syscall-unix (syscall-number 419))",
             "(deny sysctl-read (sysctl-name-prefix \"kern.skywalk.stats.\"))",
             "(deny sysctl-read (sysctl-name-prefix \"net.cfil.\"))",
             "(deny sysctl-read (sysctl-name-prefix \"debug.bpf\"))",
             "(deny sysctl-read (sysctl-name-prefix \"net.link.generic.system.get_ports_used\"))",
             "(allow process-info-listpids)"
         );
+  }
+
+  @ParameterizedTest(name = "{0} is syscall {1}")
+  @CsvSource({
+      "semsys,251", "msgsys,252", "shmsys,253", "semctl,254", "semget,255", "semop,256", "msgctl,258", "msgget,259",
+      "msgsnd,260", "msgrcv,261", "shmat,262", "shmctl,263", "shmdt,264", "shmget,265", "msgsnd_nocancel,418",
+      "msgrcv_nocancel,419"
+  })
+  void deniesEachSysvIpcSyscallBecauseItsObjectsAreHostWideAndOutliveTheSession(String name, int number) {
+    String profile = generate(List.of());
+
+    assertThat(profile.lines())
+        .contains("(deny syscall-unix (syscall-number " + number + "))");
   }
 
   @ParameterizedTest

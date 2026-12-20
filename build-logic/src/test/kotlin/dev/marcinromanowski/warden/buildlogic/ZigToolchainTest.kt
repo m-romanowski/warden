@@ -5,6 +5,7 @@ import org.assertj.core.api.Assertions.catchThrowable
 import org.gradle.api.GradleException
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.file.Path
 
 class ZigToolchainTest {
@@ -44,6 +45,41 @@ class ZigToolchainTest {
 
     assertThat(ZigToolchain.verifiedArchive(scratch.toFile(), "aarch64-macos", pinned))
         .isEqualTo(archive)
+  }
+
+  @Test
+  fun `unpacks the verified archive on every build and never runs a zig the cache holds`() {
+    val cache = scratch.resolve("cache").toFile().apply { mkdirs() }
+    val archive = cache.resolve(ZigToolchain.archiveName("aarch64-macos")).apply { writeText("stand-in") }
+    val pinned = ZigToolchain.ARCHIVE_SHA256 + ("aarch64-macos" to ZigToolchain.sha256(archive))
+    cache.resolve("zig-aarch64-macos-${ZigToolchain.VERSION}").apply { mkdirs() }.resolve("zig").writeText("planted")
+    cache.resolve("zig-aarch64-macos-${ZigToolchain.VERSION}.unpacked").writeText(pinned.getValue("aarch64-macos"))
+    val unpacked = mutableListOf<File>()
+
+    val zig = ZigToolchain.compiler(cache, "aarch64-macos", scratch.resolve("work").toFile(), pinned) { from, into ->
+      unpacked += from
+      into.resolve("zig-aarch64-macos-${ZigToolchain.VERSION}").apply { mkdirs() }.resolve("zig").writeText("from the archive")
+    }
+
+    assertThat(zig.readText())
+        .isEqualTo("from the archive")
+    assertThat(unpacked)
+        .containsExactly(archive)
+  }
+
+  @Test
+  fun `refuses an archive that unpacks no zig`() {
+    val cache = scratch.resolve("cache").toFile().apply { mkdirs() }
+    val archive = cache.resolve(ZigToolchain.archiveName("x86_64-linux")).apply { writeText("stand-in") }
+    val pinned = ZigToolchain.ARCHIVE_SHA256 + ("x86_64-linux" to ZigToolchain.sha256(archive))
+
+    val thrown = catchThrowable {
+      ZigToolchain.compiler(cache, "x86_64-linux", scratch.resolve("work").toFile(), pinned) { _, _ -> }
+    }
+
+    assertThat(thrown)
+        .isInstanceOf(GradleException::class.java)
+        .hasMessageContaining("holds no zig-x86_64-linux-${ZigToolchain.VERSION}/zig")
   }
 
   @Test

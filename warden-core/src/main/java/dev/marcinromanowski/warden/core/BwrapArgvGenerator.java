@@ -130,6 +130,7 @@ final class BwrapArgvGenerator {
   private static void appendNamespaceAndBootstrap(List<String> argv) {
     argv.add("--unshare-net");
     argv.add("--unshare-pid");
+    argv.add("--unshare-ipc");
     argv.add("--tmpfs");
     argv.add("/");
     for (NamespaceOwnedPath owned : NAMESPACE_OWNED_PATHS) {

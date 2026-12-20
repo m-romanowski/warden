@@ -2555,6 +2555,8 @@ class SandboxProxyServerTest {
       forward = ProxyConnector.UNIX_DOMAIN.exchange(
           proxy, socketDirectory, "GET http://" + target + "/x HTTP/1.1\r\nHost: " + target + "\r\nConnection: close\r\n\r\n"
       );
+      awaitTrue(() -> diagnostics.contains("HTTP GET http://" + target + "/x refused=private-or-local-address "
+          + loopback.getHostAddress()));
       tunnel = ProxyConnector.UNIX_DOMAIN.exchange(
           proxy, socketDirectory, "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
       );
@@ -2588,6 +2590,7 @@ class SandboxProxyServerTest {
       forward = ProxyConnector.UNIX_DOMAIN.exchange(
           proxy, socketDirectory, "GET http://" + target + "/x HTTP/1.1\r\nHost: " + target + "\r\nConnection: close\r\n\r\n"
       );
+      awaitTrue(() -> diagnostics.contains("HTTP GET http://" + target + "/x refused=private-or-local-address 0.0.0.0"));
       tunnel = ProxyConnector.UNIX_DOMAIN.exchange(
           proxy, socketDirectory, "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
       );
@@ -4314,14 +4317,19 @@ class SandboxProxyServerTest {
   void boundsTheTargetOfEveryTunnelAndUnforwardableLine(@TempDir Path socketDirectory) throws Exception {
     String longHost = String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(20), "example");
     String path = "/" + "p".repeat(300);
-    for (List<NetworkRule> rules : List.of(
-        List.of(NetworkRule.denyAll("nothing leaves")), List.of(NetworkRule.allowHost("*", "every host"))
+    for (Map.Entry<List<NetworkRule>, Long> rulesAndTheirFirstLines : List.of(
+        Map.entry(List.of(NetworkRule.denyAll("nothing leaves")), 1L), Map.entry(List.of(NetworkRule.allowHost("*", "every host")), 2L)
     )) {
+      List<NetworkRule> rules = rulesAndTheirFirstLines.getKey();
+      long firstLines = rulesAndTheirFirstLines.getValue();
       try (
           SandboxProxyServer proxy = startedProxy(ProxyConnector.TCP, rules, socketDirectory, recordingAndFailing(new ArrayList<>()))
       ) {
+        long before = writtenLineCount();
         ProxyConnector.TCP.exchange(proxy, socketDirectory, "CONNECT " + longHost + ":443 HTTP/1.1\r\nHost: " + longHost + ":443\r\n\r\n");
+        awaitTrue(() -> writtenLineCount() >= before + firstLines);
         ProxyConnector.TCP.exchange(proxy, socketDirectory, "CONNECT " + longHost + " HTTP/1.1\r\nHost: " + longHost + "\r\n\r\n");
+        awaitTrue(() -> writtenLineCount() >= before + firstLines + 1);
         ProxyConnector.TCP.exchange(
             proxy, socketDirectory,
             "GET http://allowed.example!x" + path + " HTTP/1.1\r\nHost: allowed.example!x\r\nConnection: close\r\n\r\n"

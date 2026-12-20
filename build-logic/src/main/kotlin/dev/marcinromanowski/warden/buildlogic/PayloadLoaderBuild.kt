@@ -49,7 +49,7 @@ abstract class PayloadLoaderBuild : DefaultTask() {
     val cache = toolchainCache.get().asFile
     cache.mkdirs()
     val platform = ZigToolchain.platform(System.getProperty("os.name"), System.getProperty("os.arch"))
-    val zig = ZigToolchain.compiler(cache, platform) { archive, into ->
+    val zig = ZigToolchain.compiler(cache, platform, temporaryDir.resolve("zig")) { archive, into ->
       exec.exec {
         commandLine("tar", "-xJf", archive.absolutePath, "-C", into.absolutePath)
       }

@@ -132,8 +132,8 @@ The sandbox proxy's threads, Jetty's pool and its two schedulers, are now daemon
 that is never closed therefore no longer keeps the consumer's JVM alive: once its main thread
 returns and no thread of its own holds it, the JVM ends, and the session ends as on any JVM exit. A
 consumer that relied on an open launch to keep the JVM running keeps a thread of its own or waits on
-the process before it returns. On macOS what a close that throws keeps, the proxy and its holds and
-the budget reservation, likewise lasts while the JVM lives and no longer holds it.
+the process before it returns. On macOS what a close whose end stays unconfirmed keeps, the proxy and
+its holds and the budget reservation, likewise lasts while the JVM lives and no longer holds it.
 
 `SandboxTimeouts` has a fourteenth component, `SandboxTimeouts.controlPlanePortWait`, empty by default. Callers
 constructing the record directly must supply it. `SandboxTimeouts.withControlPlanePortWait` sets it. No launch reads
@@ -155,7 +155,9 @@ the session's lock until a later close confirms the end. It throws `SandboxClean
 confirmed and a release failed. A macOS stop that threw, with the end confirmed, is a diagnostics line. On macOS
 `destroyForcibly` throws `SandboxEndUnconfirmedException` when it cannot confirm the end, where the reaper's own
 exception escaped before. A macOS close that ends unfinished keeps the session's delivery thread, a virtual thread,
-until a later close releases the session, and that thread delivers the later close's lines.
+until a later close releases the session, and that thread delivers the later close's lines. A macOS close
+called from inside the same close on the same thread throws `IllegalStateException`, a close on another
+thread waits for it, and a close called from the delivery of its lines repeats its verdict.
 
 On Linux a close whose end is confirmed and whose release left a resource behind now throws
 `SandboxCleanupIncompleteException`, naming the resources, in place of the raw release failure, which it carries as

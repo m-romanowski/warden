@@ -150,6 +150,12 @@ class BwrapArgvGeneratorTest {
   }
 
   @Test
+  void unsharesTheIpcNamespaceThatKeepsEachSessionsOwnIpcObjectsToIt() {
+    assertThat(generate(List.of()))
+        .contains("--unshare-ipc");
+  }
+
+  @Test
   void leavesThePayloadOutOfTheInitRoleThatPidNamespaceCreates() {
     assertThat(generate(List.of()))
         .doesNotContain("--as-pid-1");

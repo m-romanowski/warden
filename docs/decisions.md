@@ -79,6 +79,20 @@ composition needs the deepest enclosing entry, octal unescaping of the root fiel
 resolution by mount id, and a refusal wherever no host path composes. macOS has no such table, and an
 unprivileged caller can mount a `tmutil` snapshot to get a second path at a different device.
 
+## warden guards what it runs, not what runs it
+
+warden holds the integrity of what it executes and of what it hands root to execute. The process that
+runs warden is a host tool like any other, and a write grant over its class path, its JDK, its build
+tool or the user's shell is the caller's choice, see [limits.md](limits.md#what-the-host-runs-later).
+
+Rejected: refusing a write grant that may reach warden's own jars, and carving those jars out of such
+a grant with warden's own denies. Each guarded two jars of a JVM whose dependencies, JDK, build
+caches, init scripts and settings, and the user's shell files, the same grants reach. So neither
+closed the route it was built for, and the refusal also stopped cache and build work a payload does
+legitimately. Both decided by comparing spellings while both kernels match objects, so a sandbox root
+reached through a link, a case variant on macOS or a class path entry that is a link each skipped the
+guard. Four design rounds each found a new gap of this kind.
+
 ## The privileged-command timeout is one fixed default a caller can override
 
 The default is one constant, `SandboxTimeouts.DEFAULT_PRIVILEGED_COMMAND`, not a value computed from
@@ -103,8 +117,9 @@ list on that kind of machine.
 Every cost and outcome on this page that no test above holds is a measurement, and nothing fails
 when it changes: the `priority=1` escape, the scan's cost and the `git clone --local` count,
 the Landlock and `fanotify` outcomes, the five shapes the `dev` and `ino` guard missed, the `tmutil`
-snapshot, and the policy load's compile cost following the deny pattern set non-monotonically. The
-default's test holds that it exceeds one minute, not that it clears any load measured.
+snapshot, the policy load's compile cost following the deny pattern set non-monotonically, and the
+rejected jar guard's costs and gaps. The default's test holds that it exceeds one minute, not that it
+clears any load measured.
 
 ## A comment is not a contract
 

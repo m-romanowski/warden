@@ -2,8 +2,6 @@ package dev.marcinromanowski.warden.buildlogic
 
 import org.gradle.api.GradleException
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 object ZigToolchain {
@@ -59,26 +57,22 @@ object ZigToolchain {
     return archive
   }
 
-  fun compiler(cache: File, platform: String, unpack: (archive: File, into: File) -> Unit): File {
-    val archive = verifiedArchive(cache, platform)
-    val root = cache.resolve("zig-$platform-$VERSION")
-    val stamp = cache.resolve("zig-$platform-$VERSION.unpacked")
-    val expected = ARCHIVE_SHA256.getValue(platform)
-    if (!(root.isDirectory && stamp.isFile && stamp.readText() == expected)) {
-      val staging = Files.createTempDirectory(cache.toPath(), "unpacking-").toFile()
-      unpack(archive, staging)
-      val unpacked = staging.resolve(root.name)
-      if (!unpacked.resolve("zig").isFile) {
-        throw GradleException("The zig archive $archive holds no ${root.name}/zig")
-      }
-      if (root.exists()) {
-        throw GradleException("$root exists without a stamp for sha256 $expected, so it is not this archive's. Remove it.")
-      }
-      Files.move(unpacked.toPath(), root.toPath(), StandardCopyOption.ATOMIC_MOVE)
-      staging.delete()
-      stamp.writeText(expected)
+  fun compiler(
+      cache: File,
+      platform: String,
+      into: File,
+      pinned: Map<String, String> = ARCHIVE_SHA256,
+      unpack: (archive: File, into: File) -> Unit,
+  ): File {
+    val archive = verifiedArchive(cache, platform, pinned)
+    into.deleteRecursively()
+    into.mkdirs()
+    unpack(archive, into)
+    val zig = into.resolve("zig-$platform-$VERSION").resolve("zig")
+    if (!zig.isFile) {
+      throw GradleException("The zig archive $archive holds no zig-$platform-$VERSION/zig")
     }
-    return root.resolve("zig")
+    return zig
   }
 
   fun sha256(file: File): String =

@@ -294,6 +294,11 @@ for them in its own session. What it inherits at its start is
   modifier keeps a profile from compiling, so a name a release does not know would put the launch at
   risk, and a number cannot be unknown. The own coalition is refused with the others: a payload
   shares it with the launching JVM.
+- **System V IPC is denied by system call number** too. Without the deny, `shmget`, `msgget` and
+  `semget` by key returned an id under the profile, then the follow-up call and `IPC_RMID` read
+  `EPERM`. The object outlived the session, and the next session read a key-exists channel at its
+  key. The profile denies all 16 System V numbers of the SDK's `sys/syscall.h`, and the get reads
+  `EPERM` with nothing made. A payload loses nothing it could use: every follow-up already read `EPERM`.
 - **The kernel's network state is denied by name**: every `net` sysctl that carries `pcblist`, the
   port bitmap, the skywalk statistics, the content filter and the packet capture state. The socket
   lists hold unix socket paths, ports and peers of every process and the bitmap holds their ports.
@@ -342,7 +347,12 @@ Left open:
 > `SeatbeltPidListEnforcementTest`:
 > `payloadListsItsOwnChildAndExactlyThePidsTheProcessTableGivesItAnyway`,
 > `payloadFindsItsOwnWorkingDirectoryThroughLsofAndNotItsLaunchers`,
-> `javaPayloadRecordsSystemProcessEventsAndNoneOfItsLauncher`
+> `javaPayloadRecordsSystemProcessEventsAndNoneOfItsLauncher`,
+> `SeatbeltProfileGeneratorTest.deniesEachSysvIpcSyscallBecauseItsObjectsAreHostWideAndOutliveTheSession`,
+> `IpcIsolationKernelEnforcementTest`:
+> `oneSessionCannotSignalTheNextThroughAnIpcKeyItLeftBehind`,
+> `hostCannotAttachReadOrUseAnIpcObjectThePayloadHolds`,
+> `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet`
 
 ## Services and signals
 
@@ -1485,20 +1495,21 @@ them after its main thread returned until it was killed.
 The guard closes before the stop, so a kill it has begun ends
 before any TERM, and a new one starts on the same port when the end stays unconfirmed. That new guard reaches
 only the tree it can walk, so a child macOS reparented away from that tree is outside it, an open
-gap held by no test that needs the tree read through libproc. A proxy that fails to stop keeps its
-holds and the reservation too. A launch that fails after its process started, and whose end of that
-process throws, keeps the proxy and the reservation the same way. When that end does not throw it
-has only sent a forced kill, and the proxy and the reservation are released without waiting for the
-tree to end, an open gap held by no test that also needs the tree read through libproc. On a close,
-only a confirmed end releases them, once, whether or not its stop threw. The profile file is removed either way.
+gap held by no test that needs the tree read through libproc. A proxy that fails to stop keeps the
+reservation, and with a confirmed end the holds are released and the close throws
+`SandboxCleanupIncompleteException` naming `PROXY`. A launch that fails after its process started runs
+the same teardown: an unconfirmed end keeps the proxy, its holds and the reservation, and a confirmed
+end releases them. On a close, only a confirmed end releases the holds, once, whether or not its stop
+threw. The profile file is removed either way.
 
-> `OsSandboxedProcessStopFailureTest`: `closeWhoseStopOfaLivePayloadThrowsKeepsTheProxysHoldsAndItsReservation`,
+> `OsSandboxedProcessStopFailureTest`: `closeWhoseStopOfaLivePayloadThrowsIsUnconfirmedAndKeepsTheProxysHoldsAndItsReservation`,
 > `closeWhoseStopThrowsAfterTheDirectChildEndedKeepsTheHoldsWhileaDescendantLives`,
-> `closeWhoseServerStopThrowsKeepsTheHoldsAndTheReservation`, `closeWhoseStopThrowsLeavesTheBindGuardRunning`,
+> `closeWhoseServerStopThrowsWithTheEndConfirmedNamesTheProxyReleasesTheHoldsAndKeepsTheReservation`,
+> `closeWhoseStopThrowsLeavesTheBindGuardRunning`,
 > `launchWhoseProcessCannotBeHandedOverAndWhoseTreeDestroyThrowsKeepsTheProxysHolds`, and the controls
 > `closeWhoseStopEndsThePayloadReleasesTheProxysHoldsAndItsReservation`, `closeWhoseStopEndsThePayloadStopsTheBindGuard`,
 > `launchWhoseProcessCannotBeHandedOverAndWhoseTreeEndsReleasesTheProxysHolds`.
-> `OsSandboxedProcessLauncherReleaseTest.releaseWhoseProcessDestroyFailsRemovesTheProfileAndKeepsTheProxy`.
+> `OsSandboxedProcessLauncherReleaseTest.releaseWhoseProcessDestroyFailsIsUnconfirmedRemovesTheProfileAndKeepsTheProxy`.
 
 ## The regex alphabet
 

@@ -20,9 +20,26 @@ carries a priority, so nothing of warden's own can out-rank a caller's deny.
 
 ## What bwrap owns, and what the profile owns
 
-bwrap owns what AppArmor cannot express: the network and pid namespaces, and making a path reachable
-at all. The profile owns access. One broad bind of the sandbox root is deliberate, because the
-carve-outs inside it are the profile's job rather than the mount plan's.
+bwrap owns what AppArmor cannot express: the network, pid and IPC namespaces, and making a path
+reachable at all. The profile owns access. One broad bind of the sandbox root is deliberate, because
+the carve-outs inside it are the profile's job rather than the mount plan's.
+
+`--unshare-ipc` gives each session its own System V IPC and POSIX message queue namespace. Without
+it, the shared IPC namespace let a payload attach, read and use System V shared memory segments,
+message queues and semaphore sets made outside the session, at mode 0600 as well as 0666, by key and
+by id, and open POSIX message queues made there. `ipcs` in the payload listed the host's keys. This
+held both ways: the host reached what a payload made, and so did another session. The System V
+objects and message queues a session left behind outlived it, and the next session found them at
+their keys. With the flag, none of this works, what a session leaves behind ends with it, and a
+payload still makes, uses and removes its own System V objects and message queues. A payload creates
+no POSIX shared memory or named semaphore with or without the flag: `shm_open` and `sem_open` read
+EACCES.
+
+> `unsharesTheIpcNamespaceThatKeepsEachSessionsOwnIpcObjectsToIt`,
+> `payloadCannotAttachReadOrUseAnIpcObjectTheHostHolds`, `payloadCannotListAnIpcObjectTheHostHolds`,
+> `hostCannotAttachReadOrUseAnIpcObjectThePayloadHolds`, `twoConcurrentPayloadsCannotMeetThroughAnIpcObject`,
+> `oneSessionCannotSignalTheNextThroughAnIpcKeyItLeftBehind`,
+> `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet`
 
 The payload runs as pid 2 under bwrap's own init, not with `--as-pid-1`. A namespace's init ignores
 every signal it installs no handler for, so a payload made pid 1 would be beyond the reach of a
@@ -972,7 +989,7 @@ sweep never reports a false `could not lock`.
 > `abandonedStartWhoseDestroyWasRefusedKeepsTheSessionForLaterOpen`,
 > `launchOfCapturedLiveInitDropsTheLaunchersReaderOnceCapturedAndLetsItsGateGoAfterTheStartedReportWritingNothingToItsInput`.
 > `BwrapSessionStoreReleaseTest`: `sweepReportsReclaimedOnlyAfterCleanScanAndUnloadAndOtherwiseThatTheSessionIsKept`,
-> `closeWhoseScanThrowsReleasesTheLockAndNeverUnloads`, `closeReportsTheKeptSessionToItsDiagnosticsAndReleasesTheLock`.
+> `closeWhoseScanThrowsKeepsTheSessionReleasesTheLockAndNeverUnloads`, `closeReportsTheKeptSessionToItsDiagnosticsAndReleasesTheLock`.
 > `BwrapSessionStoreReleaseTest`: `sweepPastItsBoundSaysWhatItLeftAndKeptSessionIsTriedAgainLast`,
 > `sessionKeptOnceIsReclaimedByTheSweepThatFindsItEmptyAndLeavesTheKeptSet`,
 > `entryWhoseDirectoryIsGoneByTheLockIsNeitherReleasedNorReportedAndLeavesNoLock`.

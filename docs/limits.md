@@ -27,6 +27,19 @@ flight recording, an `hs_err` file or the hsperfdata file the JVM leaves in a di
 grant hands the same values to the next payload, see
 [network-egress.md](network-egress.md#what-a-payloads-environment-holds). No test holds it.
 
+## What the host runs later
+
+**A grant over what the host runs later hands the payload the host.** A `WRITE` grant, a read-write
+mount or a writable sandbox root over a path that a process outside the sandbox later loads or runs
+gives the payload that process, as the user and with no sandbox. warden's own code is no exception. A
+payload that can write a jar, a class directory or a resource directory on the consumer's class path,
+the JDK under `java.home`, a build tool's home or cache such as `~/.gradle` or `~/.m2`, the consumer's
+build output or sources, or the user's shell files chooses what the consumer's next JVM and the user's
+next shell run. warden adds no deny for these paths and refuses no grant over them, because it cannot
+list what the host runs. Give the payload a session-private cache, for example its own
+`GRADLE_USER_HOME` and `maven.repo.local`, and keep the consumer's class path, `java.home` and the
+user's shell files out of every write grant. No test holds it, because nothing is enforced.
+
 ## A second path to one directory
 
 A bind mount gives one directory two paths that each resolve to themselves, with `st_nlink` at 1. A

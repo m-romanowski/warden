@@ -465,17 +465,26 @@ class OsSandboxedProcessStopFailureTest {
 
   private boolean closeWhoseStopThrowsWhileThePayloadStartsListeningOn(String address, List<String> lines) throws IOException {
     AtomicBoolean listening = new AtomicBoolean();
+    AtomicBoolean closeReturned = new AtomicBoolean();
+    AtomicInteger listenerAnswers = new AtomicInteger();
     KillRefusedOnceProcess payload = new KillRefusedOnceProcess(new IllegalStateException("the kill was refused"),
         () -> listening.set(true));
-    PortListeners openedInTheStopWindow = port -> listening.get() ? List.of(new PortListener(address)) : List.of();
+    PortListeners openedInTheStopWindowShownOnceTheCloseReturned = port -> {
+      if (!closeReturned.get() || !listening.get()) {
+        return List.of();
+      }
+      listenerAnswers.incrementAndGet();
+      return List.of(new PortListener(address));
+    };
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
         SessionOutbox.handedOver(lines::add, QUICK), QUICK,
-        () -> openedInTheStopWindow);
+        () -> openedInTheStopWindowShownOnceTheCloseReturned);
     try {
       Throwable thrown = catchThrowable(process::close);
+      closeReturned.set(true);
 
       assertThat(thrown)
           .isInstanceOf(SandboxEndUnconfirmedException.class);
@@ -484,7 +493,9 @@ class OsSandboxedProcessStopFailureTest {
           .containsExactly("the kill was refused");
       assertThat(listening.get())
           .isTrue();
-      return endsWithin(payload, ENDED_BY_THE_GUARD);
+      assertThat(endsOrIsJudgedAgain(payload, listenerAnswers))
+          .isTrue();
+      return !payload.isAlive();
     } finally {
       process.controlPlaneBindGuard()
           .ifPresent(SandboxControlPlaneBindGuard::close);
@@ -519,22 +530,33 @@ class OsSandboxedProcessStopFailureTest {
 
   private boolean closeWhoseStopReturnsWhileThePayloadStartsListeningOn(String address, List<String> lines) throws IOException {
     AtomicBoolean listening = new AtomicBoolean();
+    AtomicBoolean closeReturned = new AtomicBoolean();
+    AtomicInteger listenerAnswers = new AtomicInteger();
     ScriptedKillsProcess payload = new ScriptedKillsProcess(2, () -> {}, () -> listening.set(true));
-    PortListeners openedAtTheKill = port -> listening.get() ? List.of(new PortListener(address)) : List.of();
+    PortListeners shownOnceTheCloseReturned = port -> {
+      if (!closeReturned.get() || !listening.get()) {
+        return List.of();
+      }
+      listenerAnswers.incrementAndGet();
+      return List.of(new PortListener(address));
+    };
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, QUICK), QUICK, () -> openedAtTheKill);
+        SessionOutbox.handedOver(lines::add, QUICK), QUICK, () -> shownOnceTheCloseReturned);
     try {
       Throwable thrown = catchThrowable(process::close);
+      closeReturned.set(true);
 
       assertThat(thrown)
           .isInstanceOf(SandboxEndUnconfirmedException.class)
           .hasNoSuppressedExceptions();
       assertThat(listening.get())
           .isTrue();
-      return endsWithin(payload, ENDED_BY_THE_GUARD);
+      assertThat(endsOrIsJudgedAgain(payload, listenerAnswers))
+          .isTrue();
+      return !payload.isAlive();
     } finally {
       payload.end();
       catchThrowable(process::close);
@@ -982,6 +1004,14 @@ class OsSandboxedProcessStopFailureTest {
         .stream()
         .filter(name::equals)
         .count();
+  }
+
+  private static boolean endsOrIsJudgedAgain(Process payload, AtomicInteger listenerAnswers) {
+    long deadline = System.nanoTime() + ENDED_BY_THE_GUARD.toNanos();
+    while (payload.isAlive() && listenerAnswers.get() < 2 && System.nanoTime() - deadline < 0) {
+      sleep(Duration.ofMillis(10));
+    }
+    return !payload.isAlive() || listenerAnswers.get() >= 2;
   }
 
   private static boolean endsWithin(Process payload, Duration limit) {

@@ -496,6 +496,25 @@ class ClientExchangeTest {
   }
 
   @Test
+  void countsAnExchangeUnsettledUntilItsLineIsWritten() {
+    AtomicReference<ExchangeLines> counted = new AtomicReference<>();
+    List<Integer> unsettledAtWrite = new CopyOnWriteArrayList<>();
+    ExchangeLines countingLines = new ExchangeLines(line -> unsettledAtWrite.add(counted.get()
+        .unsettledCount()), closing::get);
+    counted.set(countingLines);
+    ClientExchange ending = new ClientExchange(1, writes, countingLines, SUBJECT, Optional.empty());
+    ClientExchange unanswered = new ClientExchange(2, writes, countingLines, REFUSED, Optional.empty());
+    countingLines.opened(ending);
+    countingLines.opened(unanswered);
+
+    ending.ended();
+    unanswered.unanswered(REFUSED, "no answer");
+
+    assertThat(unsettledAtWrite)
+        .containsExactly(2, 1);
+  }
+
+  @Test
   void tracksNoWriteOnceTheExchangeEnded() {
     exchange.sending(response(200, 0));
     exchange.ended();

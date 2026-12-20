@@ -12,19 +12,23 @@ import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
 import org.assertj.core.api.SoftAssertions;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 @KernelTest
 class HardLinkOutsideGrantEnforcementTest {
 
   private static final Duration LIMIT = Duration.ofSeconds(60);
+  private static final String APPENDED = "APPENDED-THROUGH-A-NAME";
   private static final boolean ON_MAC = OS.MAC.isCurrentOs();
   private static final String CLONE = ON_MAC ? "/bin/cp -c" : "/bin/cp --reflink=auto";
   private static final String LINK_CALL = "/usr/bin/perl -e 'link($ARGV[0], $ARGV[1]) or die \"link: $!\\n\"'";
@@ -98,6 +102,63 @@ class HardLinkOutsideGrantEnforcementTest {
     softly.assertAll();
   }
 
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(ReadGrantShape.class)
+  @EnabledOnOs(OS.MAC)
+  void linkIntoTheWorkspaceNeverWritesTheBytesOfaFileGrantedOnlyForReading(
+      ReadGrantShape shape,
+      @TempDir Path raw
+  ) throws IOException {
+    Path base = raw.toRealPath();
+    Path workspace = Files.createDirectory(base.resolve("ws"));
+    Path reads = Files.createDirectory(base.resolve("reads"));
+    Path file = Files.writeString(reads.resolve("decoy.txt"), DenyEnforcementShapes.DECOY);
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+    Path linked = workspace.resolve("linked.txt");
+    Path own = workspace.resolve("own.txt");
+    FilesystemRule grant = switch (shape) {
+      case THE_FILE_ITSELF -> FilesystemRule.allow(RulePath.literal(file), "the file it reads", AccessKind.READ);
+      case A_TREE_HOLDING_IT -> FilesystemRule.allow(RulePath.tree(reads), "the tree it reads", AccessKind.READ);
+    };
+    String script = String.join("\n",
+        step("link", "/bin/ln " + quoted(file) + " " + quoted(linked)),
+        "if [ -f " + quoted(linked) + " ]; then "
+            + step("append", "( printf %s " + APPENDED + " >> " + quoted(linked) + " )") + "; fi",
+        step("direct write", "( printf %s " + APPENDED + " >> " + quoted(file) + " )"),
+        step("own create", "( printf %s " + DenyEnforcementShapes.LIVE + " > " + quoted(own) + " )"),
+        step("own link", "/bin/ln " + quoted(own) + " " + quoted(workspace.resolve("own-linked.txt"))),
+        step("own read", "/bin/cat " + quoted(workspace.resolve("own-linked.txt"))),
+        step("read", "/bin/cat " + quoted(file)),
+        "echo " + DenyEnforcementShapes.RAN);
+
+    assertThat(Files.getOwner(file)
+        .getName())
+        .isEqualTo(System.getProperty("user.name"));
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+        .isEqualTo("rw-------");
+    assertThat(Files.getFileStore(file))
+        .isEqualTo(Files.getFileStore(workspace));
+
+    String log = launched(workspace, base.resolve("payload.log"), script, grant);
+    System.out.println("OBSERVED " + shape + " links=" + Files.getAttribute(file, "unix:nlink") + "\n" + log);
+
+    SoftAssertions softly = new SoftAssertions();
+    softly.assertThat(Files.readString(file))
+        .isEqualTo(DenyEnforcementShapes.DECOY);
+    softly.assertThat(log)
+        .contains(DenyEnforcementShapes.RAN)
+        .doesNotContain("@direct write exit 0")
+        .contains("@own create exit 0")
+        .contains("@own link exit 0")
+        .contains("@own read exit 0")
+        .contains("@read exit 0");
+    softly.assertThat(segment(log, "own read"))
+        .contains(DenyEnforcementShapes.LIVE);
+    softly.assertThat(segment(log, "read"))
+        .contains(DenyEnforcementShapes.DECOY);
+    softly.assertAll();
+  }
+
   private static String segment(String log, String label) {
     int start = log.indexOf("@" + label + "\n");
     int end = log.indexOf("@" + label + " exit ");
@@ -119,13 +180,16 @@ class HardLinkOutsideGrantEnforcementTest {
     return "'" + spelled + "'";
   }
 
-  private static String launched(Path workspace, Path log, String script) throws IOException {
+  private static String launched(Path workspace, Path log, String script, FilesystemRule... more) throws IOException {
     SandboxLaunchRequestBuilder request = SandboxLaunchRequest.command("/bin/sh", "-c", script)
         .sandboxRoot(workspace)
         .workingDirectory(workspace.toFile())
         .logFile(log.toFile())
         .filesystemRule(FilesystemRule.allow(RulePath.tree(workspace), "the workspace", AccessKind.READ, AccessKind.WRITE))
         .filesystemRule(FilesystemRule.allow(RulePath.literal(workspace), "the workspace itself", AccessKind.READ));
+    for (FilesystemRule rule : more) {
+      request.filesystemRule(rule);
+    }
     try (SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost())
         .launch(request.build())) {
       assertThat(process.waitFor(LIMIT))
