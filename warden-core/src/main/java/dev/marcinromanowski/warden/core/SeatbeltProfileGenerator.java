@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 final class SeatbeltProfileGenerator {
 
@@ -112,7 +113,8 @@ final class SeatbeltProfileGenerator {
       SeatbeltServiceGrants serviceGrants,
       SeatbeltFilePlace ownFiles
   ) {
-    return generateProfile(filesystemRules, proxyPort, listenPort, serviceGrants, ownFiles, Optional.empty(), SeatbeltTerminal.NONE);
+    return generateProfile(expansionOf(filesystemRules), proxyPort, listenPort, serviceGrants, ownFiles, Optional.empty(),
+        SeatbeltTerminal.NONE);
   }
 
   static String generate(
@@ -123,18 +125,24 @@ final class SeatbeltProfileGenerator {
       SeatbeltFilePlace ownFiles,
       Path socketDirectory
   ) {
-    return generateProfile(filesystemRules, proxyPort, listenPort, serviceGrants, ownFiles, Optional.of(socketDirectory),
+    return generateProfile(expansionOf(filesystemRules), proxyPort, listenPort, serviceGrants, ownFiles, Optional.of(socketDirectory),
         SeatbeltTerminal.NONE);
   }
 
   static String generate(
       SandboxLaunchRequest request,
+      SpellingExpansion expansion,
       int proxyPort,
       Optional<Integer> listenPort,
       SeatbeltServiceGrants serviceGrants,
       SeatbeltFilePlace ownFiles,
       Path socketDirectory
   ) {
+    return generateProfile(expansion, proxyPort, listenPort, serviceGrants, ownFiles, Optional.of(socketDirectory),
+        new SeatbeltTerminal(request.terminalMode(), request.ownPtyReadingUsersTerminalsAllowed()));
+  }
+
+  static SpellingExpansion expansionOf(SandboxLaunchRequest request) {
     List<FilesystemRule> rules = new ArrayList<>(request.filesystemRules());
     if (request.terminalMode() == TerminalMode.NONE) {
       Path log = ResolvedDenySpellings.asTheKernelNamesIt(request.logFile()
@@ -142,12 +150,17 @@ final class SeatbeltProfileGenerator {
           .toAbsolutePath());
       rules.add(0, FilesystemRule.allow(RulePath.literal(log), "inherited log metadata", AccessKind.EXTERNAL_DIRECTORY));
     }
-    return generateProfile(rules, proxyPort, listenPort, serviceGrants, ownFiles, Optional.of(socketDirectory),
-        new SeatbeltTerminal(request.terminalMode(), request.ownPtyReadingUsersTerminalsAllowed()));
+    return expansionOf(rules);
+  }
+
+  private static SpellingExpansion expansionOf(List<FilesystemRule> rules) {
+    return ResolvedDenySpellings.withEverySpellingThisMachinePresents(
+        List.copyOf(Preconditions.nonNull(rules, "filesystemRules"))
+    );
   }
 
   private static String generateProfile(
-      List<FilesystemRule> filesystemRules,
+      SpellingExpansion expansion,
       int proxyPort,
       Optional<Integer> listenPort,
       SeatbeltServiceGrants serviceGrants,
@@ -157,11 +170,11 @@ final class SeatbeltProfileGenerator {
   ) {
     Preconditions.nonNull(serviceGrants, "serviceGrants");
     Preconditions.nonNull(ownFiles, "ownFiles");
-    SpellingExpansion expansion = ResolvedDenySpellings.withEverySpellingThisMachinePresents(
-        List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules"))
-    );
     List<FilesystemRule> requiredRules = expansion.all();
     requireEveryDenyMediatesSomething(requiredRules);
+    final Map<Boolean, List<AncestorLock>> locks = AncestorLock.of(expansion)
+        .stream()
+        .collect(Collectors.partitioningBy(AncestorLock::isAboveAnException));
     StringBuilder profile = new StringBuilder(PROFILE_HEADER);
     profile.append('\n')
         .append(BOOTSTRAP_ALLOWANCES);
@@ -172,11 +185,12 @@ final class SeatbeltProfileGenerator {
     profile.append('\n');
     appendReadDenyUnlinkClauses(profile, expansion);
     profile.append('\n');
-    appendAncestorLockClauses(profile, expansion.all());
+    appendAncestorLockClauses(profile, locks.get(false));
     profile.append('\n');
     appendFilesystemClauses(profile, requiredRules, AccessKind.WRITE, WRITE_OPERATION);
     profile.append('\n');
     appendFilesystemClauses(profile, requiredRules, AccessKind.EXECUTE, "process-exec");
+    appendAncestorLockClauses(profile, locks.get(true));
     profile.append('\n')
         .append(ownFiles.deny());
     int requiredProxyPort = requirePositivePort(proxyPort, "proxyPort");
@@ -327,22 +341,16 @@ final class SeatbeltProfileGenerator {
     }
   }
 
-  private static void appendAncestorLockClauses(StringBuilder profile, List<FilesystemRule> rules) {
+  private static void appendAncestorLockClauses(StringBuilder profile, List<AncestorLock> locks) {
     Map<String, FilesystemRule> pinned = new LinkedHashMap<>();
     Map<String, FilesystemRule> pinnedExactly = new LinkedHashMap<>();
-    for (FilesystemRule rule : rules) {
-      if (effectiveDecisionIsAllow(rule.decision())) {
-        continue;
+    for (AncestorLock lock : locks) {
+      String regex = SeatbeltGlobTranslator.toRegex(lock.directory());
+      pinned.putIfAbsent(regex, lock.refusal());
+      if (lock.directory()
+          .namesOneExactPath()) {
+        pinnedExactly.putIfAbsent(regex, lock.refusal());
       }
-      rule.target()
-          .pinnedAncestorDirectories()
-          .forEach(ancestor -> {
-            String regex = SeatbeltGlobTranslator.toRegex(ancestor);
-            pinned.putIfAbsent(regex, rule);
-            if (ancestor.namesOneExactPath()) {
-              pinnedExactly.putIfAbsent(regex, rule);
-            }
-          });
     }
     pinned.forEach((regex, rule) -> {
       appendRegexClause(profile, rule, UNLINK_OPERATION, regex, true);

@@ -85,11 +85,14 @@ and on macOS an exception gets every read leaf, data included.
 > `refusesTheExceptionThatOnlyAddressesThePathBecauseThatMeansTwoThings`,
 > `acceptsTheExceptionThatAddressesThePathBesideTheReadBothPlatformsGrant`
 
-## What a deny costs beyond the path it names
+Every exception also locks the directories above its path, and no other rule gives that back. What it
+costs is in [limits.md](limits.md#the-directories-above-an-exception).
+
+## What a deny or exception costs above its target
 
 A pattern matches names, and a name stops naming the same bytes once something moves them. So every
-deny, whatever kinds it names, `EXECUTE` and `LOCK` included, also locks the directories its pattern
-pins against being renamed or removed, and against being created at that name, on Linux for every
+deny or exception, whatever kinds it names, `EXECUTE` and `LOCK` included, also locks the directories
+its pattern pins against being renamed or removed, and against being created at that name, on Linux for every
 pinned directory and on macOS where it is one exact path. Why the lock does not look at the deny's
 kinds is in [decisions.md](decisions.md).
 

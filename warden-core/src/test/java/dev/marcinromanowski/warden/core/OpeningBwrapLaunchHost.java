@@ -4,7 +4,6 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -36,7 +35,7 @@ final class OpeningBwrapLaunchHost implements BwrapLaunchHost {
 
   @Override
   public void loadPolicy(SandboxLaunchRequest request, AppArmorSessionProfileNames names, BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints, Path sudo) {
+      SpellingExpansion expansion, Path sudo) {
     throw new IllegalStateException("no policy is loaded here");
   }
 

@@ -11,10 +11,12 @@ import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,8 +40,9 @@ class BridgePlumbingPathEnforcementTest {
   private static final String READ_ONLY = "Read-only file system";
   private static final Duration LISTENER_DELAY = Duration.ofSeconds(1);
   private static final Duration END_LIMIT = Duration.ofSeconds(30);
-  private static final int BRIDGED_CONNECTIONS = 4;
+  private static final int BRIDGED_CONNECTIONS = SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS;
   private static final int SANDBOX_CONTROL_PLANE_PORT = 9877;
+  private static final int PAYLOAD_WAIT_STEPS = 1200;
 
   @TempDir
   private Path scratch;
@@ -69,22 +72,33 @@ class BridgePlumbingPathEnforcementTest {
   void sleepPlantedFirstOnTheCallersPathNeverRunsUnderThePlumbingLabelOnceTheControlConnectionEnds() throws Exception {
     Path root = plantedRoot("control");
     Path connections = root.resolve("connections");
-    Path accepted = executable(root.resolve("accepted.sh"), "#!/bin/sh\necho c >> '" + connections + "'\n");
+    Path loopsBack = root.resolve("loops-back");
+    Path accepted = executable(root.resolve("accepted.sh"), "#!/bin/sh\necho c >> '" + connections + "'\nexec /bin/cat\n");
     String socat = TestHostTools.linux()
         .socat()
         .toString();
     String payload = "'" + socat + "' TCP-LISTEN:" + SANDBOX_CONTROL_PLANE_PORT + ",bind=127.0.0.1,reuseaddr,fork EXEC:" + accepted
-        + " & '" + plantedSleep(root) + "' " + PAYLOAD_PAUSE + "; /bin/sleep 3";
+        + " & '" + plantedSleep(root) + "' " + PAYLOAD_PAUSE + "; i=0; while [ ! -e '" + loopsBack + "' ] && [ $i -lt "
+        + PAYLOAD_WAIT_STEPS + " ]; do /bin/sleep 0.1; i=$((i + 1)); done; [ -e '" + loopsBack + "' ]";
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {});
-    Optional<Integer> exit = launchAndEnd(host, root, payload, Optional.of(URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT)));
-    long bridged = Files.exists(connections) ? Files.readAllLines(connections)
-        .size() : 0;
+    Optional<Integer> exit;
+    try (SandboxedProcess process = launched(host, root, payload,
+        Optional.of(URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT)))) {
+      awaitConnections(connections, BRIDGED_CONNECTIONS);
+      takeEveryConnectionAtOnceAndLeave(process.controlPlaneUri()
+          .orElseThrow());
+      awaitConnections(connections, 2 * BRIDGED_CONNECTIONS);
+      Files.createFile(loopsBack);
+      process.waitFor(END_LIMIT);
+      exit = process.exitCode();
+    }
+    long bridged = connectionsIn(connections);
     System.out.println("OBSERVED control exit=" + exit + " connections=" + bridged + " runs " + runsByLabel(root, host.sessionId()));
 
     assertThat(exit)
         .contains(0);
     assertThat(bridged)
-        .isGreaterThan(BRIDGED_CONNECTIONS);
+        .isGreaterThanOrEqualTo(2 * BRIDGED_CONNECTIONS);
     assertThat(theNamedCall(root))
         .singleElement()
         .satisfies(label -> assertThat(label)
@@ -196,8 +210,49 @@ class BridgePlumbingPathEnforcementTest {
     return file;
   }
 
+  private static void takeEveryConnectionAtOnceAndLeave(URI controlPlane) throws IOException {
+    List<Socket> callers = new ArrayList<>();
+    try {
+      for (int each = 0; each < BRIDGED_CONNECTIONS; each++) {
+        Socket caller = new Socket(controlPlane.getHost(), controlPlane.getPort());
+        callers.add(caller);
+        caller.setSoTimeout((int) END_LIMIT.toMillis());
+        caller.getOutputStream()
+            .write('x');
+      }
+      for (Socket caller : callers) {
+        assertThat(caller.getInputStream()
+            .read())
+            .isEqualTo('x');
+      }
+    } finally {
+      for (Socket caller : callers) {
+        caller.close();
+      }
+    }
+  }
+
+  private static void awaitConnections(Path connections, int count) throws IOException {
+    long deadline = System.nanoTime() + END_LIMIT.toNanos();
+    while (connectionsIn(connections) < count && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(50));
+    }
+  }
+
+  private static long connectionsIn(Path connections) throws IOException {
+    return Files.exists(connections) ? Files.readAllLines(connections)
+        .size() : 0;
+  }
+
   private Optional<Integer> launchAndEnd(SeamedCaptureLaunchHost host, Path root, String payload, Optional<URI> controlPlane)
       throws IOException {
+    try (SandboxedProcess process = launched(host, root, payload, controlPlane)) {
+      process.waitFor(END_LIMIT);
+      return process.exitCode();
+    }
+  }
+
+  private SandboxedProcess launched(SeamedCaptureLaunchHost host, Path root, String payload, Optional<URI> controlPlane) {
     SandboxLaunchRequestBuilder request = SandboxLaunchRequest.command("/bin/sh", "-c", payload)
         .sandboxRoot(root)
         .workingDirectory(root.toFile())
@@ -206,11 +261,8 @@ class BridgePlumbingPathEnforcementTest {
         .environment("PATH", root.resolve("bin") + ":/usr/bin:/bin")
         .filesystemRule(FilesystemRule.allow(RulePath.tree(root), "planted", AccessKind.READ, AccessKind.WRITE, AccessKind.EXECUTE));
     controlPlane.ifPresent(request::controlPlaneHint);
-    try (SandboxedProcess process = new BwrapSandboxedProcessLauncher(TestHostTools.linux(), _ -> {}, host)
-        .launch(request.build())) {
-      process.waitFor(END_LIMIT);
-      return process.exitCode();
-    }
+    return new BwrapSandboxedProcessLauncher(TestHostTools.linux(), _ -> {}, host)
+        .launch(request.build());
   }
 
   static void delayTheEgressListener(BwrapSession session) {

@@ -1,6 +1,5 @@
 package dev.marcinromanowski.warden.core;
 
-import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
@@ -37,18 +36,18 @@ final class AppArmorSessionPolicy {
   }
 
   static void load(
-      List<FilesystemRule> filesystemRules,
+      SpellingExpansion expansion,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
       SandboxTimeouts timeouts,
       Set<Path> namespaceMountPoints,
       Path sudo
   ) {
-    load(filesystemRules, names, sessionPaths, timeouts, namespaceMountPoints, sudo, LoadedProfiles.ON_THIS_HOST);
+    load(expansion, names, sessionPaths, timeouts, namespaceMountPoints, sudo, LoadedProfiles.ON_THIS_HOST);
   }
 
   static void load(
-      List<FilesystemRule> filesystemRules,
+      SpellingExpansion expansion,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
       SandboxTimeouts timeouts,
@@ -58,7 +57,7 @@ final class AppArmorSessionPolicy {
   ) {
     String body = AppArmorProfileGenerator.sessionProfileBody(
         names.sessionProfile(),
-        filesystemRules,
+        expansion,
         Optional.of(sessionPaths),
         Optional.of(names.stackedLabel()),
         namespaceMountPoints

@@ -3,6 +3,8 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.SandboxLimits;
+import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -291,18 +293,19 @@ class ControlPlaneRelayDiagnosticsTest {
         .noneMatch(message -> message.contains("accept failed"));
   }
 
-  @Test
-  void acceptThreadThatCannotStartClosesBothListenersAndThrows() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"relay-pairing", "relay-accept"})
+  void loopThreadThatCannotStartClosesBothListenersEndsTheOtherAndThrows(String refused) throws Exception {
+    List<Thread> built = new CopyOnWriteArrayList<>();
     StubError failure = new StubError();
     Path socket = directory.resolve("control.sock");
     ServerSocket tcp = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
 
     Throwable thrown = catchThrowable(() -> ControlPlaneRelay.start(socket, message -> {}, Duration.ofSeconds(1), tcp,
-        (name, body) -> new Thread(body) {
-          @Override
-          public synchronized void start() {
-            throw failure;
-          }
+        (name, body) -> {
+          Thread thread = name.endsWith(refused) ? refusingToStart(body, failure) : SandboxThreads.namedDaemonThread(name, body);
+          built.add(thread);
+          return thread;
         }));
 
     assertThat(thrown)
@@ -315,6 +318,12 @@ class ControlPlaneRelayDiagnosticsTest {
       }
     }))
         .isInstanceOf(IOException.class);
+    for (Thread loop : built) {
+      loop.join(TimeUnit.SECONDS.toMillis(5));
+    }
+    assertThat(built)
+        .hasSize(2)
+        .noneMatch(Thread::isAlive);
   }
 
   @Test
@@ -325,12 +334,7 @@ class ControlPlaneRelayDiagnosticsTest {
         new ServerSocket(0, 50, InetAddress.getLoopbackAddress()), (name, body) -> {
           Thread thread = SandboxThreads.namedDaemonThread(name, body);
           if (name.endsWith("relay-connection") && !failed.getAndSet(true)) {
-            return new Thread(body) {
-              @Override
-              public synchronized void start() {
-                throw new StubError();
-              }
-            };
+            return refusingToStart(body, new StubError());
           }
           return thread;
         });
@@ -384,6 +388,36 @@ class ControlPlaneRelayDiagnosticsTest {
   }
 
   @Test
+  void callerNoBridgedConnectionTakesIsClosedWithNoByteOnceThePairingWaitPassesAndIsReported() throws Exception {
+    List<String> reported = new CopyOnWriteArrayList<>();
+    Duration pairingWait = SandboxTimeouts.MINIMUM_CONTROL_PLANE_PAIRING_WAIT;
+    try (
+        ControlPlaneRelay relay = ControlPlaneRelay.start(directory.resolve("control.sock"), reported::add, Duration.ofSeconds(1),
+            pairingWait, SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS);
+        Socket caller = new Socket(InetAddress.getLoopbackAddress(), relay.port())
+    ) {
+      caller.setSoTimeout((int) pairingWait.plusSeconds(5)
+          .toMillis());
+      long started = System.nanoTime();
+      int first = caller.getInputStream()
+          .read();
+      Duration waited = Duration.ofNanos(System.nanoTime() - started);
+
+      assertThat(first)
+          .isEqualTo(-1);
+      assertThat(waited)
+          .isLessThan(pairingWait.plusSeconds(5));
+      String line = "control-plane relay closed a caller no bridged connection took within " + pairingWait;
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (!reported.contains(line) && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertThat(reported)
+          .contains(line);
+    }
+  }
+
+  @Test
   void closeWhoseTcpListenerFailsToCloseStillClosesTheUnixListenerAndReportsAndThrowsTheFailure() throws Exception {
     List<String> reported = new CopyOnWriteArrayList<>();
     Path socket = directory.resolve("control.sock");
@@ -420,6 +454,15 @@ class ControlPlaneRelayDiagnosticsTest {
 
     assertThat(stillListening)
         .isZero();
+  }
+
+  private static Thread refusingToStart(Runnable body, Error failure) {
+    return new Thread(body) {
+      @Override
+      public synchronized void start() {
+        throw failure;
+      }
+    };
   }
 
   private static Consumer<String> refusing(String part, Throwable failure) {

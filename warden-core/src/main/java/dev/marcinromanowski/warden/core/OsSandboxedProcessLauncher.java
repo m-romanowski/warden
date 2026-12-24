@@ -263,8 +263,11 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
       teardown.spawnThePortKeeper();
       deliverWhileLaunching(outbox, scope);
       LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy and port keeper");
+      SpellingExpansion expansion = SeatbeltProfileGenerator.expansionOf(request);
+      ExceptionAncestorDiagnostics.of(expansion, _ -> true, _ -> false, _ -> false)
+          .forEach(events);
       String profile = services.profileTransform()
-          .apply(profile(request, proxy.port(), ownFiles, sessionDirectory)) + "\n" + owner.clauses();
+          .apply(profile(request, expansion, proxy.port(), ownFiles, sessionDirectory)) + "\n" + owner.clauses();
       SeatbeltCommand seatbelt = SeatbeltCommand.byText(checked.sandboxExec(), profile);
       String proxyUrl = childProxyUrl(proxy);
       if (argumentBytes(monitoredProcessBuilder(request, seatbelt.wrap(request.command()), proxyUrl, sessionDirectory))
@@ -404,8 +407,9 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
     }
   }
 
-  String profile(SandboxLaunchRequest request, int proxyPort, SeatbeltFilePlace ownFiles, Path socketDirectory) {
-    return SeatbeltProfileGenerator.generate(request, proxyPort, controlPlanePort(request), serviceGrants, ownFiles,
+  String profile(SandboxLaunchRequest request, SpellingExpansion expansion, int proxyPort, SeatbeltFilePlace ownFiles,
+      Path socketDirectory) {
+    return SeatbeltProfileGenerator.generate(request, expansion, proxyPort, controlPlanePort(request), serviceGrants, ownFiles,
         socketDirectory);
   }
 

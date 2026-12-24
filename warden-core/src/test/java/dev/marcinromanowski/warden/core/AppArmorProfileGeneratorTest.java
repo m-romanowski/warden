@@ -785,7 +785,7 @@ class AppArmorProfileGeneratorTest {
   }
 
   @Test
-  void onlyTheDeclaredExceptionCarriesQualifierAnywhereInTheProfile() {
+  void qualifiesOnlyExceptionsAndTheLocksAboveThem() {
     String profile = AppArmorProfileGenerator.generate(
         PROFILE_NAME,
         List.of(
@@ -807,7 +807,7 @@ class AppArmorProfileGeneratorTest {
         .containsPattern("(?m)^\\s*priority=");
     assertThat(qualified)
         .allSatisfy(line -> assertThat(line)
-            .startsWith("priority=1 allow /workspace/.env.example"));
+            .matches("priority=1 allow /workspace/\\.env\\.example r,.*|priority=2 deny /workspace/? w,.*"));
   }
 
   @Test

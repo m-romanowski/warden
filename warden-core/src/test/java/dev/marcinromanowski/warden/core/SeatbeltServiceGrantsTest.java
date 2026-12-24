@@ -320,7 +320,7 @@ class SeatbeltServiceGrantsTest {
 
   private static String writtenProfile(OsSandboxedProcessLauncher launcher, SandboxLaunchRequest request) throws IOException {
     Path profile = new SeatbeltProfileFile(UserTemporaryDirectories.ofThisUser(), UserTemporaryDirectories.filePlace())
-        .write(launcher.profile(request, PROXY_PORT, UserTemporaryDirectories.filePlace(),
+        .write(launcher.profile(request, SeatbeltProfileGenerator.expansionOf(request), PROXY_PORT, UserTemporaryDirectories.filePlace(),
             SOCKET_DIRECTORY), new RecordingSeatbeltHost(_ -> {}));
     try {
       return Files.readString(profile);

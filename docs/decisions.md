@@ -25,7 +25,7 @@ themselves.
 > `refusesTheCallerExceptionOverWhatWardenNeedsBecauseItOutRanksWardensOwnClauses`,
 > `profileTooLargeToGoAsTextStartsUnderWriteGrantOverItsPlaceWithTheProfileNameDeniedAfterTheGrant`
 
-## The ancestor lock is charged by every deny, whatever kinds it names
+## The ancestor lock is charged by every deny and exception, whatever kinds it names
 
 A deny naming only `EXECUTE` or `LOCK` still refuses renaming the directories its pattern pins. That
 is wider than a reader expects, and it stays, because both ways of narrowing it were unsound:
@@ -39,6 +39,29 @@ is wider than a reader expects, and it stays, because both ways of narrowing it 
 Whether a given lock buys anything is a question about the whole rule list, which one rule cannot
 answer. The open cost this leaves is recorded in [deny-spellings.md](deny-spellings.md).
 
+An exception also pins every directory above its exact path. The filename-only deny `**/.env` pins
+nothing, so without that another directory could take the place of the exception's parent or
+grandparent and supply other denied bytes under the excepted name, measured in three of three runs on
+each platform.
+
+**A lock is raised above every exception if and only if its directory lies above an exception, under
+any spelling. Every other lock keeps its strength, place and text.** What the host holds at a name
+plays no part. A rule that spared regular files was tried and rejected, because it let the payload of
+one session choose the strength in the next: after it deleted the file, the `WRITE` exception over it
+stopped working. What the rule leaves open is in [limits.md](limits.md#the-directories-above-an-exception).
+
+Rejected: no lock in a filesystem the Linux launch creates. A bind below a directory there moves with
+that directory. The launch makes those directories instead, before the caller's binds, and nothing in
+the caller's own content.
+
+Rejected: choosing the start directory in place of bwrap. Three attempts each differed from bwrap's own
+choice in another case. The launch leaves that choice to bwrap and does not make the directory instead,
+at the cost stated in [limits.md](limits.md#the-directories-above-an-exception).
+
+> `writeExceptionOverridesTheLockThatDeniesAlonePutOnItsNameWhateverTheHostHoldsThere`,
+> `directoryAboveAnExceptionIsRaisedWhateverTheHostHoldsThere`,
+> `ruleSetWithoutAnyExceptionKeepsItsStoredTextOnBothPlatforms`,
+> `onlyTheAncestorLockAsksAnyPathForTheDirectoriesItPins`,
 > `executeDenyHoldsWhereTheWriteGrantNamesDirectoriesOnly`,
 > `refusesTheDenyEnforceableOnlyByFreezingEveryDirectoryWhateverKindItNames`
 

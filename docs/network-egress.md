@@ -205,7 +205,7 @@ payload's SYN from a user-space TCP. That takes root, or the `access_bpf` group 
 installs, and root can do the same with raw sockets or pf. Another uid can by XNU's code bind at most
 what the same uid can. That is not measured.
 
-> `holdsBothWildcardsBoundWithoutListeningBesideItsListenerAndEveryOtherHold`,
+> `holdsBothWildcardsBoundWithoutListeningBesideItsListenerItsCopyAndEveryOtherHold`,
 > `refusesEveryForeignBindOnaWildcardAtItsPortWhileItHoldsIt`,
 > `neverHandsItsPortToaSocketThatConnectsWithoutBinding`,
 > `neverHandsTheProxysPortToaHostSocketThatDialsTheChildWithoutBinding`,
@@ -407,15 +407,102 @@ What bites:
 > `bwrapOfAnotherMachineIsRefusedBeforeAnyProcessStarts`,
 > `PayloadLoaderBinaryTest` and `PayloadLoaderTest` for the program alone
 
-## A session answers a bounded number of control-plane requests
+## The relay pairs each caller with one bridged connection
 
-The bridge opens a fixed number of connections and the relay pairs one of them per request, so a
-session answers exactly that many control-plane requests, and the ones after it block until their own
-timeout. Each bridged connection runs in a reconnect loop, which does not lift the ceiling, and the
-cause is open. The test drives
-the real relay end to end and fails if the ceiling moves in either direction.
+The bridge runs `SandboxLimits.controlPlaneConnections` socat loops, 4 by default and 1 to 50, so the
+session serves that many callers at once. Each connects to the relay's Unix socket, then to the payload's
+port, retrying every 0.2 seconds until the payload listens, and connects again 0.2 seconds after its
+connection ends, so the number of requests in a session is not limited. Each socat runs with `-t` at
+the proxy's 300-second idle timeout, so a caller's half close reaches the payload and an answer that
+comes after it still reaches the caller. A caller that closes is passed on as a half close too, so
+its connection stays taken until the payload answers or closes, or those 300 seconds pass. They count
+only once the payload listens. While it does not, the connection stays taken until it does.
 
-> `answersAsManyControlPlaneRequestsAsItHasBridgedConnectionsAndThenStops`
+The relay's pairing thread takes the waiting callers in the order their own threads queue them, which
+for callers that arrive together need not be the order they connected in, and hands each the next
+bridged connection that has not reached its end. It reads one byte ahead without waiting and discards
+a connection already at its end, which is the one the payload closed while it sat idle. A byte read
+ahead goes to the caller first. The search for a caller stops when its
+`SandboxTimeouts.controlPlanePairingWait` passes, and the caller is closed with no byte. The payload
+can open the relay's socket itself, so without that bound, connections it opens and closes would keep
+the thread searching after the caller left. One diagnostics line per caller gives the least number of
+connections discarded for it. It is written on that caller's own thread after its sockets are closed,
+so a slow diagnostics consumer holds up no other caller. A failure on the pairing thread ends the
+caller at hand and no other.
+
+The relay itself holds the number. The pairing thread takes one of `SandboxLimits.controlPlaneConnections`
+permits for a caller before it looks for a bridged connection, within that caller's own wait. The permit
+goes with the connection and comes back once, when the payload has ended its side and the relay has handed
+the caller what came before, or when the exchange ends early or fails. In the second case the relay closes
+the bridged connection first, so no caller is paired past the number even for a moment. A connection the payload opens on the control socket itself counts like one of
+the bridge. A payload that keeps such connections silent holds at most that many exchanges in the host,
+however many callers give up on it, and serves no other caller until it lets one go.
+
+When the payload's side ends, the relay passes the end to the caller at once. The caller's direction
+stays open until the caller ends it, the relay has read nothing from it for 500 milliseconds or
+`SandboxTimeouts.controlPlaneRelayDrain` passes. Then the relay half closes the bridged connection, which
+is what the bridge's loop waits for before it connects again. The relay's permit does not wait for it and
+is free at the payload's end. A caller whose first byte comes later than the payload keeps an idle connection open gets the
+end of the stream and no byte. Pairing such a caller again was measured: it answers the late caller,
+and it holds a caller of a payload that closes every connection at once until the pairing wait
+passes, against 0.2 seconds without it, so the relay pairs each caller once.
+
+A bridged connection waits for its caller in the queue of the relay's Unix listener. That queue holds 50
+connections, and the most a consumer may ask for is the same constant, so when a session starts every
+connection can wait there. A loop past the queue would block in its connect and hold no connection to the
+payload. Later that can happen at 50 too: a connection whose loop has ended stays in the queue until a
+caller comes, and the next caller discards all of those at once. The payload meets all its connections as
+soon as it listens, open and idle, so a short accept queue delays the last of them and a worker for each
+connection is taken before any caller. Each connection costs the
+JVM two threads and two descriptors, the caller's socket and the bridged one, so at 50 the relay's
+connections take 100 threads, against the 256 `SandboxLimits.proxyThreads` allows. Inside the sandbox
+each costs two processes, the loop's shell and its socat or sleep, so 100 at 50. Warden sets no process
+limit in the sandbox, so these count against the user's own, and a loop whose fork that limit refuses does
+not come back in that session. Each is one line of the bridge script, which
+the sandbox reads from a file, so no argument list grows with the setting.
+
+> `answersEverySequentialControlPlaneRequestPastItsBridgedConnections`,
+> `asManyCallersAsTheSessionIsGivenAreServedAtOnceAndTheNextOneWaitsAndGetsItsTurn`,
+> `callersThatGaveUpOnSilentConnectionsOfThePayloadHoldNoMoreThanTheReservedShare`,
+> `callersThatGaveUpOnSilentConnectionsOfThePayloadHoldNoMoreThanTheReservedShareUntilItLetsGo`,
+> `servesItsNumberOfCallersAgainOnceThePayloadLetsGoOfItsSilentConnections`,
+> `exchangesThatEndedGaveTheirConnectionBackOnce`,
+> `callersThatKeepTheirSocketAfterThePayloadsEndTakeNoConnectionFromTheNext`,
+> `callerWhoseWaitPassedBeforeAnyBridgedConnectionCameKeepsNone`,
+> `callerWhoseWaitPassedWhileEveryConnectionWasTakenKeepsNone`,
+> `callersWhoseStreamsFailGiveTheirConnectionBack`,
+> `nextCallerIsServedOnlyOnceaFailedExchangeHasClosedItsBridgedConnection`,
+> `callersThatHaveNotReadTheirAnswerKeepTheirConnectionFromTheNextUntilTheyHave`,
+> `callerWhoseWaitEndsJustAfterItWasPairedKeepsThatConnectionAndTheNextOneWaitsForIt`,
+> `callersWhoseThreadDoesNotStartTakeNoConnection`,
+> `callersInterruptedAroundTheMomentOfTheirPairingKeepNoConnection`,
+> `closeWhileCallersWaitForaConnectionLeavesNoThreadBehind`,
+> `runsOneReconnectLoopForEveryControlPlaneConnectionItIsGivenAndNoneWithoutaControlPlane`,
+> `theMostBridgedConnectionsLaunchMayAskForWaitInTheRelaysQueueBeforeAnyCallerArrives`,
+> `everyCallerServedAtOnceHoldsTheThreadsAndDescriptorsLaunchReservesForIt`,
+> `refusesaNumberOfControlPlaneConnectionsOutsideItsRangeNamingIt`,
+> `everyBridgedConnectionHoldsAnOpenPayloadConnectionBeforeAnyCallerArrives`,
+> `bridgedConnectionsThePayloadClosedWhileIdleAreDiscardedAndEverySequentialRequestIsAnswered`,
+> `shortSequentialRequestsAgainstaPayloadThatClosesIdleConnectionsAreAllAnswered`,
+> `keptAliveCallersHoldEveryBridgedConnectionOnlyUntilTheyClose`,
+> `keptAliveCallerHoldsItsBridgedConnectionOnlyUntilThePayloadClosesItIdle`,
+> `callerThatHalfClosesAfterItsRequestGetsAnAnswerThatComesLaterThanSocatsDefaultLinger`,
+> `callersReadingToTheEndOfTheStreamGetTheEndAsSoonAsThePayloadCloses`,
+> `callersThatGaveUpKeepTheirBridgedConnectionsUntilTheSilentPayloadAnswers`,
+> `whatTheCallerSendsShortlyAfterThePayloadEndedItsSideReachesThePayload`,
+> `whatTheCallerKeepsSendingAfterThePayloadEndedItsSideReachesThePayloadWhole`,
+> `callerThatNeverStopsSendingHoldsItsBridgedConnectionNoLongerThanTheDrain`,
+> `whatTheCallerSendsOneSecondAfterThePayloadEndedItsSideNeverReachesThePayload`,
+> `payloadReachesTheControlSocketDirectly`,
+> `sessionWithAnExceptionInThePrivateTmpAnswersItsCallersAndKeepsTheDirectoryAboveTheExceptionLocked`,
+> `payloadThatOpensAndClosesTheControlSocketWithoutEndHoldsTheRelayNoLongerThanTheCaller`,
+> `oneLineCountsEveryBridgedConnectionDiscardedForaCaller`,
+> `consumerThatStallsOnaDiscardLineDelaysNoOtherCaller`,
+> `unexpectedFailureFailsOnlyTheCallerAtHandAndTheNextOneIsPaired`,
+> `callerThatPausesLongerThanThePayloadIdleBeforeItsFirstByteGetsNoByte`,
+> `callersOfaPayloadThatClosesEveryConnectionAtOnceGetTheEndWithNoByteBeforeThePairingWait`,
+> `payloadThatSpeaksFirstGreetsEveryCallerThatWaitsForTheGreeting`,
+> `callerNoBridgedConnectionTakesIsClosedWithNoByteOnceThePairingWaitPassesAndIsReported`
 
 ## The decision path
 
@@ -833,6 +920,27 @@ tunnel writes nothing more.
 > `endsAnExchangeThatClaimedNoLineAndWroteNothingUnanswered`,
 > `endsEveryExchangeNotYetSettledAtCloseAndNoOther`, `answersNothingForaHeadJettyRefusesOnceTheProxyIsClosingAndNamesItAsTheErrorHandlerReadsIt`,
 > `writesaFailureAfterTheHeadWithItsStatusForaClientThatLeavesInsideItsUploadOnceItsHeadWasWritten`
+
+After an answer with `Connection: close`, the proxy handles no later request on that connection.
+When an answer completes while a read is registered on the socket, Jetty resets its parser and parses
+on in the bytes it had already read. Once the output is shut, the endpoint therefore reports no
+registered read to Jetty, whether warden's drain registered it or Jetty did for an upload that failed
+since. Jetty then closes its parser and drops those bytes. The later head is neither decided nor
+looked up and writes no line, over TCP and over the Unix socket, behind a body the layer could not
+count, behind a counted one, and behind an upload that failed as its last byte and the next head
+arrived together. The unread rest of a refused upload is never read as a head either. That holds
+without this rule, because Jetty fails an exchange whose body it did not read to its end.
+
+> `neverReportsTheDrainsFillInterestAsTheConnectionsOwn`,
+> `reportsTheConnectionsOwnFillInterestBeforeAnyDrain`,
+> `neverReportsTheConnectionsOwnFillInterestOnceTheOutputIsShutWithoutaDrain`,
+> `neverReportsTheConnectionsOwnFillInterestOnceaDrainStarts`,
+> `neverReportsTheDrainsFillInterestWhenTheDrainStartsBetweenItsTwoQuestions`,
+> `neverReadsTheHeadAfteraClosingAnswerBehindAnUncountedBody`,
+> `neverDecidesOrLooksUpAnAllowedHeadAfteraClosingAnswerBehindCountedBodies`,
+> `neverHandlesTheHeadBufferedBehindAnUploadWhoseClosingAnswerStillHasItsOwnReadPending`,
+> `regressionNeverReadsTheRestOfaRefusedUploadBeyondSixteenChunksAsaHead`,
+> `refusesTheHeadAfteraBodyTheLayerCannotCountAndEndsTheConnection`
 
 Through a real launch on both kernels a client inside the sandbox gets the same lines: a format
 character curl sends in a target and a literal backslash beside a byte that is no UTF-8 are escaped,
@@ -1457,9 +1565,9 @@ body is not read while it waits, so the leave is not seen.
 > `stillAnswersFromaSlowOrigin`, `dropsaDestinationIdleForSixtySeconds`
 
 **One budget per class loader bounds every session of the JVM.** A launch reserves 2N + 64 + F + H
-descriptors and P + 6 threads on macOS (P + 12 on Linux), where N is `SandboxLimits.proxyConnections`, P
-is `SandboxLimits.proxyThreads` and H is the number of addresses the proxy holds its port on without
-listening, the other loopback addresses and every bindable address off loopback, counted before the
+descriptors and P + 6 threads on macOS (P + 5 + 2C on Linux), where N is `SandboxLimits.proxyConnections`,
+P is `SandboxLimits.proxyThreads`, C is `SandboxLimits.controlPlaneConnections` and H is the number of
+addresses the proxy holds its port on without listening, the other loopback addresses and every bindable address off loopback, counted before the
 proxy starts. On macOS F is 26: the client side's two selectors (6), the one listener (7), one
 connection accepted and not yet counted (1), the payload's two descriptors as the launcher starts it (2)
 and the bind guard's five pipes at its `lsof` start (10). The bind guard's own open cells, a second
@@ -1468,7 +1576,8 @@ the proxy listens, the reservation is trued up to what the hold really bound. Ha
 ceilings is kept for sessions: on macOS the smaller of the JVM's descriptor limit and
 `kern.maxfilesperproc`, and `kern.num_taskthreads`. A launch whose reservation or true-up would pass
 that half is refused with a `SandboxEstablishmentException` naming what it needs, what remains and how
-to lower `SandboxLimits.proxyConnections` or `SandboxLimits.proxyThreads`, and a launch whose count
+to lower `SandboxLimits.proxyConnections`, `SandboxLimits.proxyThreads` or, on Linux,
+`SandboxLimits.controlPlaneConnections`, and a launch whose count
 before the start passes it is refused before any child starts. The reservation is returned once, when
 the process closes and when the launch fails after reserving, an `Error` from the Linux session store
 included. On macOS a close whose end stays unconfirmed keeps the reservation with the proxy's holds while
@@ -1480,19 +1589,28 @@ diagnostics line, and that close returns the reservation. The
 proxy's threads are daemon threads, so what is kept does not keep that JVM alive. On
 Linux every refusal after the reservation returns it: at the capture,
 at the `payloadStart` and `setupCeiling` bounds, at the byte that lets the payload go and its exit wait,
-and on every other throw out of the launch, and the proxy's threads are back to their count before the
-launch by then. Its Unix socket accepts nothing then either, which the session directory's removal alone
-also gives. That a refusal at the capture's own exit wait returns it is held by no test. A Linux launch
+and on every other throw out of the launch. The proxy's pool has stopped by then, but its last threads can
+end a moment later: Jetty waits only for the threads its pool still lists, a worker leaves that list
+before it ends, and Jetty waits no longer than the pool's stop timeout. Its Unix socket accepts nothing
+then either, which the session directory's removal alone also gives. That a refusal at the capture's own
+exit wait returns it is held by no test. A Linux launch
 takes its reservation after the install check and before it opens its session. It holds it until the
 launch refuses, or, once the launch returns a process, until that process closes, so it spans bwrap's
 whole setup, which `SandboxTimeouts.setupCeiling` bounds at 1554 seconds by default, and a launch
 waiting on a long setup counts against the budget for that whole time. That the reservation is held
 while the capture waits is held by the payloadStart row below. That it is held up to the ceiling is held
-by no test. On Linux the fixed share is 72 descriptors and 12 threads, and the thread ceiling
-is not enforced. The 12 are the two schedulers, the payload's process reaper and the control-plane
-relay at four host-side connections: its accept thread and two threads per connection. The relay's
-accept thread, server socket and Unix listener do not grow, while its threads and descriptors per
-connection do, so past four host-side connections the relay's share sits outside the reservation. The
+by no test. On Linux F is 64 + 2C, so the fixed share is 72 descriptors and 13 threads at the default of 4
+and 164 and 105 at 50, and the thread ceiling is not enforced. The 5 threads beside the connections are the
+two schedulers, the payload's process reaper and the relay's accept and pairing threads. A launch without a
+control plane reserves the same. macOS runs no relay and reserves nothing for C. Four things of the relay
+sit outside the reservation. A caller that waits for a free connection holds one thread and one descriptor
+for up to `SandboxTimeouts.controlPlanePairingWait`. An exchange whose payload has ended no longer counts
+against C and can hold two threads and two descriptors for up to `SandboxTimeouts.controlPlaneRelayDrain`,
+so their number is the callers of one drain period. That happens with a caller that keeps its socket open,
+and with a payload that ends its side without reading what its caller sent. When a session closes, the up to
+C exchanges still running and those lingering beside them hold theirs for up to the same drain after the
+reservation was returned. A caller's thread that writes its diagnostics line stays for as long as the
+consumer takes, one thread for each such caller and no descriptor, and the relay sets no limit to that. The
 JVM's first-use threads, the virtual-thread carriers and pollers,
 start once per JVM and sit outside every session, and their number follows the CPU count.
 
@@ -1502,11 +1620,17 @@ start once per JVM and sit outside every session, and their number follows the C
 > `reservesTheThreadsOfThePoolItIsGivenOnMacOs`, `reservesTheThreadsOfThePoolItIsGivenOnLinux`,
 > `addsUpTheMacOsDescriptorShareFromItsParts`, `addsUpTheLinuxThreadShareFromItsParts`,
 > `holdsTwoDescriptorsForaPayloadTheLauncherStarts`,
-> `growsTheRelaysShareWithItsControlPlaneConnectionsOutsideTheReservation`,
+> `growsTheLinuxShareByTwoDescriptorsAndTwoThreadsForEveryControlPlaneConnection`,
+> `everyCallerServedAtOnceHoldsTheThreadsAndDescriptorsLaunchReservesForIt`,
+> `launchReservesForAsManyControlPlaneConnectionsAsItsBridgeOpensAndItsRelayServes`,
+> `refusesOnLinuxTheControlPlaneConnectionsThatPassTheHalfTheDefaultFits`,
+> `reservesNothingForControlPlaneConnectionsOnMacOs`,
+> `growsTheRelaysShareOutsideTheReservationByTheCallersThatWaitForaConnection`,
 > `releasesTheReservationOfaLaunchThatFailedAfterReserving`,
 > `releasesTheReservationOfaLaunchWhoseSessionOpenThrew`,
 > `releasesTheReservationOfaLaunchThatFailedAfterLoadingItsPolicy`,
 > `holdsEachLinuxSessionWithinItsFixedShare`,
+> `holdsEachLinuxSessionThatServesTheMostControlPlaneCallersWithinItsFixedShare`,
 > `refusalAfterTheReservationReturnsItStopsTheProxysListenerAndItsThreads`,
 > `launchRefusedAtThePayloadStartBoundReturnsItsReservationAndLeavesNoListenerAndNoProxyThread`,
 > `launchRefusedAtTheByteReturnsItsReservationAndLeavesNoListenerAndNoProxyThread`,
@@ -1570,8 +1694,27 @@ session's policy and directories, on macOS the bind guard, the process, the prox
 file. The process interface does not expose the raw `Process`, because its own `destroy` would skip
 that teardown. It does expose the pid, so a caller who kills by pid leaks the proxy and the profile.
 A proxy whose start fails stops the threads it started before the launch reports the failure.
-The relay does not track in-flight connections: they are short request and response cycles, and
-closing the listener and the sandboxed process breaks the socket side of each, which ends both pumps.
+The relay's close closes both listeners and every caller still waiting for a bridged connection, and
+waits only for its accept thread, up to `SandboxTimeouts.controlPlaneRelayDrain`. The exchanges still
+running are not cut at that point. The pairing thread waits for them after the close, for the same
+timeout, then closes both sockets of each one left and ends. A caller that was not handed the whole
+answer by then gets a reset, one that was gets the normal end, and which of the two an exchange has
+is decided once. The payload's end stops its side of an exchange but not a pump blocked writing to a
+caller that stopped reading, which is what the cut at the timeout ends. So after a session closes,
+its relay can hold threads, sockets and what a caller has not read for up to that timeout, 5 seconds
+by default, while the session's share of the budget is already returned.
+
+> `answerStillBeingWrittenWhenTheRelayClosesArrivesWhole`,
+> `answerHandedOverBeforeTheDrainArrivesWholeAndEndsNormallyForaCallerThatReadsAfterIt`,
+> `callerCutAtTheDrainReadsaResetAndNotTheEndOfItsAnswer`,
+> `answerThatEndedBeforeTheDrainPassedStaysWholeThoughTheDrainPassesBeforeItsEndIsSent`,
+> `answerThatEndsOnceTheDrainCutItsCallerIsStillResetAndNeverEndedNormally`,
+> `callerThatStoppedReadingIsCutAtTheDrainAndTheCloseDoesNotWaitForIt`,
+> `lastAnswerOfaPayloadThatExitedReachesaSlowCallerWholeWhenTheHostClosesAtOnce`,
+> `lastAnswerThroughTheBridgeReachesaSlowCallerWholeWhenTheHostClosesAtOnce`,
+> `closeEndsPairsWhoseCallersStoppedReadingAndLeavesNoThreadOrDescriptorOfThem`,
+> `callersAcceptedWhileTheRelayClosesLeaveNoThreadBehind`,
+> `sessionsClosedWhileTheirCallersDoNotReadLeaveNoRelayThreadOrDescriptorBehind`
 
 > `leavesNoThreadOfItsOwnRunningWhenItsListenerCannotBind`
 
@@ -1612,7 +1755,7 @@ proxy its own lookup.
 the forwarded headers, the scheme and port and the chain's loopback refusal. `SandboxProxyServerTest`
 drives the started server over its TCP and its Unix-domain connector, for everything else in the two
 sections above. The decision path's ask arms and address resolution beyond the loopback case have no
-test of their own, and the relay is driven end to end by the ceiling test above. Each claim below is
+test of their own, and the relay is driven end to end by the control-plane rows above. Each claim below is
 in the code with nothing failing when it stops being true.
 
 - **That the SBPL clause refuses a host off this machine and a lookup through the system resolver on
@@ -1656,10 +1799,9 @@ in the code with nothing failing when it stops being true.
   U+0080 is refused on either side of it. The deny spellings skip ICU for a label that is no
   Punycode, and the raw host layer skips a head that is all ASCII, two shortcuts that answer as the
   full path does. A tunnel's socket sets `TCP_NODELAY` as Jetty's own connect step does. The raw host
-  endpoint calls a reader back at once when the client has ended, and it hands every other call to
-  the socket it wraps unchanged. Closing the proxy closes its lookups before it stops the server, and
-  no test tells that order from the other one, because the lookups still end when they are closed
-  either way. A tunnel still connecting at close writes its `failed-without-answer` line from the
+  endpoint calls a reader back at once when the client has ended. Closing the proxy closes its
+  lookups before it stops the server, and no test tells that order from the other one, because the
+  lookups still end when they are closed either way. A tunnel still connecting at close writes its `failed-without-answer` line from the
   close, and the client gets no answer. A connect failure Jetty reported after that would find the
   tunnel already ended by the close and write nothing, so the tunnel keeps one line. Jetty reported
   no such failure in any run, so that guard goes unseen. The close ends every exchange still waiting
@@ -1708,5 +1850,3 @@ in the code with nothing failing when it stops being true.
   listener for the same clients but requests, 0 to 4 through a session and 4 to 16 over the Unix
   socket. Node's fetch lost 7 over the TCP listener and 2 through a session. A direct connection lost
   none. A test would compare the loss through the proxy with a direct connection over many runs.
-- **Teardown without in-flight tracking.** A test would close a launch with a relayed request in
-  flight and assert both pumps end.

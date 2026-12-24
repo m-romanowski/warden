@@ -5,7 +5,6 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 final class HeldAfterLoadHost implements BwrapLaunchHost {
@@ -35,8 +34,8 @@ final class HeldAfterLoadHost implements BwrapLaunchHost {
 
   @Override
   public void loadPolicy(SandboxLaunchRequest request, AppArmorSessionProfileNames names, BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints, Path sudo) {
-    kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
+      SpellingExpansion expansion, Path sudo) {
+    kernel.loadPolicy(request, names, sessionPaths, expansion, sudo);
   }
 
   @Override

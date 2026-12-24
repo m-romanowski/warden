@@ -3,13 +3,18 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,6 +32,68 @@ class BwrapArgvGeneratorTest {
   private static final BwrapBridgeMount BRIDGE_MOUNT =
       new BwrapBridgeMount(SESSION_DIRECTORY, Path.of("/run/warden-bridge"), List.of());
   private static final List<String> COMMAND = List.of("/bin/sh", "-c", "true");
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/tmp", "/dev/shm", "/home/agent", "/var/cache", "/run"})
+  void makesExceptionParentsInPrivateFilesystemsBeforeAnyCallerBind(String scratch) {
+    List<Path> directories = BwrapArgvGenerator.directoriesToPrepare(asWritten(
+        FilesystemRule.exception(RulePath.literal(scratch + "/build/fixtures/.env"), "fixture", AccessKind.READ),
+        FilesystemRule.exception(RulePath.literal(scratch + "/build/fixtures/other"), "other", AccessKind.WRITE)
+    ), SANDBOX_ROOT, List.of());
+    List<String> argv = BwrapArgvGenerator.withPreparedDirectories(
+        generate(List.of(PathMount.readOnly(Path.of(scratch + "/other/fixtures")))), directories);
+
+    assertThat(argv)
+        .containsSubsequence("--tmpfs", "/tmp", "--perms", "0755", "--dir", scratch + "/build",
+            "--perms", "0755", "--dir", scratch + "/build/fixtures", "--bind", SANDBOX_ROOT.toString(), "--ro-bind",
+            scratch + "/other/fixtures");
+    assertThat(Collections.frequency(argv, scratch + "/build/fixtures"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void preparesNothingInsideCallerContentOrKernelFilesystemsNorForDenies() {
+    Path root = Path.of("/dev/shm/root");
+    List<AncestorLock> locks = asWritten(
+        FilesystemRule.exception(RulePath.literal("/tmp/bound/fixtures/.env"), "bound fixture", AccessKind.READ),
+        FilesystemRule.exception(RulePath.literal("/dev/shm/root/fixtures/.env"), "root fixture", AccessKind.READ),
+        FilesystemRule.exception(RulePath.literal("/proc/7/.env"), "proc fixture", AccessKind.READ),
+        FilesystemRule.exception(RulePath.literal("/dev/other/.env"), "dev fixture", AccessKind.READ),
+        FilesystemRule.exception(RulePath.literal("/etc/missing/.env"), "bootstrap fixture", AccessKind.READ),
+        FilesystemRule.denyRead(RulePath.literal("/home/agent/private/secret"), "a deny")
+    );
+
+    assertThat(BwrapArgvGenerator.directoriesToPrepare(locks, root, List.of(PathMount.readWrite(Path.of("/tmp/bound")))))
+        .isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void preparesTheDirectoriesUnderEachNameOfTheLinkedRootThatNoBindCovers(boolean writtenUnderTheResolvedName, @TempDir Path raw)
+      throws IOException {
+    Path base = raw.toRealPath();
+    Path resolved = Files.createDirectories(base.resolve("data/ws"));
+    Path root = Files.createSymbolicLink(base.resolve("ws"), resolved);
+    Path written = writtenUnderTheResolvedName ? resolved : root;
+    List<AncestorLock> locks = AncestorLock.of(ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(List.of(
+        FilesystemRule.exception(RulePath.literal(written.resolve("cfg/keep.key")), "fixture", AccessKind.READ)), Set.of(root)));
+
+    assertThat(BwrapArgvGenerator.directoriesToPrepare(locks, root, List.of()))
+        .contains(base, resolved.getParent(), resolved, resolved.resolve("cfg"))
+        .doesNotContain(root, root.resolve("cfg"));
+  }
+
+  @Test
+  void leavesTheArgumentsAsTheyAreWithoutAnyDirectoryToPrepare() {
+    List<String> argv = generate(List.of());
+
+    assertThat(BwrapArgvGenerator.withPreparedDirectories(argv, List.of()))
+        .isEqualTo(argv);
+  }
+
+  private static List<AncestorLock> asWritten(FilesystemRule... rules) {
+    return AncestorLock.of(new SpellingExpansion(List.of(rules), List.of(), Map.of()));
+  }
 
   @Test
   void emitsNoDeclaredMountArgumentsWhenNoneAreDeclared() {

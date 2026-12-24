@@ -4,7 +4,6 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 final class KernelBwrapLaunchHost implements BwrapLaunchHost {
@@ -29,15 +28,15 @@ final class KernelBwrapLaunchHost implements BwrapLaunchHost {
       SandboxLaunchRequest request,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints,
+      SpellingExpansion expansion,
       Path sudo
   ) {
     AppArmorSessionPolicy.load(
-        request.filesystemRules(),
+        expansion,
         names,
         sessionPaths,
         request.timeouts(),
-        namespaceMountPoints,
+        BwrapSandboxedProcessLauncher.namespaceMountPoints(request),
         sudo
     );
   }

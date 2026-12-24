@@ -1,0 +1,38 @@
+#include <tunables/global>
+
+profile stored-text flags=(attach_disconnected) {
+  #include <abstractions/base>
+  #include <abstractions/ssl_certs>
+  deny /home/*/.Private/ rwlmx,
+  deny /home/*/.Private/** rwlmx,
+  deny /root/.Private/ rwlmx,
+  deny /root/.Private/** rwlmx,
+  deny /home/.ecryptfs/*/.Private/ rwlmx,
+  deny /home/.ecryptfs/*/.Private/** rwlmx,
+  network,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /usr/lib/** mrix,
+  /lib/** mrix,
+  /lib64/** mrix,
+  /usr/lib64/** mrix,
+  /usr/share/** r,
+  signal peer=stored-text,
+  deny @BASE@/private/keys/secret r, # first reason
+  deny @BASE@/private/keys/secret/ r, # first reason
+  allow @BASE@/** rw, # workspace
+  deny @BASE@/private/keys/token rw, # second reason
+  deny @BASE@/private/keys/token/ rw, # second reason
+  deny @BASE@/private/other r, # third reason
+  deny @BASE@/private/other/ r, # third reason
+  allow @BASE@/ r, # the root of a granted tree
+  deny @BASE@/ w, # first reason
+  deny @BASE@ w, # first reason
+  deny @BASE@/private/ w, # first reason
+  deny @BASE@/private w, # first reason
+  deny @BASE@/private/keys/ w, # first reason
+  deny @BASE@/private/keys w, # first reason
+  deny @BASE@/private/keys/secret w, # first reason
+  deny @BASE@/private/keys/token w, # second reason
+  deny @BASE@/private/other w, # third reason
+}

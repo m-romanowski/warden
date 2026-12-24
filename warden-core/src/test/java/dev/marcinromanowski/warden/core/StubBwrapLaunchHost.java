@@ -7,7 +7,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -152,7 +151,7 @@ final class StubBwrapLaunchHost implements BwrapLaunchHost {
       SandboxLaunchRequest request,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints,
+      SpellingExpansion expansion,
       Path sudo
   ) {
     calls.add("policy");

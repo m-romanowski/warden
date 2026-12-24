@@ -90,6 +90,15 @@ tasks.named<Test>("test") {
         libraries.from(layout.projectDirectory.file("../checkstyle/checkstyle.xml"))
       },
   )
+  jvmArgumentProviders.add(
+      objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.documentation.pages")
+        libraries.from(
+            layout.projectDirectory.file("../README.md"),
+            fileTree(layout.projectDirectory.dir("../docs")) { include("**/*.md") },
+        )
+      },
+  )
 }
 
 tasks.named("check") {

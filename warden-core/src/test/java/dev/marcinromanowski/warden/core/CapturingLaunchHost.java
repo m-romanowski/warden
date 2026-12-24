@@ -8,7 +8,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -77,10 +76,10 @@ final class CapturingLaunchHost implements BwrapLaunchHost {
       SandboxLaunchRequest request,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints,
+      SpellingExpansion expansion,
       Path sudo
   ) {
-    kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
+    kernel.loadPolicy(request, names, sessionPaths, expansion, sudo);
   }
 
   @Override

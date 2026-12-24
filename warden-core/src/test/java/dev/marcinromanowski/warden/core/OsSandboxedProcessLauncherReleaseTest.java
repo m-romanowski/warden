@@ -3,6 +3,9 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
@@ -123,6 +126,27 @@ class OsSandboxedProcessLauncherReleaseTest {
         .anyMatch(message -> message.startsWith("proxy stopped port="));
     assertThat(profiles())
         .isEqualTo(profilesBefore);
+  }
+
+  @Test
+  void launchReportsTheMissingDirectoryAboveAnException(@TempDir Path scratchParameter) throws IOException {
+    Path scratch = scratchParameter.toRealPath();
+    List<String> diagnostics = new ArrayList<>();
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(scratch)
+        .logFile(scratch.resolve("launch.log")
+            .toFile())
+        .filesystemRule(FilesystemRule.exception(RulePath.literal(scratch.resolve("missing/.env")), "missing", AccessKind.READ))
+        .build();
+    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(diagnostics::add,
+        new StubSeatbeltLaunchHost(() -> {
+          throw new SandboxEstablishmentException("start failed");
+        }));
+
+    failedWithin(launcher, request);
+
+    assertThat(diagnostics)
+        .anyMatch(line -> line.contains("missing ancestor directory " + scratch.resolve("missing")));
   }
 
   @Test

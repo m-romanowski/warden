@@ -47,7 +47,7 @@ import java.util.TreeSet;
  *     any - see {@link SandboxedProcess#controlPlaneUri()} for why the resolved URI can differ
  * @param networkAskHandler resolves an unmatched egress request live, if supplied
  * @param timeouts how long the sandbox waits where it could wait forever
- * @param limits how much of the host the session's network proxy may hold
+ * @param limits how much of the host the session's network proxy and control-plane relay may hold
  */
 public record SandboxLaunchRequest(
     List<String> command,

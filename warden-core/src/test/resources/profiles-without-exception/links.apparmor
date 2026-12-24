@@ -1,0 +1,50 @@
+#include <tunables/global>
+
+profile stored-text flags=(attach_disconnected) {
+  #include <abstractions/base>
+  #include <abstractions/ssl_certs>
+  deny /home/*/.Private/ rwlmx,
+  deny /home/*/.Private/** rwlmx,
+  deny /root/.Private/ rwlmx,
+  deny /root/.Private/** rwlmx,
+  deny /home/.ecryptfs/*/.Private/ rwlmx,
+  deny /home/.ecryptfs/*/.Private/** rwlmx,
+  network,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /usr/lib/** mrix,
+  /lib/** mrix,
+  /lib64/** mrix,
+  /usr/lib64/** mrix,
+  /usr/share/** r,
+  signal peer=stored-text,
+  deny @BASE@/cache/** r, # link to a file
+  deny @BASE@/cache/ r, # link to a file
+  deny @BASE@/linked/missing/key r, # through a link
+  deny @BASE@/linked/missing/key/ r, # through a link
+  deny @BASE@/real/missing/other r, # written
+  deny @BASE@/real/missing/other/ r, # written
+  allow @BASE@/** rw, # workspace
+  deny @BASE@/datafile/** r, # link to a file
+  deny @BASE@/datafile/ r, # link to a file
+  deny @BASE@/real/missing/key r, # through a link
+  deny @BASE@/real/missing/key/ r, # through a link
+  allow @BASE@/ r, # the root of a granted tree
+  deny @BASE@/ w, # link to a file
+  deny @BASE@ w, # link to a file
+  deny @BASE@/cache/ w, # link to a file
+  deny @BASE@/cache w, # link to a file
+  deny @BASE@/linked/ w, # through a link
+  deny @BASE@/linked w, # through a link
+  deny @BASE@/linked/missing/ w, # through a link
+  deny @BASE@/linked/missing w, # through a link
+  deny @BASE@/real/ w, # written
+  deny @BASE@/real w, # written
+  deny @BASE@/real/missing/ w, # written
+  deny @BASE@/real/missing w, # written
+  deny @BASE@/datafile/ w, # link to a file
+  deny @BASE@/datafile w, # link to a file
+  deny @BASE@/linked/missing/key w, # through a link
+  deny @BASE@/real/missing/other w, # written
+  deny @BASE@/real/missing/key w, # through a link
+}

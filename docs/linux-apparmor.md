@@ -11,11 +11,13 @@ and the root install step in [linux-apparmor-policy.md](linux-apparmor-policy.md
 AppArmor resolves an overlapping allow and deny by set subtraction, so the deny wins whichever is
 more specific and wherever either sits. That is the model both platforms are held to, and macOS has
 to build it out of grouping, see [macos-seatbelt.md](macos-seatbelt.md). `ALLOW_EXCEPTION` is emitted
-with `priority=1`, one level above the default, and is the only clause in a generated profile that
-carries a priority, so nothing of warden's own can out-rank a caller's deny.
+with `priority=1`, one level above the default. The `w` denies on the directories above an exception
+carry `priority=2`, so no second exception there gives back what they refuse. Nothing else in a
+generated profile carries a priority, so nothing of warden's own can out-rank a caller's deny, and a
+profile without an exception carries none.
 
 > `denyStillWinsRegardlessOfEmissionOrder`, `ordinaryAllowWrittenBeforeDenyStillLosesToIt`,
-> `onlyTheDeclaredExceptionCarriesQualifierAnywhereInTheProfile`,
+> `qualifiesOnlyExceptionsAndTheLocksAboveThem`, `ExceptionAncestorProfileTest`,
 > `declaredExceptionInsideDenyGlobActuallyAllowsTheRead`
 
 ## What bwrap owns, and what the profile owns
@@ -267,7 +269,7 @@ route out is a bridge to the host-side proxy over a bind-mounted Unix domain soc
 the payload's own sockets inside that namespace, which the payload's own listener in the
 control-plane test needs.
 
-> `answersAsManyControlPlaneRequestsAsItHasBridgedConnectionsAndThenStops`
+> `answersEverySequentialControlPlaneRequestPastItsBridgedConnections`
 
 ## The namespace presents the caller's own spelling
 
@@ -294,8 +296,8 @@ beside its own, and the rule vocabulary has no such convention, so the translato
 leaving it to each caller makes one missed site a silent hole. An ordinary allow carrying `READ` over
 `/workspace/**` gets `allow /workspace/ r,` beside it, with the listing mode alone whatever the
 allow carries, because `rw` at that name grants renaming the directory and changing its mode. A
-`WRITE` grant over a tree above R renames R, on Linux as on macOS, unless a deny below R pins it.
-That a directory's `rename_src` needs `r` at `R/`, which the derived read supplies, is held by no
+`WRITE` grant over a tree above R renames R, on Linux as on macOS, unless a deny or exception below
+R pins it. That a directory's `rename_src` needs `r` at `R/`, which the derived read supplies, is held by no
 test. An exception gets no directory spelling, so it reaches the path it names and not that path's
 listing.
 

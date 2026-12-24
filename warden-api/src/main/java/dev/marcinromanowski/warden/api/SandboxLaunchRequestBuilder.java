@@ -125,7 +125,7 @@ public final class SandboxLaunchRequestBuilder {
     return this;
   }
 
-  /** Overrides what the session's proxy may hold. Defaults to {@link SandboxLimits#defaults()}. */
+  /** Overrides what the session's proxy and relay may hold. Defaults to {@link SandboxLimits#defaults()}. */
   public SandboxLaunchRequestBuilder limits(SandboxLimits limits) {
     this.sandboxLimits = Preconditions.nonNull(limits, "limits");
     return this;
@@ -146,6 +146,8 @@ public final class SandboxLaunchRequestBuilder {
    * Adds an {@code ALLOW_EXCEPTION} filesystem rule for the given target and access kinds - the
    * only decision that out-ranks an overlapping {@code DENY}. The target names one exact path: no
    * wildcard anywhere in it, and no trailing {@code "/"}. Call this once per path.
+   *
+   * <p>It also keeps the directories above that path in place, see {@link FilesystemRule#exception}.
    */
   public SandboxLaunchRequestBuilder exceptFilesystem(RulePath target, String reason, AccessKind... kinds) {
     return filesystemRule(FilesystemRule.exception(target, reason, kinds));

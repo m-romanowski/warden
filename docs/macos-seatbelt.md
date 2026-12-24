@@ -14,8 +14,10 @@ AppArmor resolves the same pair by set
 subtraction, where the deny wins whatever either names. One model has to hold on both, so this
 generator builds AppArmor's out of SBPL's by emitting in three groups: ordinary allows, then denies,
 then exceptions. A deny is then always the later clause of any allow and deny pair, and an exception
-always later than the deny it is carved out of. Order inside a group does not matter, because two
-overlapping allows both allow and two denies both deny. Getting this wrong is silent in the profile
+always later than the deny it is carved out of. Only the locks on the directories above an exception
+follow it, so no second exception there gives back what they refuse.
+Order inside a group does not matter, because two overlapping allows both allow and two denies
+both deny. Getting this wrong is silent in the profile
 text, so it is checked by a real sandbox run as well.
 
 > `everyDenyIsEmittedAfterEveryOrdinaryAllowWhicheverOrderTheCallerGaveThemIn`,
@@ -163,6 +165,17 @@ spellings the caller wrote, because a derived basename is a name they never chos
 > `refusesInstallingTheStagedDirectoryAtTheDeniedNamesParent`,
 > `freezesTheBasenameTheCallerWroteAndNoOther`
 
+Listing `/` returns every name that is listed outside the sandbox, hidden entries included, 23 on
+macOS 26.6.2 with SIP disabled. Stat was refused for 16 of those 23 names.
+`/var`, `/tmp`, `/etc`, `/bin`, `/private`, `.` and `..` could be stat’ed. `/private` was on the
+workspace ancestry, so another workspace can expose another top directory. `/usr` and `/System`
+could not be stat’ed. Entries below the read trees were not measured. `cd /`, `pwd -P`, `ls .`
+there and `ls /` succeeded, while `ls /Library` was refused.
+
+> `changesIntoTheRootDirectoryAndListsItWhileAnUngrantedDirectoryStaysUnlisted`,
+> `listingTheRootNamesExactlyTheEntriesItNamesOutside`,
+> `refusesStatOfEveryRootEntryButTheNamesTheProfileAddresses`
+
 ## The ancestor lock
 
 Every pinned directory loses the two operations that relocate one: unlink, which a rename needs on
@@ -173,6 +186,9 @@ for every type, which refuses planting a link there and creating the directory a
 keyed on the ancestor, because the spellings of one deny share their chain back to the root and a
 duplicate clause is harmless but hard to audit.
 
+The locks above an exception stand after the write and execute clauses, every other lock before them.
+Why only those is in [decisions.md](decisions.md).
+
 > `locksEachPinnedAncestorAgainstBothWaysOfRelocatingIt`,
 > `refusesCreatingThePinnedDirectoryBecauseTheWholeTreeArrivesWithIt`,
 > `SeatbeltProfileGeneratorEnforcementTest.readDenyHoldsWhenTheDirectoryAboveItIsRenamed`,
@@ -181,8 +197,8 @@ duplicate clause is harmless but hard to audit.
 
 ## The exception's vnode filter
 
-An exception is emitted last, so its path filter alone decides every operation on the path it names,
-and the read wildcard on a directory is that directory's listing. Excluding the directory vnode keeps
+An exception is emitted after every deny, so its path filter alone decides every operation on the path
+it names, and the read wildcard on a directory is that directory's listing. Excluding the directory vnode keeps
 an exception off one, and excluding only that matters: requiring a regular file instead would also
 shut out a FIFO, a socket, a device node and a symbolic link, which Linux grants. The filter is the
 kernel's check on the vnode at access time, so it is not the race a stat from the generator would be.
@@ -1796,9 +1812,6 @@ Node directly with its log outside filesystem grants.
   capture.** No row runs under any of the three. With SIP on the kernel itself also hides a
   protected binary's variables. A test would run the same rows there, with a target that SIP does
   not protect.
-- **A readdir of `/` returns the entry names.** `/` carries data-read and not metadata, so a listing
-  should return names while stat of most of them is refused, `/var`, `/tmp`, `/etc` and what sits
-  under `/bin` and the other read trees excepted. A test would list `/` inside the sandbox.
 - **`osascript` driving System Events, Finder or Terminal, from inside or outside.** In the guest
   the unsandboxed control does not finish within 60 seconds. A pending Automation consent prompt
   would explain it, and the guest grants no consent, but nothing here shows the prompt. So nothing

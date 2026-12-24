@@ -21,8 +21,8 @@ final class SeatbeltProfiles {
   }
 
   static String generate(SandboxLaunchRequest request, int proxyPort, Optional<Integer> listenPort, Path socketDirectory) {
-    return SeatbeltProfileGenerator.generate(request, proxyPort, listenPort, SeatbeltServiceGrants.DECIDED,
-        UserTemporaryDirectories.filePlace(), socketDirectory);
+    return SeatbeltProfileGenerator.generate(request, SeatbeltProfileGenerator.expansionOf(request), proxyPort, listenPort,
+        SeatbeltServiceGrants.DECIDED, UserTemporaryDirectories.filePlace(), socketDirectory);
   }
 
   static String generate(List<FilesystemRule> rules, int proxyPort, Optional<Integer> listenPort, SeatbeltServiceGrants grants) {

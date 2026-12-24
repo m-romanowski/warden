@@ -306,7 +306,10 @@ class SandboxTimeoutsTest {
             (Function<SandboxTimeouts, Duration>) SandboxTimeouts::sessionRootWait, Duration.ofSeconds(1), Duration.ofMinutes(10)),
         Arguments.of("abandonedSessionReclaim",
             (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withAbandonedSessionReclaim,
-            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::abandonedSessionReclaim, Duration.ofSeconds(3), Duration.ofSeconds(30))
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::abandonedSessionReclaim, Duration.ofSeconds(3), Duration.ofSeconds(30)),
+        Arguments.of("controlPlanePairingWait",
+            (BiFunction<SandboxTimeouts, Duration, SandboxTimeouts>) SandboxTimeouts::withControlPlanePairingWait,
+            (Function<SandboxTimeouts, Duration>) SandboxTimeouts::controlPlanePairingWait, Duration.ofSeconds(1), Duration.ofMinutes(10))
     );
   }
 
@@ -321,6 +324,18 @@ class SandboxTimeoutsTest {
         .isEqualTo(Duration.ofSeconds(5))
         .isEqualTo(SandboxTimeouts.DEFAULT_GRACEFUL_SHUTDOWN)
         .isEqualTo(SandboxTimeouts.DEFAULT_ABANDONED_SESSION_RECLAIM);
+  }
+
+  @Test
+  void controlPlanePairingWaitDefaultsToTenSecondsInsideOneSecondToTenMinutes() {
+    assertThat(SandboxTimeouts.defaults()
+        .controlPlanePairingWait())
+        .isEqualTo(Duration.ofSeconds(10))
+        .isEqualTo(SandboxTimeouts.DEFAULT_CONTROL_PLANE_PAIRING_WAIT);
+    assertThat(SandboxTimeouts.MINIMUM_CONTROL_PLANE_PAIRING_WAIT)
+        .isEqualTo(Duration.ofSeconds(1));
+    assertThat(SandboxTimeouts.MAXIMUM_CONTROL_PLANE_PAIRING_WAIT)
+        .isEqualTo(Duration.ofMinutes(10));
   }
 
   @Test
@@ -502,7 +517,8 @@ class SandboxTimeoutsTest {
         timeouts.portKeeperStart(),
         timeouts.shutdownWait(),
         timeouts.sessionRootWait(),
-        timeouts.abandonedSessionReclaim()
+        timeouts.abandonedSessionReclaim(),
+        timeouts.controlPlanePairingWait()
     );
   }
 

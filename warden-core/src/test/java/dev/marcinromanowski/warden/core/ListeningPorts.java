@@ -29,13 +29,4 @@ final class ListeningPorts {
         .skip(1)
         .count();
   }
-
-  static long jettyPoolThreads() {
-    return Thread.getAllStackTraces()
-        .keySet()
-        .stream()
-        .filter(thread -> thread.getName()
-            .startsWith("qtp"))
-        .count();
-  }
 }

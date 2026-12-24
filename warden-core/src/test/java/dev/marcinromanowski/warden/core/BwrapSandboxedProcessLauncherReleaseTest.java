@@ -4,14 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
 import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
@@ -32,7 +36,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -50,6 +56,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class BwrapSandboxedProcessLauncherReleaseTest {
 
@@ -914,6 +922,135 @@ class BwrapSandboxedProcessLauncherReleaseTest {
       assertThat(bridge)
           .isLessThan(indexOf(arguments, List.of("--ro-bind", executable.toString(), inTheBridge)));
     }
+  }
+
+  @Test
+  void directoriesAboveAnExceptionArePreparedBeforeTheRootsBindAndMissingOnesInTheRootReported(@TempDir Path scratch) throws Exception {
+    Path root = scratch.toRealPath();
+    Path sandboxRoot = Files.createDirectories(root.resolve("root"));
+    List<String> diagnostics = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      throw new IllegalStateException("stop at the start");
+    });
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(sandboxRoot)
+        .logFile(root.resolve("launch.log")
+            .toFile())
+        .filesystemRule(FilesystemRule.allowReadWrite(RulePath.tree(root), "everything"))
+        .filesystemRule(FilesystemRule.exception(RulePath.literal(root.resolve("private/.env")), "private", AccessKind.READ))
+        .filesystemRule(FilesystemRule.exception(RulePath.literal(sandboxRoot.resolve("missing/.env")), "missing", AccessKind.READ))
+        .build();
+
+    catchThrowable(() -> TestHostTools.trustedLauncher(TestHostTools.shellForEveryTool(), diagnostics::add, host)
+        .launch(request));
+
+    assertThat(host.arguments())
+        .containsSubsequence("--dir", root.resolve("private")
+            .toString(), "--bind", sandboxRoot.toString())
+        .doesNotContain(sandboxRoot.resolve("missing")
+            .toString());
+    assertThat(diagnostics)
+        .filteredOn(line -> line.contains("missing ancestor directory"))
+        .singleElement()
+        .asString()
+        .contains(sandboxRoot.resolve("missing")
+            .toString());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "PLAIN,elsewhere,elsewhere,,tool",
+      "PLAIN,root,root,,tool",
+      "PLAIN,tool,root,,",
+      "PLAIN,aboveTheTool,root,,",
+      "PLAIN,linkToTheTool,root,,",
+      "PLAIN,root,tool,,tool",
+      "PLAIN,root,aboveTheTool,,tool",
+      "PLAIN,belowTheRoot,tool,,tool",
+      "PLAIN,root,tool,linkToTheRoot,",
+      "PLAIN,root,tool,root,tool",
+      "PLAIN,elsewhere,tool,,",
+      "PLAIN,elsewhere,aboveTheTool,,",
+      "PLAIN,elsewhere,linkToTheTool,,",
+      "PLAIN,elsewhere,linkInTheRootToTheTool,,",
+      "PLAIN,root,root,tool,",
+      "PLAIN,aboveTheRoot,tool,,tool",
+      "PLAIN,elsewhere,aboveTheRoot,,tool",
+      "PLAIN,top,tool,,tool",
+      "PLAIN,elsewhere,loopInTheRoot,,tool",
+      "PLAIN,tool,loopInTheRoot,,",
+      "PLAIN,elsewhere,noPath,,tool",
+      "PLAIN,root,root,noPath,tool",
+      "LINKED,elsewhere,elsewhere,,tool+cfg",
+      "LINKED,root,elsewhere,,tool",
+      "LINKED,resolvedRoot,elsewhere,,tool",
+      "LINKED,elsewhere,root,,tool+cfg",
+      "LINKED,elsewhere,resolvedRoot,,tool",
+      "LINKED,elsewhere,linkInTheRootToTheResolvedRoot,,tool",
+      "LINKED,root,tool,,",
+      "LINKED_AND_MOUNTED_BELOW,root,tool,,tool+cfg"
+  })
+  void startDirectoryAndHomeThatNothingBindsAreLeftMissingWithWhatLiesBelowThem(
+      String layout,
+      String directory,
+      String home,
+      String pwd,
+      String prepared,
+      @TempDir Path scratch
+  ) throws Exception {
+    Path base = scratch.toRealPath();
+    Path resolved = Files.createDirectories(base.resolve("data/ws/cfg"))
+        .getParent();
+    Path tool = Files.createDirectories(base.resolve("home/tool"));
+    Path root = layout.equals("PLAIN") ? resolved : Files.createSymbolicLink(base.resolve("ws"), resolved);
+    String noPath = "/no\0path";
+    Map<String, Path> places = new HashMap<>(Map.of("root", root, "resolvedRoot", resolved, "aboveTheRoot", resolved.getParent(),
+        "tool", tool, "aboveTheTool", tool.getParent(), "elsewhere", Files.createDirectory(base.resolve("elsewhere")), "top",
+        Path.of("/"), "linkToTheTool", Files.createSymbolicLink(base.resolve("to-tool"), tool)));
+    places.put("linkInTheRootToTheTool", Files.createSymbolicLink(root.resolve("to-tool"), tool));
+    places.put("linkInTheRootToTheResolvedRoot", Files.createSymbolicLink(root.resolve("to-root"), resolved));
+    places.put("linkToTheRoot", Files.createSymbolicLink(base.resolve("to-the-root"), root));
+    places.put("belowTheRoot", resolved.resolve("cfg"));
+    places.put("loopInTheRoot", Files.createSymbolicLink(root.resolve("loop"), Path.of("loop")));
+    Map<String, String> environment = new HashMap<>(Map.of("HOME", home.equals("noPath") ? noPath : places.get(home)
+        .toString()));
+    if (pwd != null) {
+      environment.put("PWD", pwd.equals("noPath") ? noPath : places.get(pwd)
+          .toString());
+    }
+    SandboxLaunchRequestBuilder request = SandboxLaunchRequest.command("/bin/sh", "-c", "true")
+        .sandboxRoot(root)
+        .workingDirectory(places.get(directory)
+            .toFile())
+        .environment(environment)
+        .logFile(base.resolve("launch.log")
+            .toFile())
+        .filesystemRule(FilesystemRule.exception(RulePath.literal(tool.resolve(".env")), "fixture", AccessKind.READ))
+        .filesystemRule(FilesystemRule.exception(RulePath.literal(root.resolve("cfg/.env")), "fixture", AccessKind.READ));
+    if (layout.equals("LINKED_AND_MOUNTED_BELOW")) {
+      request.pathMount(PathMount.readWrite(Files.createDirectory(resolved.resolve("mounted"))));
+    }
+    List<String> diagnostics = new CopyOnWriteArrayList<>();
+    StubBwrapLaunchHost host = new StubBwrapLaunchHost(sessions, () -> {}, () -> {}, () -> {
+      throw new IllegalStateException("stop at the start");
+    });
+
+    catchThrowable(() -> TestHostTools.trustedLauncher(TestHostTools.shellForEveryTool(), diagnostics::add, host)
+        .launch(request.build()));
+
+    List<String> expected = prepared == null ? List.of() : List.of(prepared.split("\\+"));
+    Map<String, Path> watched = layout.equals("PLAIN") ? Map.of("tool", tool) : Map.of("tool", tool, "cfg", resolved.resolve("cfg"));
+    watched.forEach((name, place) -> {
+      assertThat(Collections.indexOfSubList(host.arguments(), List.of("--dir", place.toString())) >= 0)
+          .isEqualTo(expected.contains(name));
+    });
+    assertThat(diagnostics)
+        .filteredOn(line -> line.startsWith("Nothing can be created at or below "))
+        .hasSize(expected.contains("tool") ? 0 : 1)
+        .allMatch(line -> line.contains("reach no file: " + tool.resolve(".env") + ". It is"));
+    assertThat(host.arguments())
+        .contains("--bind")
+        .doesNotContain("--chdir");
   }
 
   private static int indexOf(List<String> arguments, List<String> wanted) {

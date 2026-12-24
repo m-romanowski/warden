@@ -35,7 +35,11 @@ anchored on the filename.
 
 An `ALLOW_EXCEPTION` is refused rather than resolved. A deny may be widened safely, an exception may
 not: resolving one would hand the confined process access at a name the caller never wrote, through
-a link whose target the confined process may be able to choose.
+a link whose target the confined process may be able to choose. The further names of an accepted
+exception, those of a sandbox root spelled through a link, lock the directories above it and grant
+nothing.
+
+> `linuxLocksEveryPresentedExceptionSpellingWithoutDerivingGrant`
 
 A target resolving to the filesystem root, a chain this machine will not follow to the end, a
 symbolic link loop and a component this machine cannot read are refused at launch rather than
@@ -129,7 +133,9 @@ basename freeze on macOS, which takes only the names the caller wrote, because i
 of that name on the machine and a derived basename is a name the caller never chose.
 
 > `locksTheDerivedNameInBothForms` as Linux profile text, `freezesTheBasenameTheCallerWroteAndNoOther`
-> as macOS profile text. No kernel test pins a derived ancestor.
+> as macOS profile text. At the kernel on both platforms:
+> `linkToTheRegularFileAtLaunchKeepsTheDirectoryTheHostMakesOfThatFileDenied` and
+> `missingAncestorSharedByDerivedAndWrittenRulesStaysMissingInEveryRuleOrder` for a derived ancestor.
 
 ## Determinism
 
@@ -165,7 +171,7 @@ Each is a cost an existing rule list carries without asking for it.
 
 | | shape | witness |
 | --- | --- | --- |
-| the derived lock's cost | a subtree deny over a link to a regular file derives a pattern under that file's own name, so the file becomes a pinned ancestor. On Linux its lock carries `w` at the file's name, which reads as refusing writing, renaming and deleting the file, operations the caller granted and their own pattern reaches nothing under. An `ALLOW_EXCEPTION` over the file is emitted with `priority=1` and out-ranks that `w`, so it is the caller's way to take them back. On macOS the ancestor lock's unlink and clone carry a directory filter, so only creation at that name is refused | `locksTheDerivedNameInBothForms` as Linux profile text, no kernel test, and none for the exception |
+| the derived lock's cost | a subtree deny over a link to a regular file derives a pattern under that file's own name, so the file becomes a pinned ancestor. On Linux its lock carries `w` at the file's name, which reads as refusing writing, renaming and deleting the file, operations the caller granted and their own pattern reaches nothing under. An `ALLOW_EXCEPTION` over the file is emitted with `priority=1` and out-ranks that `w`, so it is the caller's way to take them back, unless the file is also above another exception. On macOS the ancestor lock's unlink and clone carry a directory filter, so only creation at that name is refused | `locksTheDerivedNameInBothForms` as Linux profile text, no kernel test for the refused write. For the exception, at the kernel on both platforms, `writeExceptionOverTheFileBehindDeniedLinkWorksAgainInTheSessionAfterItsRemoval` |
 | a region containing the root | a deny spelled in the resolved form of a region that contains the sandbox root leaves the whole workspace unreadable | `AppArmorDenyEnforcementMatrixTest`, row `linked root, region above the root` |
 | the lock ignores access kinds | a deny naming only `EXECUTE` or only `LOCK` still refuses renaming the directories it pins. This is decided, because both ways of narrowing it were unsound, see [decisions.md](decisions.md) | `executeDenyHoldsWhereTheWriteGrantNamesDirectoriesOnly` for `EXECUTE`, nothing for `LOCK` |
 

@@ -9,7 +9,6 @@ import java.util.Optional;
 
 final class BwrapNetworkBridgeScript {
 
-  private static final int CONTROL_PLANE_CONNECTIONS = 4;
   private static final int CONTROL_PLANE_CONNECT_RETRIES = 30;
   private static final String CONTROL_PLANE_RECONNECT_DELAY_SECONDS = "0.2";
 
@@ -31,7 +30,7 @@ final class BwrapNetworkBridgeScript {
   }
 
   static String generate(BwrapSessionPaths sessionPaths, Path socatExecutable, Path sleepExecutable, Optional<Integer> controlPlanePort,
-      TerminalMode terminalMode) {
+      int controlPlaneConnections, TerminalMode terminalMode) {
     Preconditions.nonNull(terminalMode, "terminalMode");
     String socat = shellQuoted(
         Preconditions.nonNull(socatExecutable, "socatExecutable")
@@ -58,9 +57,11 @@ final class BwrapNetworkBridgeScript {
         .append(" &\n");
     controlPlanePort.ifPresent(
         port -> {
-          for (int connection = 0; connection < CONTROL_PLANE_CONNECTIONS; connection++) {
+          for (int connection = 0; connection < controlPlaneConnections; connection++) {
             script.append("while :; do ")
                 .append(socat)
+                .append(" -t ")
+                .append(HALF_CLOSED_SECONDS)
                 .append(" UNIX-CONNECT:")
                 .append(controlSocketPath)
                 .append(" TCP:127.0.0.1:")

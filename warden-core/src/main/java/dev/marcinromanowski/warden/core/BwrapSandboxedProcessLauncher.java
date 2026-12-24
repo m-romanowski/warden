@@ -5,6 +5,7 @@ import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.api.TerminalMode;
@@ -89,17 +90,25 @@ final class BwrapSandboxedProcessLauncher {
     );
     CheckedLinuxHostTools checked = LinuxHostToolChecks.check(tools, request, facts, launchingUid.getAsInt(),
         AppArmorSessionPolicy.POLICY_HELPER);
-    Path bwrapExecutable = tools.bwrap();
+    final Path bwrapExecutable = tools.bwrap();
 
     host.refuseWhereForbidden();
     host.requireInstalled();
+    final SpellingExpansion expansion = ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(
+        request.filesystemRules(), namespaceMountPoints(request));
+    List<Path> privateDirectories = BwrapArgvGenerator.directoriesToPrepare(AncestorLock.of(expansion), request.sandboxRoot(),
+        request.pathMounts());
+    final List<Path> preparedDirectories = BwrapArgvGenerator.withoutMissingStartDirectories(privateDirectories, request);
+    ExceptionAncestorDiagnostics.of(expansion,
+        directory -> BwrapArgvGenerator.hasHostContentAt(directory, request.sandboxRoot(), request.pathMounts()),
+        directory -> BwrapArgvGenerator.isOnPrivateFilesystem(directory, request.sandboxRoot(), request.pathMounts()),
+        directory -> privateDirectories.contains(directory) && !preparedDirectories.contains(directory))
+        .forEach(diagnostics);
     PayloadLoader payloadLoader = host.payloadLoader(bwrapExecutable);
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
-    ProxyReservation reservation = ledger.reserve(
-        request.limits()
-            .proxyConnections(), request.limits()
-            .proxyThreads(), ProxyFixedShare.LINUX, 0
-    );
+    SandboxLimits limits = request.limits();
+    ProxyReservation reservation = ledger.reserve(limits.proxyConnections(), limits.proxyThreads(),
+        ProxyFixedShare.onLinux(limits.controlPlaneConnections()), 0);
     BwrapSession session;
     try {
       session = host.open(names.sessionId(), diagnostics, request.timeouts(), checked.sudo());
@@ -138,7 +147,7 @@ final class BwrapSandboxedProcessLauncher {
           .ifPresent(plumbingBinds::add);
       LaunchInterrupts.refuseIfInterrupted("while warden wrote the session's tools");
       try {
-        LaunchInterrupts.setAside(() -> host.loadPolicy(request, names, sessionPaths, namespaceMountPoints(request),
+        LaunchInterrupts.setAside(() -> host.loadPolicy(request, names, sessionPaths, expansion,
             checked.sudo()));
       } catch (PrivilegedOutcomeUnknownException e) {
         policyOutcomeUnknown = true;
@@ -148,12 +157,12 @@ final class BwrapSandboxedProcessLauncher {
 
       proxy = startProxy(request, sessionDirectory, sessionDiagnostics);
       controlPlaneRelay = sessionPaths.controlSocket()
-          .map(socket -> startControlPlaneRelay(socket, request.timeouts(), sessionDiagnostics));
+          .map(socket -> startControlPlaneRelay(socket, request.timeouts(), limits.controlPlaneConnections(), sessionDiagnostics));
       LaunchInterrupts.refuseIfInterrupted("while warden started the session's proxy");
 
       LaunchInterrupts.setAside(() -> writeBridgeScript(sessionDirectory, sessionPaths, sessionPaths.inSandboxSocat(),
-          sessionPaths.inSandboxSleep(), controlPlanePort, request.terminalMode()));
-      List<String> argv = buildArgv(
+          sessionPaths.inSandboxSleep(), controlPlanePort, limits.controlPlaneConnections(), request.terminalMode()));
+      List<String> argv = BwrapArgvGenerator.withPreparedDirectories(buildArgv(
           trampoline,
           plumbingBinds,
           sessionDirectory,
@@ -161,7 +170,7 @@ final class BwrapSandboxedProcessLauncher {
           resolvedSandboxRoot,
           uniqueTargetBinary,
           payloadShell
-      );
+      ), preparedDirectories);
 
       LaunchInterrupts.refuseIfInterrupted("before warden started bwrap");
       gate = host.gate(session.toolsDirectory());
@@ -485,12 +494,15 @@ final class BwrapSandboxedProcessLauncher {
         .filter(port -> port > 0);
   }
 
-  private static ControlPlaneRelay startControlPlaneRelay(Path controlSocketPath, SandboxTimeouts timeouts, CloseDiagnostics diagnostics) {
+  private static ControlPlaneRelay startControlPlaneRelay(Path controlSocketPath, SandboxTimeouts timeouts, int connections,
+      CloseDiagnostics diagnostics) {
     try {
       return ControlPlaneRelay.start(
           controlSocketPath,
           diagnostics,
-          timeouts.controlPlaneRelayDrain()
+          timeouts.controlPlaneRelayDrain(),
+          timeouts.controlPlanePairingWait(),
+          connections
       );
     } catch (UncheckedIOException e) {
       throw new SandboxEstablishmentException("Failed to start sandbox control-plane relay", e);
@@ -503,9 +515,11 @@ final class BwrapSandboxedProcessLauncher {
       Path socatExecutable,
       Path sleepExecutable,
       Optional<Integer> controlPlanePort,
+      int controlPlaneConnections,
       TerminalMode terminalMode
   ) {
-    String script = BwrapNetworkBridgeScript.generate(sessionPaths, socatExecutable, sleepExecutable, controlPlanePort, terminalMode);
+    String script = BwrapNetworkBridgeScript.generate(sessionPaths, socatExecutable, sleepExecutable, controlPlanePort,
+        controlPlaneConnections, terminalMode);
     try {
       Path scriptFile = sessionDirectory.resolve(BRIDGE_SCRIPT_FILE_NAME);
       Files.writeString(scriptFile, script);

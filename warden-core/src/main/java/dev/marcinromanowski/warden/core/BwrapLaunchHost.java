@@ -4,7 +4,6 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 interface BwrapLaunchHost {
@@ -19,7 +18,7 @@ interface BwrapLaunchHost {
       SandboxLaunchRequest request,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints,
+      SpellingExpansion expansion,
       Path sudo
   );
 

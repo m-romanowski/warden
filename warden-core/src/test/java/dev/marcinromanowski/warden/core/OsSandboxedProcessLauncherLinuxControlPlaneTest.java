@@ -6,6 +6,7 @@ import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.BufferedReader;
@@ -42,11 +43,11 @@ class OsSandboxedProcessLauncherLinuxControlPlaneTest {
   private static final URI CONTROL_PLANE_HINT =
       URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT);
 
-  private static final int REQUESTS = 9;
-  private static final int BRIDGED_CONNECTIONS = 4;
+  private static final int BRIDGED_CONNECTIONS = SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS;
+  private static final int REQUESTS = 2 * BRIDGED_CONNECTIONS + 1;
 
   @Test
-  void answersAsManyControlPlaneRequestsAsItHasBridgedConnectionsAndThenStops(
+  void answersEverySequentialControlPlaneRequestPastItsBridgedConnections(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path workspaceRoot = tempDirParameter.toRealPath();
@@ -84,9 +85,9 @@ class OsSandboxedProcessLauncherLinuxControlPlaneTest {
       }
 
       assertThat(refused)
-          .hasSize(REQUESTS - BRIDGED_CONNECTIONS);
+          .isEmpty();
       assertThat(answered)
-          .hasSize(BRIDGED_CONNECTIONS);
+          .hasSize(REQUESTS);
     }
   }
 

@@ -114,7 +114,7 @@ final class Utf8HostEndPoint implements EndPoint, EndPoint.Wrapper {
 
   @Override
   public boolean isFillInterested() {
-    return endPoint.isFillInterested();
+    return endPoint.isFillInterested() && !endPoint.isOutputShutdown();
   }
 
   @Override

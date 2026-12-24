@@ -2,6 +2,24 @@
 
 Version numbers are assigned by CI. These notes do not change the project version.
 
+`ALLOW_EXCEPTION` now also locks the directories above its path. The payload can no longer rename,
+remove, replace or create them, on Linux nor change their mode or owner, whatever else the rules grant
+there, and on macOS `clonefile` of one is refused. A missing one in the caller's content has to be
+created outside the session. On Linux those in a filesystem the launch creates already exist, with mode
+0755, those of a linked sandbox root's resolved name included. The launch reports what is missing, and
+an exception whose path is above another one. What stays open is in
+[limits.md](limits.md#the-directories-above-an-exception). A rule list without an exception behaves as
+before.
+
+A deny pattern that spells a directory, such as `**/config/pmd`, puts a lock on every directory named
+`config`, at any depth, while an exact path puts one only on the directories above it. No directory of
+that name can be renamed, and on Linux none can be created either, so `mkdir node_modules/x/config` fails
+there and works on macOS. That is not new in this release. What such a lock is for is in
+[rule-model.md](rule-model.md#what-a-deny-or-exception-costs-above-its-target).
+
+> `directoryThePatternSpellsCannotBeMovedAwayFromItsDeny`,
+> `unrelatedDirectoryOfThatNameStaysWhereItIsAndOnLinuxCannotBeMade`
+
 `SandboxLaunchRequest` adds explicit terminal mode, an embedded-terminal starter and the
 `SandboxLaunchRequest.ownPtyReadingUsersTerminalsAllowed` record component. Callers constructing the record directly
 must supply the new components. Builders default to NONE and a disabled own-PTY option.
@@ -187,6 +205,34 @@ ends with the JVM, and the next launch on the same session root reclaims it. A l
 once warden's shutdown hook has started closing sessions, or whose JVM refuses warden's shutdown hook, throws
 `SandboxShuttingDownException` and starts no payload, with the cleanup failures of the refused launch suppressed onto
 it. `shutdownWait` also feeds the derived `controlPlanePortWait`. Linux does not read it.
+
+`SandboxTimeouts` has a twenty-first component, `controlPlanePairingWait` (10 s by default, between 1 s and 10 min),
+with `withControlPlanePairingWait` and its `DEFAULT_`, `MINIMUM_` and `MAXIMUM_` constants. Callers constructing the
+record directly must supply it. On Linux a control-plane caller waits that long for one of the bridge's
+connections and is closed with no byte when none frees. Before, such a caller waited without a limit. macOS
+does not read it.
+
+`SandboxLimits` is a new type, set with `SandboxLaunchRequestBuilder.limits`. It bounds what one session may hold of
+the host: `proxyConnections` (256 by default, between 1 and 8192) client connections of the proxy at once,
+`proxyThreads` (32, between 16 and 256) threads of the proxy, and `controlPlaneConnections` (4, between 1 and 50)
+control-plane callers a Linux session serves at once. Each has its `with` method and its constants. macOS does not
+read the last one. A launch reserves descriptors and threads for its limits, and one whose reservation passes the half
+of the host's ceilings kept for sessions is refused with a `SandboxEstablishmentException` that names the limits to
+lower.
+
+On Linux the number of control-plane callers served at once was fixed at four for the bridge, and a payload that
+connected to the control socket itself was served past it. The relay now holds the number itself, also at the default
+of 4, so a payload can no longer be paired past the setting. The bridge's own connections come first and count too, so
+a payload that connects to the control socket itself must also listen on its hinted port and end the connections it
+gets there. Raising `controlPlaneConnections` does not help a payload that does not listen, because the bridge opens as
+many connections more.
+
+On Linux a bridged control-plane connection is used again after its caller ends, where a session stopped answering
+after four requests to a payload that did not close the connections itself. Closing the session gives the
+control-plane exchanges still running up to `SandboxTimeouts.controlPlaneRelayDrain` to finish, without waiting for
+them itself, and then closes them, with a reset for a caller that was not handed the whole answer. Before, a caller
+that did not read kept its connection without a limit. The relay writes a diagnostics line for a caller it discarded
+ended bridged connections for, with the least number of them.
 
 Every macOS launch now starts a port keeper, a `/usr/bin/perl` process outside the sandbox that holds the proxy's port
 and, for a hinted launch, the control-plane port, after the JVM dies, until the next launch's sweep of the same session

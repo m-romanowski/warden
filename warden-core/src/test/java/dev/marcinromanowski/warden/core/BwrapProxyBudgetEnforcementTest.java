@@ -57,8 +57,8 @@ class BwrapProxyBudgetEnforcementTest {
   private static final long KEPT_ALIVE_MILLIS = 10_000;
   private static final long WAIT_MILLIS = 20_000;
   private static final int SESSIONS = 10;
-  private static final int CONTROL_PLANE_REQUESTS = 4;
-  private static final int[] RELAY_CONNECTIONS = {0, 4, 16};
+  private static final int CONTROL_PLANE_REQUESTS = SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS;
+  private static final int[] RELAY_CONNECTIONS = {0, CONTROL_PLANE_REQUESTS, 4 * CONTROL_PLANE_REQUESTS};
   private static final int LOADED_SESSIONS = 3;
   private static final int LOADED_REQUESTS = 48;
   private static final long LOADED_WINDOW_MILLIS = 4_000;
@@ -70,8 +70,8 @@ class BwrapProxyBudgetEnforcementTest {
   private static final int SOCKET_TIMEOUT_MILLIS = 5_000;
   private static final long SAMPLE_WINDOW_MILLIS = 1_000;
   private static final long SAMPLE_MILLIS = 5;
-  private static final long LINUX_FIXED_DESCRIPTORS = ProxyFixedShare.LINUX.descriptors();
-  private static final long LINUX_THREADS = ProxyBudgetLedger.threadsFor(SandboxLimits.DEFAULT_PROXY_THREADS, ProxyFixedShare.LINUX);
+  private static final ProxyFixedShare LINUX = ProxyFixedShare.onLinux(CONTROL_PLANE_REQUESTS);
+  private static final long LINUX_THREADS = ProxyBudgetLedger.threadsFor(SandboxLimits.DEFAULT_PROXY_THREADS, LINUX);
   private static final String LISTENER_MARKER = "CONTROL-PLANE-LISTENING";
   private static final String BRIDGE_PROBE = String.join("\n", List.of(
       "import os, socket, sys, time",
@@ -190,7 +190,7 @@ class BwrapProxyBudgetEnforcementTest {
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("Failed to start sandboxed process");
     assertThat(reservedDuringTheLaunch)
-        .contains(ProxyBudgetLedger.descriptorsFor(BOUND, ProxyFixedShare.LINUX, 0));
+        .contains(ProxyBudgetLedger.descriptorsFor(BOUND, LINUX, 0));
     assertThat(ledger.reservedDescriptors())
         .isZero();
     assertThat(ledger.reservedThreads())
@@ -200,6 +200,20 @@ class BwrapProxyBudgetEnforcementTest {
   @Test
   @Timeout(value = 600, unit = TimeUnit.SECONDS)
   void holdsEachLinuxSessionWithinItsFixedShare(@TempDir Path directory) throws Exception {
+    assertEachSessionStaysWithinItsShare(directory, SESSIONS, SandboxLimits.defaults());
+  }
+
+  @Test
+  @Timeout(value = 600, unit = TimeUnit.SECONDS)
+  void holdsEachLinuxSessionThatServesTheMostControlPlaneCallersWithinItsFixedShare(@TempDir Path directory) throws Exception {
+    assertEachSessionStaysWithinItsShare(directory, LOADED_SESSIONS, SandboxLimits.defaults()
+        .withControlPlaneConnections(SandboxLimits.MAX_CONTROL_PLANE_CONNECTIONS));
+  }
+
+  private static void assertEachSessionStaysWithinItsShare(Path directory, int count, SandboxLimits limits) throws Exception {
+    final int callers = limits.controlPlaneConnections();
+    final ProxyFixedShare fixed = ProxyFixedShare.onLinux(callers);
+    final long reservedThreads = ProxyBudgetLedger.threadsFor(limits.proxyThreads(), fixed);
     UnixOperatingSystemMXBean descriptors = (UnixOperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     ThreadMXBean threads = ManagementFactory.getThreadMXBean();
     List<SandboxedProcess> sessions = new ArrayList<>();
@@ -215,7 +229,7 @@ class BwrapProxyBudgetEnforcementTest {
       Thread sampler = Thread.ofPlatform()
           .daemon()
           .start(() -> sample(sampling, mostDescriptors, mostThreads));
-      for (int session = 0; session < SESSIONS; session++) {
+      for (int session = 0; session < count; session++) {
         Thread.sleep(SAMPLE_WINDOW_MILLIS);
         final long descriptorsBefore = descriptors.getOpenFileDescriptorCount();
         final long threadsBefore = threads.getThreadCount();
@@ -225,18 +239,18 @@ class BwrapProxyBudgetEnforcementTest {
             .resolve("session-" + session));
         Path logFile = workspace.resolve("launch.log");
         SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), NoOp::ignore)
-            .launch(controlPlaneRequest(workspace, logFile));
+            .launch(controlPlaneRequest(workspace, logFile, limits));
         sessions.add(process);
         awaitLine(logFile, LISTENER_MARKER);
         URI controlPlane = process.controlPlaneUri()
             .orElseThrow();
-        for (int request = 0; request < CONTROL_PLANE_REQUESTS; request++) {
+        for (int request = 0; request < callers; request++) {
           requests.add(heldRequest(controlPlane, "ping-" + session + "-" + request));
         }
         Thread.sleep(SAMPLE_WINDOW_MILLIS);
-        long settledDescriptors = descriptors.getOpenFileDescriptorCount() - descriptorsBefore - CONTROL_PLANE_REQUESTS;
+        long settledDescriptors = descriptors.getOpenFileDescriptorCount() - descriptorsBefore - callers;
         long settledThreads = threads.getThreadCount() - threadsBefore;
-        shares.add(new long[] {session, mostDescriptors.get() - descriptorsBefore - CONTROL_PLANE_REQUESTS,
+        shares.add(new long[] {session, mostDescriptors.get() - descriptorsBefore - callers,
             mostThreads.get() - threadsBefore, settledDescriptors, settledThreads});
         if (session == 0) {
           System.out.println("B39 descriptors by kind before the first session: " + kindsBefore + ", with it: " + descriptorKinds());
@@ -253,14 +267,14 @@ class BwrapProxyBudgetEnforcementTest {
       }
     }
     for (long[] share : shares) {
-      System.out.println("B39 session " + share[0] + " peak descriptors=" + share[1] + " threads=" + share[2]
+      System.out.println("B39 callers " + callers + " session " + share[0] + " peak descriptors=" + share[1] + " threads=" + share[2]
           + " settled descriptors=" + share[3] + " threads=" + share[4]);
     }
 
     assertThat(shares)
-        .hasSize(SESSIONS)
-        .allMatch(share -> share[1] <= LINUX_FIXED_DESCRIPTORS)
-        .allMatch(share -> share[2] <= LINUX_THREADS);
+        .hasSize(count)
+        .allMatch(share -> share[1] <= fixed.descriptors())
+        .allMatch(share -> share[2] <= reservedThreads);
   }
 
   @Test
@@ -345,7 +359,7 @@ class BwrapProxyBudgetEnforcementTest {
 
   @Test
   @Timeout(value = 300, unit = TimeUnit.SECONDS)
-  void growsTheRelaysShareWithItsControlPlaneConnectionsOutsideTheReservation(@TempDir Path directory) throws Exception {
+  void growsTheRelaysShareOutsideTheReservationByTheCallersThatWaitForaConnection(@TempDir Path directory) throws Exception {
     UnixOperatingSystemMXBean descriptors = (UnixOperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     ThreadMXBean threads = ManagementFactory.getThreadMXBean();
     Path workspace = Files.createDirectory(directory.toRealPath()
@@ -354,7 +368,7 @@ class BwrapProxyBudgetEnforcementTest {
     List<Socket> requests = new ArrayList<>();
     List<String> measured = new ArrayList<>();
     try (SandboxedProcess process = new OsSandboxedProcessLauncher(TestHostTools.forThisHost(), NoOp::ignore)
-        .launch(controlPlaneRequest(workspace, logFile))) {
+        .launch(controlPlaneRequest(workspace, logFile, SandboxLimits.defaults()))) {
       awaitLine(logFile, LISTENER_MARKER);
       URI controlPlane = process.controlPlaneUri()
           .orElseThrow();
@@ -507,13 +521,15 @@ class BwrapProxyBudgetEnforcementTest {
         .build();
   }
 
-  private static SandboxLaunchRequest controlPlaneRequest(Path workspace, Path logFile) {
-    String payload = "socat TCP-LISTEN:" + SANDBOX_CONTROL_PLANE_PORT + ",bind=127.0.0.1,reuseaddr,fork EXEC:/bin/cat &"
+  private static SandboxLaunchRequest controlPlaneRequest(Path workspace, Path logFile, SandboxLimits limits) {
+    String payload = "socat TCP-LISTEN:" + SANDBOX_CONTROL_PLANE_PORT + ",bind=127.0.0.1,reuseaddr,backlog="
+        + SandboxLimits.MAX_CONTROL_PLANE_CONNECTIONS + ",fork EXEC:/bin/cat &"
         + " echo " + LISTENER_MARKER + "; sleep 300";
     return SandboxLaunchRequest.command("/bin/sh", "-c", payload)
         .sandboxRoot(workspace)
         .logFile(logFile.toFile())
         .controlPlaneHint(URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT))
+        .limits(limits)
         .filesystemRule(FilesystemRule.allow(RulePath.tree(workspace), "workspace", AccessKind.READ, AccessKind.WRITE))
         .build();
   }

@@ -1,0 +1,44 @@
+#include <tunables/global>
+
+profile stored-text flags=(attach_disconnected) {
+  #include <abstractions/base>
+  #include <abstractions/ssl_certs>
+  deny /home/*/.Private/ rwlmx,
+  deny /home/*/.Private/** rwlmx,
+  deny /root/.Private/ rwlmx,
+  deny /root/.Private/** rwlmx,
+  deny /home/.ecryptfs/*/.Private/ rwlmx,
+  deny /home/.ecryptfs/*/.Private/** rwlmx,
+  network,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /usr/lib/** mrix,
+  /lib/** mrix,
+  /lib64/** mrix,
+  /usr/lib64/** mrix,
+  /usr/share/** r,
+  signal peer=stored-text,
+  allow @BASE@/** rw, # workspace
+  deny @BASE@/bin/tool x, # no execution
+  deny @BASE@/bin/tool/ x, # no execution
+  deny @BASE@/db/lock rk, # no lock
+  deny @BASE@/db/lock/ rk, # no lock
+  deny @BASE@/far/away r, # no address
+  deny @BASE@/far/away/ r, # no address
+  deny @BASE@/asked/file r, # asked
+  deny @BASE@/asked/file/ r, # asked
+  allow @BASE@/ r, # the root of a granted tree
+  deny @BASE@/ w, # no execution
+  deny @BASE@ w, # no execution
+  deny @BASE@/bin/ w, # no execution
+  deny @BASE@/bin w, # no execution
+  deny @BASE@/db/ w, # no lock
+  deny @BASE@/db w, # no lock
+  deny @BASE@/far/ w, # no address
+  deny @BASE@/far w, # no address
+  deny @BASE@/asked/ w, # asked
+  deny @BASE@/asked w, # asked
+  deny @BASE@/db/lock w, # no lock
+  deny @BASE@/far/away w, # no address
+  deny @BASE@/asked/file w, # asked
+}

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class RenameEscapeSearchTest {
 
@@ -134,6 +135,41 @@ class RenameEscapeSearchTest {
 
     assertThat(covered)
         .anyMatch(clause -> matches(clause, atTheRoot));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/a/.env", "/a/b/.env", "/a/b/c/.env", "/a/b/c/d/.env"})
+  void exceptionLocksRefuseBothRelocationAndReplacementOfEveryAncestor(String path) {
+    FilesystemRule deny = FilesystemRule.denyRead(RulePath.glob("**/.env"), "env files");
+    FilesystemRule exception = FilesystemRule.exception(RulePath.literal(path), "fixture", AccessKind.READ);
+    List<String> locks = lockedPatternsOf(exception.target());
+
+    assertThat(matchesAny(coveredPatternsOf(deny.target()), path))
+        .isTrue();
+    assertThat(lockedPatternsOf(deny.target()))
+        .isEmpty();
+    for (DirectoryRename rename : renamesOf(path)) {
+      assertThat(matchesAny(locks, rename.source()))
+          .isTrue();
+    }
+    List<String> covered = coveredPatternsOf(deny.target());
+    for (Path ancestor = Path.of(path)
+        .getParent(); ancestor.getParent() != null; ancestor = ancestor.getParent()) {
+      String directory = ancestor.toString();
+      assertThat(directoryMoveIsRefused(covered, locks, directory, "/ordinary"))
+          .isTrue();
+      assertThat(directoryMoveIsRefused(covered, locks, "/ordinary", directory))
+          .isTrue();
+      assertThat(directoryMoveIsRefused(covered, List.of(), "/ordinary", directory))
+          .isFalse();
+    }
+    assertThat(matchesAny(locks, path))
+        .isFalse();
+  }
+
+  private static boolean directoryMoveIsRefused(List<String> covered, List<String> locks, String source, String destination) {
+    return matchesAny(covered, source) || matchesAny(covered, destination)
+        || matchesAny(locks, source) || matchesAny(locks, destination);
   }
 
   private static boolean renameIsRefused(List<String> covered, List<String> locks, DirectoryRename rename) {

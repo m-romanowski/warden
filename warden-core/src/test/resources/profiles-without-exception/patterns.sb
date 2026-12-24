@@ -1,0 +1,103 @@
+(version 1)
+(deny default)
+
+(allow file-read-data (literal "/") (literal "/dev"))
+(allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc") (literal "/private/var/select/sh"))
+(allow file-read* (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System/Library") (subpath "/private/var/db/dyld") (subpath "/private/etc/ssl") (literal "/private/etc/hosts") (literal "/private/etc/localtime") (literal "/private/etc/services") (literal "/private/etc/protocols") (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read* file-write* (literal "/dev/null"))
+(allow process-fork)
+(allow process-exec (subpath "/bin") (subpath "/usr/bin"))
+(allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.procargs") (with errno EINVAL))
+(deny sysctl-read (sysctl-name-regex #"^net\..*pcblist"))
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(deny syscall-unix (syscall-number 459))
+(deny syscall-unix (syscall-number 251))
+(deny syscall-unix (syscall-number 252))
+(deny syscall-unix (syscall-number 253))
+(deny syscall-unix (syscall-number 254))
+(deny syscall-unix (syscall-number 255))
+(deny syscall-unix (syscall-number 256))
+(deny syscall-unix (syscall-number 258))
+(deny syscall-unix (syscall-number 259))
+(deny syscall-unix (syscall-number 260))
+(deny syscall-unix (syscall-number 261))
+(deny syscall-unix (syscall-number 262))
+(deny syscall-unix (syscall-number 263))
+(deny syscall-unix (syscall-number 264))
+(deny syscall-unix (syscall-number 265))
+(deny syscall-unix (syscall-number 418))
+(deny syscall-unix (syscall-number 419))
+(deny sysctl-read (sysctl-name-prefix "kern.skywalk.stats."))
+(deny sysctl-read (sysctl-name-prefix "net.cfil."))
+(deny sysctl-read (sysctl-name-prefix "debug.bpf"))
+(deny sysctl-read (sysctl-name-prefix "net.link.generic.system.get_ports_used"))
+(allow process-info-listpids)
+(allow signal (target same-sandbox))
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+
+(allow file-read* (regex #"^@BASE@/.*$")) ; workspace
+(allow file-read* (require-all (regex #"^@BASE@$") (vnode-type DIRECTORY))) ; the root of a granted tree
+(allow file-read-metadata (require-all (regex #"^@BASE@$") (vnode-type DIRECTORY))) ; a directory on the way to a grant
+(allow file-read-metadata (require-all (regex #"^/$") (vnode-type DIRECTORY))) ; a directory on the way to a grant
+(deny file-read* (regex #"^.*/\.env$")) ; env files
+(deny file-read* (regex #"^\.env$")) ; env files
+(deny file-read-data (regex #"^.*/\.env$")) ; env files
+(deny file-read-data (regex #"^\.env$")) ; env files
+(deny file-read-metadata (regex #"^.*/\.env$")) ; env files
+(deny file-read-metadata (regex #"^\.env$")) ; env files
+(deny file-read-xattr (regex #"^.*/\.env$")) ; env files
+(deny file-read-xattr (regex #"^\.env$")) ; env files
+(deny file-read* (regex #"^.*/secrets/[^/]*$")) ; secrets anywhere
+(deny file-read* (regex #"^secrets/[^/]*$")) ; secrets anywhere
+(deny file-read-data (regex #"^.*/secrets/[^/]*$")) ; secrets anywhere
+(deny file-read-data (regex #"^secrets/[^/]*$")) ; secrets anywhere
+(deny file-read-metadata (regex #"^.*/secrets/[^/]*$")) ; secrets anywhere
+(deny file-read-metadata (regex #"^secrets/[^/]*$")) ; secrets anywhere
+(deny file-read-xattr (regex #"^.*/secrets/[^/]*$")) ; secrets anywhere
+(deny file-read-xattr (regex #"^secrets/[^/]*$")) ; secrets anywhere
+(deny file-read* (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$")) ; keys
+(deny file-read-data (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$")) ; keys
+(deny file-read-metadata (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$")) ; keys
+(deny file-read-xattr (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$")) ; keys
+
+(deny file-write-unlink (regex #"^.*/\.env$")) ; env files
+(deny file-write-unlink (regex #"^\.env$")) ; env files
+(deny file-link (regex #"^.*/\.env$")) ; env files
+(deny file-link (regex #"^\.env$")) ; env files
+(deny file-write-create (require-all (regex #"^.*/\.env$") (vnode-type SYMLINK))) ; env files
+(deny file-write-unlink (regex #"^.*/secrets/[^/]*$")) ; secrets anywhere
+(deny file-write-unlink (regex #"^secrets/[^/]*$")) ; secrets anywhere
+(deny file-link (regex #"^.*/secrets/[^/]*$")) ; secrets anywhere
+(deny file-link (regex #"^secrets/[^/]*$")) ; secrets anywhere
+(deny file-write-create (require-all (regex #"^.*/secrets/[^/]*$") (vnode-type SYMLINK))) ; secrets anywhere
+(deny file-write-unlink (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$")) ; keys
+(deny file-link (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$")) ; keys
+(deny file-write-create (require-all (regex #"^@BASE@/[^/]*/keys/key-[^/]\.pem$") (vnode-type SYMLINK))) ; keys
+
+(deny file-write-unlink (require-all (regex #"^.*/secrets$") (vnode-type DIRECTORY))) ; secrets anywhere
+(deny file-clone (require-all (regex #"^.*/secrets$") (vnode-type DIRECTORY))) ; secrets anywhere
+(deny file-write-unlink (require-all (regex #"^secrets$") (vnode-type DIRECTORY))) ; secrets anywhere
+(deny file-clone (require-all (regex #"^secrets$") (vnode-type DIRECTORY))) ; secrets anywhere
+(deny file-write-unlink (require-all (regex #"^@BASE@$") (vnode-type DIRECTORY))) ; keys
+(deny file-clone (require-all (regex #"^@BASE@$") (vnode-type DIRECTORY))) ; keys
+(deny file-write-unlink (require-all (regex #"^@BASE@/[^/]*$") (vnode-type DIRECTORY))) ; keys
+(deny file-clone (require-all (regex #"^@BASE@/[^/]*$") (vnode-type DIRECTORY))) ; keys
+(deny file-write-unlink (require-all (regex #"^@BASE@/[^/]*/keys$") (vnode-type DIRECTORY))) ; keys
+(deny file-clone (require-all (regex #"^@BASE@/[^/]*/keys$") (vnode-type DIRECTORY))) ; keys
+(deny file-write-create (regex #"^secrets$")) ; secrets anywhere
+(deny file-write-create (regex #"^@BASE@$")) ; keys
+
+(allow file-write* (regex #"^@BASE@/.*$")) ; workspace
+
+
+(deny file-write* file-write-acl file-write-create file-write-data file-write-flags file-write-mode file-write-mount file-write-owner file-write-setugid file-write-times file-write-unlink file-write-unmount file-write-xattr file-link file-clone (regex #"/\.warden-seatbelt-profile-4242-[^/]*$") (regex #"/\.warden-uid-probe-[^/]*$"))
+(deny file-read-data file-read-xattr (require-all (vnode-type REGULAR-FILE) (regex #"/\.warden-seatbelt-profile-4242-[^/]*$")))
+(deny file-write-acl file-write-flags file-write-mode file-write-owner file-write-setugid (regex #"^/private/var/folders/stored$"))
+
+(deny network*)
+(allow network-outbound (remote tcp "localhost:1080"))
+(deny file-read* file-read-data file-read-metadata file-read-xattr (require-all (vnode-type CHARACTER-DEVICE) (require-not (require-any (literal "/dev/null") (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/random")))))
+(deny file-write* (require-all (vnode-type CHARACTER-DEVICE) (require-not (literal "/dev/null"))))
+(deny file-ioctl (vnode-type CHARACTER-DEVICE))

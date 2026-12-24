@@ -53,8 +53,9 @@ class SandboxProxyBudgetTest {
   private static final List<NetworkRule> EVERY_HOST = List.of(NetworkRule.allowHost("*", "every host"));
   private static final List<String> WAITS = List.of("/bin/sleep", "60");
   private static final int SMALL_BOUND = 4;
+  private static final ProxyFixedShare LINUX = ProxyFixedShare.onLinux(SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS);
   private static final ProxyFixedShare LAUNCHED = CurrentPlatform.current()
-      .startsWith("linux") ? ProxyFixedShare.LINUX : ProxyFixedShare.MAC_OS;
+      .startsWith("linux") ? LINUX : ProxyFixedShare.MAC_OS;
   private static final int HELD_AT_LAUNCH = LAUNCHED == ProxyFixedShare.MAC_OS ? loopbackAddressesButThePrimary()
       + HeldBesideTheAddresses.ON_THIS_PLATFORM : 0;
   private static final long DEFAULT_NEED = ProxyBudgetLedger.descriptorsFor(SandboxLimits.DEFAULT_PROXY_CONNECTIONS, LAUNCHED,
@@ -76,7 +77,8 @@ class SandboxProxyBudgetTest {
     assertThatThrownBy(() -> launcher.launch(request(directory, SandboxLimits.DEFAULT_PROXY_CONNECTIONS)))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("needs " + DEFAULT_NEED + " descriptors and " + THREADS_NEEDED + " threads, 500 and 50 remain")
-        .hasMessageContaining("Lower SandboxLimits.proxyConnections or SandboxLimits.proxyThreads, or close a session");
+        .hasMessageContaining("Lower SandboxLimits.proxyConnections, SandboxLimits.proxyThreads or, on Linux,"
+            + " SandboxLimits.controlPlaneConnections, or close a session");
     assertThat(ledger.reservedDescriptors())
         .isZero();
   }
@@ -120,7 +122,8 @@ class SandboxProxyBudgetTest {
     assertThatThrownBy(() -> launcher.launch(request(directory, SMALL_BOUND)))
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("addresses, " + HELD_AT_LAUNCH + " were counted at the launch")
-        .hasMessageContaining("Lower SandboxLimits.proxyConnections or SandboxLimits.proxyThreads, or close a session");
+        .hasMessageContaining("Lower SandboxLimits.proxyConnections, SandboxLimits.proxyThreads or, on Linux,"
+            + " SandboxLimits.controlPlaneConnections, or close a session");
     assertThat(ledger.reservedDescriptors())
         .isZero();
   }
@@ -170,7 +173,7 @@ class SandboxProxyBudgetTest {
     assertThatThrownBy(() -> launcher.launch(request(directory, SMALL_BOUND)))
         .isSameAs(failure);
     assertThat(reservedAtTheOpen)
-        .containsExactly(ProxyBudgetLedger.descriptorsFor(SMALL_BOUND, ProxyFixedShare.LINUX, 0));
+        .containsExactly(ProxyBudgetLedger.descriptorsFor(SMALL_BOUND, LINUX, 0));
     assertThat(ledger.reservedDescriptors())
         .isZero();
     assertThat(ledger.reservedThreads())
@@ -210,6 +213,53 @@ class SandboxProxyBudgetTest {
             .isEqualTo(threads));
   }
 
+  @Test
+  @EnabledOnOs(OS.MAC)
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  void reservesNothingForControlPlaneConnectionsOnMacOs(@TempDir Path directory) {
+    List<List<Long>> reserved = new ArrayList<>();
+    for (int connections : List.of(SandboxLimits.MIN_CONTROL_PLANE_CONNECTIONS, SandboxLimits.MAX_CONTROL_PLANE_CONNECTIONS)) {
+      ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
+      OsSandboxedProcessLauncher launcher = macOsLauncher(line -> {
+        if (line.startsWith("proxy started")) {
+          reserved.add(List.of(ledger.reservedDescriptors(), ledger.reservedThreads()));
+        }
+      }, ledger, List::of);
+      assertThatThrownBy(() -> launcher.launch(request(directory, new SandboxLimits(SMALL_BOUND)
+          .withControlPlaneConnections(connections))))
+          .isInstanceOf(SandboxEstablishmentException.class);
+    }
+
+    assertThat(reserved)
+        .hasSize(2)
+        .containsOnly(List.of(ProxyBudgetLedger.descriptorsFor(SMALL_BOUND, ProxyFixedShare.MAC_OS, HELD_AT_LAUNCH),
+            ProxyBudgetLedger.threadsFor(SandboxLimits.DEFAULT_PROXY_THREADS, ProxyFixedShare.MAC_OS)));
+  }
+
+  @Test
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  void refusesOnLinuxTheControlPlaneConnectionsThatPassTheHalfTheDefaultFits(@TempDir Path directory) {
+    long fits = ProxyBudgetLedger.descriptorsFor(SMALL_BOUND, LINUX, 0);
+    AtomicInteger opened = new AtomicInteger();
+    ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(2 * fits, OptionalLong.empty()));
+    BwrapSandboxedProcessLauncher launcher = linuxLauncher(ledger, () -> {
+      opened.incrementAndGet();
+      throw new SandboxEstablishmentException("the session store refused");
+    });
+
+    assertThatThrownBy(() -> launcher.launch(request(directory, SMALL_BOUND)))
+        .hasMessage("the session store refused");
+    assertThatThrownBy(() -> launcher.launch(request(directory, new SandboxLimits(SMALL_BOUND)
+        .withControlPlaneConnections(SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS + 1))))
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining("this launch needs " + (fits + 2) + " descriptors")
+        .hasMessageContaining(fits + " and unbounded remain");
+    assertThat(opened)
+        .hasValue(1);
+    assertThat(ledger.reservedDescriptors())
+        .isZero();
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {SandboxLimits.MIN_PROXY_THREADS, SandboxLimits.DEFAULT_PROXY_THREADS, 64, SandboxLimits.MAX_PROXY_THREADS})
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -230,7 +280,7 @@ class SandboxProxyBudgetTest {
     assertThatThrownBy(() -> launcher.launch(request))
         .isInstanceOf(SandboxEstablishmentException.class);
     assertThat(reservedThreads)
-        .containsExactly(threads + ProxyFixedShare.LINUX.threads());
+        .containsExactly(threads + LINUX.threads());
     assertThat(ledger.reservedThreads())
         .isZero();
   }
@@ -381,7 +431,7 @@ class SandboxProxyBudgetTest {
   }
 
   private static SandboxedProcessLauncher onThisPlatform(ProxyBudgetLedger ledger) {
-    if (LAUNCHED == ProxyFixedShare.LINUX) {
+    if (LAUNCHED == LINUX) {
       return linuxLauncher(ledger, () -> {
         throw new SandboxEstablishmentException("the session store refused");
       })::launch;
@@ -404,11 +454,15 @@ class SandboxProxyBudgetTest {
   }
 
   private static SandboxLaunchRequest request(Path directory, int proxyConnections) {
+    return request(directory, new SandboxLimits(proxyConnections));
+  }
+
+  private static SandboxLaunchRequest request(Path directory, SandboxLimits limits) {
     return SandboxLaunchRequest.command("/bin/sh", "-c", "true")
         .sandboxRoot(directory)
         .logFile(directory.resolve("launch.log")
             .toFile())
-        .limits(new SandboxLimits(proxyConnections))
+        .limits(limits)
         .build();
   }
 

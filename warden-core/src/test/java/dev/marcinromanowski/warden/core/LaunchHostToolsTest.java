@@ -773,7 +773,7 @@ class LaunchHostToolsTest {
 
       @Override
       public void loadPolicy(SandboxLaunchRequest request, AppArmorSessionProfileNames names, BwrapSessionPaths sessionPaths,
-          Set<Path> namespaceMountPoints, Path sudo) {
+          SpellingExpansion expansion, Path sudo) {
         calls.add("loadPolicy");
       }
 

@@ -14,9 +14,12 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -49,6 +52,7 @@ final class ResolvedDenySpellings {
       boolean theLaunchHasItsOwnNamespace
   ) {
     List<FilesystemRule> derived = new ArrayList<>();
+    Map<RulePath, FilesystemRule> otherSpellingsOfExceptions = new LinkedHashMap<>();
     Set<List<Object>> alreadyMediated = new HashSet<>();
     for (FilesystemRule rule : rules) {
       alreadyMediated.add(effectOf(rule, rule.target()));
@@ -57,6 +61,8 @@ final class ResolvedDenySpellings {
       try {
         if (rule.decision() == Decision.ALLOW_EXCEPTION) {
           requireTheExceptionIsSpelledCanonically(rule, namesTheNamespaceKeeps, theLaunchHasItsOwnNamespace);
+          canonicalForms(rule, namesTheNamespaceKeeps)
+              .forEach(form -> otherSpellingsOfExceptions.putIfAbsent(form, rule));
           continue;
         }
         if (!mediatesAsDeny(rule)) {
@@ -71,7 +77,7 @@ final class ResolvedDenySpellings {
         throw refusingWhatCannotBeResolved(rule, undecidable);
       }
     }
-    return new SpellingExpansion(List.copyOf(rules), List.copyOf(derived));
+    return new SpellingExpansion(List.copyOf(rules), List.copyOf(derived), Collections.unmodifiableMap(otherSpellingsOfExceptions));
   }
 
   private static void requireTheExceptionIsSpelledCanonically(
@@ -424,7 +430,7 @@ final class ResolvedDenySpellings {
     return asTheKernelNamesIt(path, Set.of());
   }
 
-  private static Path asTheKernelNamesIt(Path path, Set<Path> kept) {
+  static Path asTheKernelNamesIt(Path path, Set<Path> kept) {
     return resolvedWithin(path, kept, new int[] {SYMBOLIC_LINK_HOPS});
   }
 

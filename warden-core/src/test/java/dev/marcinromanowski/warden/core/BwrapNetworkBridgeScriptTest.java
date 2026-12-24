@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.TerminalMode;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,6 +14,8 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class BwrapNetworkBridgeScriptTest {
 
@@ -29,10 +32,11 @@ class BwrapNetworkBridgeScriptTest {
       "}");
   private static final String SHELL = "/bin/sh";
   private static final String CLOSED = " 3<&- 4<&-";
+  private static final int CONNECTIONS = SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS;
 
   @Test
   void keepsaHalfClosedEgressConnectionOpenForTheProxysIdleTimeoutOf300Seconds() {
-    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096), TerminalMode.NONE);
+    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096), CONNECTIONS, TerminalMode.NONE);
 
     assertThat(BwrapNetworkBridgeScript.egressBridge("socat", 18080, "proxy.sock"))
         .containsExactly("socat", "-t", "300", "TCP-LISTEN:18080,bind=127.0.0.1,fork", "UNIX-CONNECT:proxy.sock");
@@ -45,9 +49,27 @@ class BwrapNetworkBridgeScriptTest {
         .endsWith(" </dev/null >/dev/null 2>&1" + CLOSED + " &");
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {SandboxLimits.MIN_CONTROL_PLANE_CONNECTIONS, SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS,
+      SandboxLimits.MAX_CONTROL_PLANE_CONNECTIONS})
+  void runsOneReconnectLoopForEveryControlPlaneConnectionItIsGivenAndNoneWithoutaControlPlane(int connections) {
+    String loop = "while :; do '" + SOCAT + "' -t 300 UNIX-CONNECT:'" + SESSION_PATHS.inSandboxControlSocket()
+        .orElseThrow() + "' TCP:127.0.0.1:4096,retry=30,interval=0.2,forever 2>/dev/null || true; '" + SLEEP + "' 0.2; done" + CLOSED
+        + " &";
+
+    assertThat(BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096), connections, TerminalMode.NONE)
+        .lines()
+        .filter(line -> line.startsWith("while :;")))
+        .hasSize(connections)
+        .containsOnly(loop);
+    assertThat(BwrapNetworkBridgeScript.generate(SESSION_PATHS_WITHOUT_CONTROL_PLANE, SOCAT, SLEEP, Optional.empty(), connections,
+        TerminalMode.NONE))
+        .doesNotContain("while :;");
+  }
+
   @Test
   void namesSocatByAbsolutePathSoTheSandboxDoesNotResolveItFromPath() {
-    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096), TerminalMode.NONE);
+    String script = BwrapNetworkBridgeScript.generate(SESSION_PATHS, SOCAT, SLEEP, Optional.of(4096), CONNECTIONS, TerminalMode.NONE);
 
     assertThat(script)
         .contains(SOCAT.toString())
@@ -66,7 +88,8 @@ class BwrapNetworkBridgeScriptTest {
     BwrapSessionPaths paths = new BwrapSessionPaths(root, false);
     standInLoader(paths, Path.of(SHELL));
     Path script = root.resolve("bridge.sh");
-    Files.writeString(script, BwrapNetworkBridgeScript.generate(paths, listener, HOST_SLEEP, Optional.empty(), TerminalMode.EMBEDDED));
+    Files.writeString(script, BwrapNetworkBridgeScript.generate(paths, listener, HOST_SLEEP, Optional.empty(), CONNECTIONS,
+        TerminalMode.EMBEDDED));
     String payload = "print join(qq{\\n}, map { qq{$_=[$ENV{$_}]} } qw(PS4)); "
         + "print qq{\\nARGS=}, join(q{|}, map { qq{[$_]} } @ARGV), qq{\\n}; exit 23;";
     Process process = TestProcesses.start(List.of(SHELL, script.toString(), "/usr/bin/perl", "-e", payload,
@@ -108,7 +131,8 @@ class BwrapNetworkBridgeScriptTest {
     BwrapSessionPaths paths = new BwrapSessionPaths(root, false);
     standInLoader(paths, Path.of(SHELL));
     Path script = root.resolve("bridge.sh");
-    Files.writeString(script, BwrapNetworkBridgeScript.generate(paths, helper, HOST_SLEEP, Optional.empty(), TerminalMode.NONE));
+    Files.writeString(script, BwrapNetworkBridgeScript.generate(paths, helper, HOST_SLEEP, Optional.empty(), CONNECTIONS,
+        TerminalMode.NONE));
     String payload =
         """
         i=0
@@ -158,7 +182,8 @@ class BwrapNetworkBridgeScriptTest {
     BwrapSessionPaths paths = new BwrapSessionPaths(root, false);
     standInLoader(paths, Path.of(SHELL));
     Path script = root.resolve("bridge.sh");
-    Files.writeString(script, BwrapNetworkBridgeScript.generate(paths, helper, HOST_SLEEP, Optional.empty(), TerminalMode.NONE));
+    Files.writeString(script, BwrapNetworkBridgeScript.generate(paths, helper, HOST_SLEEP, Optional.empty(), CONNECTIONS,
+        TerminalMode.NONE));
     String payload = "use POSIX qw(WNOHANG); "
         + "for (1..300) { last if -e $ARGV[0]; select(undef,undef,undef,.005); } "
         + "die 'listener not ready' unless -e $ARGV[0]; "
@@ -194,7 +219,8 @@ class BwrapNetworkBridgeScriptTest {
     Files.writeString(spacedProgram, "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done\n");
     Files.setPosixFilePermissions(spacedProgram, PosixFilePermissions.fromString("rwx------"));
     Path script = tempDirParameter.resolve("bridge.sh");
-    Files.writeString(script, BwrapNetworkBridgeScript.generate(sessionPaths, socat, HOST_SLEEP, Optional.empty(), TerminalMode.NONE));
+    Files.writeString(script, BwrapNetworkBridgeScript.generate(sessionPaths, socat, HOST_SLEEP, Optional.empty(), CONNECTIONS,
+        TerminalMode.NONE));
 
     assertThat(Files.readAllLines(script))
         .anySatisfy(line -> assertThat(line.strip())
@@ -222,7 +248,8 @@ class BwrapNetworkBridgeScriptTest {
               String shape = "controlSocket=" + withControlSocket + " port=" + controlPlanePort + " socat=" + socat + " sleep=" + sleep
                   + " mode=" + mode;
               BwrapSessionPaths paths = new BwrapSessionPaths(Path.of("/var/lib/warden/sessions/abc"), withControlSocket);
-              List<String> commands = commands(BwrapNetworkBridgeScript.generate(paths, socat, sleep, controlPlanePort, mode));
+              List<String> commands = commands(BwrapNetworkBridgeScript.generate(paths, socat, sleep, controlPlanePort, CONNECTIONS,
+                  mode));
               if (!commands.contains(socat.toString()) || !commands.contains(sleep.toString())) {
                 outsideTheRule.add(shape + " runs no " + socat + " or no " + sleep + ": " + commands);
               }
@@ -246,7 +273,7 @@ class BwrapNetworkBridgeScriptTest {
       for (Optional<Integer> controlPlanePort : List.of(Optional.<Integer>empty(), Optional.of(4096))) {
         for (TerminalMode mode : TERMINAL_MODES) {
           BwrapSessionPaths paths = new BwrapSessionPaths(Path.of("/var/lib/warden/sessions/abc"), withControlSocket);
-          List<String> lines = BwrapNetworkBridgeScript.generate(paths, SOCAT, SLEEP, controlPlanePort, mode)
+          List<String> lines = BwrapNetworkBridgeScript.generate(paths, SOCAT, SLEEP, controlPlanePort, CONNECTIONS, mode)
               .lines()
               .toList();
           int plumbing = 0;
@@ -261,7 +288,7 @@ class BwrapNetworkBridgeScriptTest {
           assertThat(lines)
               .containsOnlyOnce(")" + CLOSED);
           assertThat(plumbing)
-              .isEqualTo(controlPlanePort.isPresent() ? 7 : 3);
+              .isEqualTo(controlPlanePort.isPresent() ? 3 + CONNECTIONS : 3);
           assertThat(lines.getLast())
               .isEqualTo("exec '" + paths.payloadShell() + "'" + (mode == TerminalMode.EMBEDDED ? " --terminal" : "") + " '"
                   + paths.targetBinary() + "' -c 'exec \"$0\" \"$@\"' \"$@\"");

@@ -1,0 +1,33 @@
+#include <tunables/global>
+
+profile stored-text flags=(attach_disconnected) {
+  #include <abstractions/base>
+  #include <abstractions/ssl_certs>
+  deny /home/*/.Private/ rwlmx,
+  deny /home/*/.Private/** rwlmx,
+  deny /root/.Private/ rwlmx,
+  deny /root/.Private/** rwlmx,
+  deny /home/.ecryptfs/*/.Private/ rwlmx,
+  deny /home/.ecryptfs/*/.Private/** rwlmx,
+  network,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /usr/lib/** mrix,
+  /lib/** mrix,
+  /lib64/** mrix,
+  /usr/lib64/** mrix,
+  /usr/share/** r,
+  signal peer=stored-text,
+  allow @BASE@/** rw, # workspace
+  deny @BASE@/private/** r, # tree
+  deny @BASE@/private/ r, # tree
+  deny @BASE@/private r, # the directory itself
+  deny @BASE@/private/ r, # the directory itself
+  allow @BASE@/private w, # a losing grant
+  allow @BASE@/ r, # the root of a granted tree
+  deny @BASE@/ w, # tree
+  deny @BASE@ w, # tree
+  deny @BASE@/private/ w, # tree
+  deny @BASE@/private w, # tree
+  deny @BASE@/private w, # the directory itself
+}

@@ -122,9 +122,10 @@ What bites callers, each covered where it belongs:
   toolchain home or `TMPDIR` among them -
   [docs/network-egress.md](docs/network-egress.md#what-a-payloads-environment-holds)
 
-A deny beats every allow it overlaps wherever either is written, and it costs more than the path it
-names: it also locks the directories its pattern pins against being renamed or removed. What it
-costs is in [docs/rule-model.md](docs/rule-model.md#what-a-deny-costs-beyond-the-path-it-names).
+A deny beats every allow it overlaps wherever either is written. A deny and an exception each cost more
+than the path they name: they also lock the directories their pattern or path pins against being renamed
+or removed. What that costs is in
+[docs/rule-model.md](docs/rule-model.md#what-a-deny-or-exception-costs-above-its-target).
 
 Runnable samples live in `examples/warden-example-simple` and `examples/warden-example-opencode`.
 

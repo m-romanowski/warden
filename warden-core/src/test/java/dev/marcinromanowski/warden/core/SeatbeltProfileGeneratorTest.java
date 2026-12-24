@@ -225,7 +225,7 @@ class SeatbeltProfileGeneratorTest {
         )
     ));
     List<String> exceptionClauses = profile.lines()
-        .filter(line -> line.contains("; exception over "))
+        .filter(line -> line.startsWith("(allow ") && line.contains("; exception over "))
         .toList();
 
     assertThat(String.join("\n", exceptionClauses))

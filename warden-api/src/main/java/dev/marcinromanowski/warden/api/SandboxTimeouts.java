@@ -19,7 +19,8 @@ import java.util.Optional;
  *     killed
  * @param controlPlaneRelayDrain how long the control-plane relay waits for its other pump to
  *     finish once a response is complete, and for its accept loop to leave its listener when it
- *     closes
+ *     closes, and how long an exchange still running then may take to finish before it is cut,
+ *     which the close does not wait for
  * @param bindGuardPollInterval on macOS, how long the control-plane bind guard waits between the
  *     end of one query and the start of the next
  * @param bindGuardQueryTimeout on macOS, how long one bind guard query may take, its output
@@ -73,6 +74,10 @@ import java.util.Optional;
  *     launch reaches after it, is left for a later launch, its proxy port is not handed to this launch, and a launch with
  *     a control-plane hint on one of its ports is refused. It lies between {@link #MINIMUM_ABANDONED_SESSION_RECLAIM} and
  *     {@link #MAXIMUM_ABANDONED_SESSION_RECLAIM}
+ * @param controlPlanePairingWait on Linux, how long a control-plane caller waits for one of the
+ *     {@link SandboxLimits#controlPlaneConnections()} connections, each of which stays taken until the payload ends
+ *     its side and its caller has read the answer. A caller still waiting then is closed
+ *     without a byte. It lies between {@link #MINIMUM_CONTROL_PLANE_PAIRING_WAIT} and {@link #MAXIMUM_CONTROL_PLANE_PAIRING_WAIT}
  */
 public record SandboxTimeouts(
     Duration privilegedCommand,
@@ -94,7 +99,8 @@ public record SandboxTimeouts(
     Duration portKeeperStart,
     Duration shutdownWait,
     Duration sessionRootWait,
-    Duration abandonedSessionReclaim
+    Duration abandonedSessionReclaim,
+    Duration controlPlanePairingWait
 ) {
 
   /**
@@ -173,6 +179,12 @@ public record SandboxTimeouts(
   public static final Duration MINIMUM_ABANDONED_SESSION_RECLAIM = Duration.ofSeconds(3);
   /** The longest abandoned session reclaim bound a caller may set. */
   public static final Duration MAXIMUM_ABANDONED_SESSION_RECLAIM = Duration.ofSeconds(30);
+  /** The control-plane pairing wait used unless overridden, ten seconds. */
+  public static final Duration DEFAULT_CONTROL_PLANE_PAIRING_WAIT = Duration.ofSeconds(10);
+  /** The shortest control-plane pairing wait a caller may set. */
+  public static final Duration MINIMUM_CONTROL_PLANE_PAIRING_WAIT = Duration.ofSeconds(1);
+  /** The longest control-plane pairing wait a caller may set. */
+  public static final Duration MAXIMUM_CONTROL_PLANE_PAIRING_WAIT = Duration.ofMinutes(10);
   /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
   public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
   /**
@@ -210,6 +222,8 @@ public record SandboxTimeouts(
     sessionRootWait = within(sessionRootWait, "sessionRootWait", MINIMUM_SESSION_ROOT_WAIT, MAXIMUM_SESSION_ROOT_WAIT);
     abandonedSessionReclaim = within(abandonedSessionReclaim, "abandonedSessionReclaim", MINIMUM_ABANDONED_SESSION_RECLAIM,
         MAXIMUM_ABANDONED_SESSION_RECLAIM);
+    controlPlanePairingWait = within(controlPlanePairingWait, "controlPlanePairingWait", MINIMUM_CONTROL_PLANE_PAIRING_WAIT,
+        MAXIMUM_CONTROL_PLANE_PAIRING_WAIT);
   }
 
   /**
@@ -247,7 +261,8 @@ public record SandboxTimeouts(
         DEFAULT_PORT_KEEPER_START,
         DEFAULT_SHUTDOWN_WAIT,
         DEFAULT_SESSION_ROOT_WAIT,
-        DEFAULT_ABANDONED_SESSION_RECLAIM
+        DEFAULT_ABANDONED_SESSION_RECLAIM,
+        DEFAULT_CONTROL_PLANE_PAIRING_WAIT
     );
   }
 
@@ -273,7 +288,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -299,7 +315,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -325,7 +342,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -351,7 +369,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -377,7 +396,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -403,7 +423,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -429,7 +450,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -455,7 +477,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -481,7 +504,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -507,7 +531,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -533,7 +558,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -559,7 +585,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -585,7 +612,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -611,7 +639,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -637,7 +666,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -663,7 +693,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -689,7 +720,8 @@ public record SandboxTimeouts(
         timeout,
         shutdownWait,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -715,7 +747,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         timeout,
         sessionRootWait,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -741,7 +774,8 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         timeout,
-        abandonedSessionReclaim
+        abandonedSessionReclaim,
+        controlPlanePairingWait
     );
   }
 
@@ -767,6 +801,34 @@ public record SandboxTimeouts(
         portKeeperStart,
         shutdownWait,
         sessionRootWait,
+        timeout,
+        controlPlanePairingWait
+    );
+  }
+
+  /** Returns a copy with the control-plane pairing wait replaced. */
+  public SandboxTimeouts withControlPlanePairingWait(Duration timeout) {
+    return new SandboxTimeouts(
+        privilegedCommand,
+        privilegedOutputDrain,
+        gracefulShutdown,
+        controlPlaneRelayDrain,
+        bindGuardPollInterval,
+        bindGuardQueryTimeout,
+        bindGuardBlindLimit,
+        bindGuardLastUserWait,
+        bindGuardStillListeningWait,
+        bindGuardCloseWait,
+        payloadStart,
+        setupCeiling,
+        macOsProfileCheck,
+        diagnosticsStall,
+        portKeeperRelease,
+        portKeeperReleasePoll,
+        portKeeperStart,
+        shutdownWait,
+        sessionRootWait,
+        abandonedSessionReclaim,
         timeout
     );
   }

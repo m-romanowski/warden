@@ -184,13 +184,15 @@ public record FilesystemRule(
 
   /**
    * An {@code ALLOW_EXCEPTION} rule for the given access kinds - an allow that out-ranks the denies
-   * it overlaps. The target names one exact path: no wildcard anywhere in it, and no trailing
-   * {@code "/"}. Give back several paths with several rules.
+   * it overlaps. The target names one exact path, without a wildcard or a trailing {@code "/"}.
    *
-   * <p>An exception never reaches a directory, on either platform, whatever the path turns out to
-   * name - a directory's read is a disclosure of the paths inside it, which is what the overlapping
-   * deny is usually hiding. {@link AccessKind#EXTERNAL_DIRECTORY} is the exception to that and
-   * means what it always means, since addressing a directory is not listing it.
+   * <p>This session cannot rename, remove, replace or create a directory above that path, even under
+   * a write grant. A missing one in the caller's content is created outside the session. On Linux
+   * those in a filesystem the launch creates already exist.
+   *
+   * <p>An exception never reaches a directory, on either platform, because a directory's read
+   * discloses the paths inside it. {@link AccessKind#EXTERNAL_DIRECTORY} is the exception to that,
+   * since addressing a directory is not listing it.
    */
   public static FilesystemRule exception(RulePath target, String reason, AccessKind... kinds) {
     return new FilesystemRule(target, namedKinds(kinds), Decision.ALLOW_EXCEPTION, reason);

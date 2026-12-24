@@ -6,19 +6,69 @@ enforces something it does not. Each platform page carries the limits that belon
 
 ## A path blacklist cannot follow an inode
 
-**A second hard link to a denied file reads it out, on both platforms.** The deny covers a name, and
-the bytes come back through the other one. Why this is accepted rather
+**An existing second hard link to a denied file reads it out, on both platforms.** The deny covers
+a name, and the bytes come back through the other one. Why this is accepted rather
 than closed is in [decisions.md](decisions.md).
 
 > `AppArmorDenyEnforcementMatrixTest` and `SeatbeltDenyEnforcementMatrixTest`, row
 > `a second hard link beside the region`
 
 On Linux no allow warden emits carries AppArmor's link letter, for any access kinds a caller can
-name. On macOS the payload **can** make a hard link, and what is held is only that it cannot link
-onto a name a deny covers.
+name. On macOS the payload **can** make a hard link. It cannot link onto a
+name a deny covers, and it cannot link, clone or rename a read-denied file to a granted name, whether
+the deny is an exact path or a filename pattern such as `**/.env`. A deny of `WRITE` alone leaves the
+clone open: the payload may read that file, and the clone is a separate copy. Renaming the directory
+of a file denied by its name alone succeeds, and the file stays denied at its new place.
 
 > `grantsNoLinkPermissionForAnyAccessKindsTheCallerCanName` as profile text,
-> `refusesHardLinkingOntoTheNameItDenies`
+> `refusesHardLinkingOntoTheNameItDenies`,
+> `readDeniedFileNeverYieldsItsBytesThroughTheNameThePayloadGivesIt`,
+> `fileDeniedByItsNameAloneNeverYieldsItsBytesThroughNameThePatternDoesNotMatch`,
+> `macOsLinkAndClonePreserveTheDeniedFilesAccessAtAnException`
+
+## The directories above an exception
+
+The payload cannot rename, remove, replace or create a directory above an exception, whatever else
+the rules grant there. That has costs and leaves gaps:
+
+- **On Linux it cannot change their mode or owner either.** Archive extraction and tools that restore
+  directory modes can fail there.
+- **A missing directory in the caller's content stays missing** until a process outside the session
+  creates it, so `mkdir -p dist` fails there. Where `dist` exists, `rm -rf dist` empties it, leaves the
+  directory and exits 1, so `rm -rf dist && mkdir -p dist` and a script under `set -e` stop.
+- **On Linux a directory in a filesystem the launch creates already exists**, with mode 0755, in the
+  private root, `/tmp` and `/dev/shm` alike. A plain `mkdir` reports that, and `git clone` into it
+  finds it not empty. Where the sandbox root is spelled through a link, the directories of its resolved
+  name exist too, with nothing of the caller's in them.
+- **On Linux nothing can be created at or below a start directory that does not exist inside, if an
+  exception lies below it.** The same holds for a `HOME` that does not exist inside, where the start
+  directory does not either. The launch does not make such a directory, because bwrap would start the
+  payload in it, empty. Bind it, or start the payload in a directory that exists inside.
+- **On macOS `clonefile` of a directory above an exception is refused**, `cp -c` of a whole tree included.
+- **An exception naming the directory above another exception never matches.** Where a file stands at
+  that name it keeps its read. On Linux it cannot be written, removed or created again, on macOS it
+  cannot be created again.
+- **Another session is not bound by these locks.** One without the exception, before or during this
+  one, can replace the directory or what stands at its name, and so can a process outside the sandbox.
+  An exception names a path, not a file.
+- **A `WRITE` exception over the name above the caller's own deny gives that name away.** The payload
+  can put a symbolic link there, reads what a process outside the sandbox later writes through it, and
+  chooses what such a process reads through it. It takes a name that is missing or not a directory, and
+  one that is not also above an exception.
+- **The bytes of an excepted file are not fixed.** Writing them follows the caller's own `WRITE` grant.
+
+The launch reports a missing directory, the exceptions such a missing start directory costs, and an
+exception whose path is above another one, one event a directory, sixteen at most and then the number
+left out.
+
+> `missingCallerDirectoryIsReportedWithoutRefusingTheGeneratedException`,
+> `diagnosticsGroupExceptionsAndBoundTheNumberOfEvents`,
+> `exceptionWhosePathIsTheDirectoryAboveAnotherExceptionIsReported`,
+> `makesExceptionParentsInPrivateFilesystemsBeforeAnyCallerBind`,
+> `startDirectoryAndHomeThatNothingBindsAreLeftMissingWithWhatLiesBelowThem`. At the kernel on both
+> platforms: `ReadExceptionReplacementEnforcementTest`, `ExceptionAncestorEnforcementTest`,
+> `ExceptionAncestorRegressionEnforcementTest`, `AncestorLockStrengthEnforcementTest`. At the kernel on
+> Linux: `ExceptionAncestorNamespaceEnforcementTest`, `StartDirectoryEnforcementTest`
 
 ## Files the launching JVM writes about itself
 
@@ -199,14 +249,57 @@ macOS and not on Linux.
 > of `translatesGlobPatternsToRegexMissingThePathTheyDoNotCover`, which is the same construction one
 > literal segment deeper. No kernel test holds either half.
 
-## A bridged control plane answers a bounded number of requests
+## A bridged control plane holds a bounded number of callers at a time
 
-On Linux a session's control plane reaches the host over a fixed number of bridged connections, and
-the session stops answering after exactly that many requests. A caller who treats the control plane
-as a long-lived channel will find it silent part way through a session. The cause is open, see
-[network-egress.md](network-egress.md).
+On Linux a session's control plane reaches the payload over `SandboxLimits.controlPlaneConnections`
+bridged connections, 4 by default and 50 at most, which are used again after each caller, so the
+number of requests in a session is not limited. The number at a time is. The next caller waits for a
+free connection up to `SandboxTimeouts.controlPlanePairingWait`, 10 seconds by default, and is closed
+with no byte when none frees in that time.
 
-> `answersAsManyControlPlaneRequestsAsItHasBridgedConnectionsAndThenStops`
+A connection frees when the payload ends its side, not when the caller leaves. A caller that gives up
+on a payload that stays silent keeps its connection taken until the payload answers or closes, or for
+300 seconds, the bridge's idle timeout. Those 300 seconds count only once the payload listens. While it
+does not, the connection stays taken until it does, without a limit. As many such callers as the session
+has connections leave none for the next. The test holds the part up to the payload's answer. The 300
+seconds and the payload that does not listen are held by no test and no measurement. A connection also
+stays taken while its caller has not read the answer, because such a caller still holds threads and
+descriptors of the host.
+
+A payload can connect to the control socket itself. Such a connection counts against the same number, and
+no timeout ends it. A payload that keeps as many of them silent as the session has connections leaves its
+own control plane without a free one until it lets go or the session closes.
+
+A caller that connects and sends nothing for longer than the payload keeps an idle connection open
+gets the end of the stream and no byte: against a payload that closes idle connections after 2
+seconds, a caller pausing 2.5 seconds before its request gets the end at 2.5 seconds. Once the
+payload ends its sending side, the caller's direction stays open until the relay has read nothing
+from the caller for 500 milliseconds, and `SandboxTimeouts.controlPlaneRelayDrain`, 5 seconds by
+default, bounds the whole. One byte every 100 milliseconds for 3 seconds reaches the payload whole. A
+byte sent after 1 second of silence does not.
+
+Closing the session gives the exchanges still running up to `SandboxTimeouts.controlPlaneRelayDrain`,
+to hand over what the payload sent before it ended. A caller too slow for the relay to hand it the
+rest by then is cut with a reset, so it does not read a normal end after a part of the answer. Where
+the relay had handed everything to the kernel, the caller reads the whole answer and the normal end,
+also later. The relay's threads are daemon threads, so a host that exits after the close ends such an
+exchange at once. Bytes the bridge had not passed out of the sandbox when it ended are lost, and no
+test holds that part. See [network-egress.md](network-egress.md).
+
+> `asManyCallersAsTheSessionIsGivenAreServedAtOnceAndTheNextOneWaitsAndGetsItsTurn`,
+> `callersThatGaveUpOnSilentConnectionsOfThePayloadHoldNoMoreThanTheReservedShareUntilItLetsGo`,
+> `callersThatHaveNotReadTheirAnswerKeepTheirConnectionFromTheNextUntilTheyHave`,
+> `answersEverySequentialControlPlaneRequestPastItsBridgedConnections`,
+> `keptAliveCallersHoldEveryBridgedConnectionOnlyUntilTheyClose`,
+> `callersThatGaveUpKeepTheirBridgedConnectionsUntilTheSilentPayloadAnswers`,
+> `callerThatPausesLongerThanThePayloadIdleBeforeItsFirstByteGetsNoByte`,
+> `whatTheCallerSendsShortlyAfterThePayloadEndedItsSideReachesThePayload`,
+> `whatTheCallerKeepsSendingAfterThePayloadEndedItsSideReachesThePayloadWhole`,
+> `whatTheCallerSendsOneSecondAfterThePayloadEndedItsSideNeverReachesThePayload`,
+> `lastAnswerThroughTheBridgeReachesaSlowCallerWholeWhenTheHostClosesAtOnce`,
+> `callerCutAtTheDrainReadsaResetAndNotTheEndOfItsAnswer`,
+> `answerHandedOverBeforeTheDrainArrivesWholeAndEndsNormallyForaCallerThatReadsAfterIt`,
+> `callerThatStoppedReadingIsCutAtTheDrainAndTheCloseDoesNotWaitForIt`
 
 ## The list of primitives is not closed
 
@@ -222,9 +315,12 @@ primitive nobody has found passes it, and so does a shape outside that alphabet 
 
 Each one is a behaviour a reader could reasonably assume is held. None is.
 
-- **That the payload cannot make a hard link on Linux.** Only the profile text is held, and the
-  included abstractions are not read by that test. A test would `ln` a granted file to a granted
-  name and assert the refusal, with a copy as the control.
+- **That the payload cannot make any hard link on Linux.** Three Linux runs refused hard links
+  from a read-denied file and a granted neighbour, both in the workspace and in another granted
+  directory on the same mount. Linking the denied file succeeded outside the sandbox, and creating a
+  directory succeeded inside. The granted neighbour was not linked outside. These rows do not
+  isolate AppArmor from bwrap, have no audit record, and do not cover a directory bound by its own
+  mount.
 - **A link planted after the launch by a process outside the sandbox.** Nothing closes it, and no
   test shows it.
 - **Any lock behaviour on macOS.** `flock(1)` does not ship there, so the lock probe has no live
@@ -242,6 +338,3 @@ Each one is a behaviour a reader could reasonably assume is held. None is.
 - **What the derived lock costs at the kernel.** The `w` it carries at the file's name reads as
   refusing writing, renaming and deleting the file. A test would deny a subtree through a link to a
   regular file and assert, on both kernels, which of the three the payload is refused.
-- **On macOS, that a read deny on a file refuses making a hard link from it.** Every link step of the
-  matrix plants onto a denied name, never from one. A test would `ln` a read-denied file to a granted
-  name and read it there.

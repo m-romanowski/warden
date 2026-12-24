@@ -72,7 +72,8 @@ final class ProxyBudgetLedger {
     if (neededDescriptors > leftDescriptors || threadsSpent) {
       String threadsLeft = leftThreads.isPresent() ? String.valueOf(leftThreads.getAsLong()) : "unbounded";
       throw new SandboxEstablishmentException("the proxy budget for sandbox sessions is spent: " + need + ", " + leftDescriptors
-          + " and " + threadsLeft + " remain. Lower SandboxLimits.proxyConnections or SandboxLimits.proxyThreads, or close a session");
+          + " and " + threadsLeft + " remain. Lower SandboxLimits.proxyConnections, SandboxLimits.proxyThreads or, on Linux,"
+          + " SandboxLimits.controlPlaneConnections, or close a session");
     }
   }
 }

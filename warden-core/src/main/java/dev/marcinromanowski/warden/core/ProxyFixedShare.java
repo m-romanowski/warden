@@ -1,22 +1,18 @@
 package dev.marcinromanowski.warden.core;
 
-enum ProxyFixedShare {
-  MAC_OS(26, 6),
-  LINUX(72, 12);
+record ProxyFixedShare(long descriptors, long threads) {
 
-  private final long descriptors;
-  private final long threads;
+  static final ProxyFixedShare MAC_OS = new ProxyFixedShare(26, 6);
 
-  ProxyFixedShare(long descriptors, long threads) {
-    this.descriptors = descriptors;
-    this.threads = threads;
-  }
+  private static final long LINUX_DESCRIPTORS = 64;
+  private static final long LINUX_THREADS = 5;
+  private static final long DESCRIPTORS_PER_CONTROL_PLANE_CONNECTION = 2;
+  private static final long THREADS_PER_CONTROL_PLANE_CONNECTION = 2;
 
-  long descriptors() {
-    return descriptors;
-  }
-
-  long threads() {
-    return threads;
+  static ProxyFixedShare onLinux(int controlPlaneConnections) {
+    return new ProxyFixedShare(
+        LINUX_DESCRIPTORS + DESCRIPTORS_PER_CONTROL_PLANE_CONNECTION * controlPlaneConnections,
+        LINUX_THREADS + THREADS_PER_CONTROL_PLANE_CONNECTION * controlPlaneConnections
+    );
   }
 }

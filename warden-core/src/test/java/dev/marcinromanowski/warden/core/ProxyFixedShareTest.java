@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assumptions.assumeThat;
 
 import com.sun.management.UnixOperatingSystemMXBean;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.List;
@@ -12,6 +13,9 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ProxyFixedShareTest {
 
@@ -23,8 +27,8 @@ class ProxyFixedShareTest {
   private static final int SCHEDULERS = 2;
   private static final int PAYLOAD_REAPERS = 1;
   private static final int RELAY_ACCEPT_THREADS = 1;
+  private static final int RELAY_PAIRING_THREADS = 1;
   private static final int RELAY_THREADS_PER_CONNECTION = 2;
-  private static final int CONTROL_PLANE_CONNECTIONS_COVERED = 4;
   private static final long SETTLE_MILLIS = 300;
   private static final List<String> WAITS = List.of("/bin/sleep", "30");
 
@@ -40,12 +44,22 @@ class ProxyFixedShareTest {
             + bindGuardPeak);
   }
 
-  @Test
-  void addsUpTheLinuxThreadShareFromItsParts() {
-    int relay = RELAY_ACCEPT_THREADS + RELAY_THREADS_PER_CONNECTION * CONTROL_PLANE_CONNECTIONS_COVERED;
+  @ParameterizedTest
+  @ValueSource(ints = {SandboxLimits.MIN_CONTROL_PLANE_CONNECTIONS, SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS,
+      SandboxLimits.MAX_CONTROL_PLANE_CONNECTIONS})
+  void addsUpTheLinuxThreadShareFromItsParts(int connections) {
+    int relay = RELAY_ACCEPT_THREADS + RELAY_PAIRING_THREADS + RELAY_THREADS_PER_CONNECTION * connections;
 
-    assertThat(ProxyFixedShare.LINUX.threads())
+    assertThat(ProxyFixedShare.onLinux(connections)
+        .threads())
         .isEqualTo((long) SCHEDULERS + PAYLOAD_REAPERS + relay);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1, 66, 7", "4, 72, 13", "20, 104, 45", "50, 164, 105"})
+  void growsTheLinuxShareByTwoDescriptorsAndTwoThreadsForEveryControlPlaneConnection(int connections, long descriptors, long threads) {
+    assertThat(ProxyFixedShare.onLinux(connections))
+        .isEqualTo(new ProxyFixedShare(descriptors, threads));
   }
 
   @Test

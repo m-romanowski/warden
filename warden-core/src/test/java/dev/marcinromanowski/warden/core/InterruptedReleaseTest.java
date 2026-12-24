@@ -20,12 +20,14 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.eclipse.jetty.server.Server;
+import org.eclipse.jetty.util.thread.QueuedThreadPool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,17 +67,24 @@ class InterruptedReleaseTest {
   }
 
   @Test
-  void proxyClosedOnAnInterruptedThreadStopsReportsAndKeepsTheStatus() {
-    long threadsBefore = ListeningPorts.jettyPoolThreads();
+  void proxyClosedOnAnInterruptedThreadStopsReportsAndKeepsTheStatus() throws Exception {
+    final Set<String> poolsBefore = JettyPoolThreads.names();
+    Server server = SandboxProxyServer.newServer();
+    QueuedThreadPool pool = (QueuedThreadPool) server.getThreadPool();
+    String ownPool = pool.getName() + "-";
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
-        "test", reported::add);
+        "test", reported::add, ReportedResolver.of((host, port, context, promise) -> promise.failed(new IOException("no lookup"))),
+        server);
+    List<Thread> ownThreads = JettyPoolThreads.liveIn(Set.of(ownPool));
+    assertThat(ownThreads)
+        .isNotEmpty();
     int port = proxy.port();
     Thread.currentThread()
         .interrupt();
 
     long begun = System.nanoTime();
     Throwable thrown = catchThrowable(proxy::close);
-    Duration took = Duration.ofNanos(System.nanoTime() - begun);
+    final Duration took = Duration.ofNanos(System.nanoTime() - begun);
 
     assertThat(Thread.interrupted())
         .isTrue();
@@ -85,8 +94,11 @@ class InterruptedReleaseTest {
         .contains("proxy stopped port=" + port);
     assertThat(listening(port))
         .isFalse();
-    assertThat(ListeningPorts.jettyPoolThreads())
-        .isEqualTo(threadsBefore);
+    Set<String> ownPools = JettyPoolThreads.startedSince(poolsBefore);
+    ownPools.add(ownPool);
+    JettyPoolThreads.join(ownPools, ownThreads);
+    assertThat(JettyPoolThreads.liveIn(ownPools))
+        .isEmpty();
     assertThat(took)
         .isLessThan(NO_DEARER_THAN_AN_UNINTERRUPTED_CLOSE);
   }
@@ -176,7 +188,7 @@ class InterruptedReleaseTest {
 
   private static void launchKeepsTheStatusAndLeavesNoListener(ThrowingCallable launch) throws Exception {
     final List<String> listenersBefore = ListeningPorts.ofThisJvm();
-    long threadsBefore = ListeningPorts.jettyPoolThreads();
+    final Set<String> poolsBefore = JettyPoolThreads.names();
     Thread.currentThread()
         .interrupt();
 
@@ -189,8 +201,10 @@ class InterruptedReleaseTest {
         .hasMessageNotContaining("warden.processStart=refuse");
     assertThat(ListeningPorts.ofThisJvm())
         .isEqualTo(listenersBefore);
-    assertThat(ListeningPorts.jettyPoolThreads())
-        .isEqualTo(threadsBefore);
+    Set<String> ownPools = JettyPoolThreads.startedSince(poolsBefore);
+    JettyPoolThreads.join(ownPools, List.of());
+    assertThat(JettyPoolThreads.liveIn(ownPools))
+        .isEmpty();
   }
 
   private Process sleeping() throws IOException {

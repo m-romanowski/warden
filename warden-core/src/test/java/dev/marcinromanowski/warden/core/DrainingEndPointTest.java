@@ -60,6 +60,7 @@ class DrainingEndPointTest {
   private final AtomicInteger closes = new AtomicInteger();
   private final AtomicInteger shutdowns = new AtomicInteger();
   private final AtomicInteger fills = new AtomicInteger();
+  private final AtomicReference<Runnable> afterTheFirstQuestion = new AtomicReference<>(() -> {});
   private final AtomicReference<Callback> writing = new AtomicReference<>();
   private final AtomicReference<Callback> fillInterest = new AtomicReference<>();
   private final AtomicReference<Connection> connection = new AtomicReference<>();
@@ -80,6 +81,12 @@ class DrainingEndPointTest {
           case "getConnection" -> {
             return connection.get();
           }
+          case "isFillInterested" -> {
+            return answered(fillInterest.get() != null);
+          }
+          case "isOutputShutdown" -> {
+            return answered(shutdowns.get() > 0);
+          }
           case "fill" -> {
             fills.incrementAndGet();
             return 0;
@@ -95,8 +102,82 @@ class DrainingEndPointTest {
       inner, Runnable::run, WrappedEndPoints.STARTED, new Utf8HostRequestStream(8192, HttpCompliance.RFC9110)
   );
 
+  private boolean answered(boolean state) {
+    afterTheFirstQuestion.getAndSet(() -> {})
+        .run();
+    return state;
+  }
+
   private void answering() {
     connection.set(new HttpConnection(new HttpConfiguration(), new ServerConnector(new Server()), inner));
+  }
+
+  @Test
+  void reportsTheConnectionsOwnFillInterestBeforeAnyDrain() {
+    endPoint.fillInterested(Callback.NOOP);
+
+    assertThat(inner.isFillInterested())
+        .isTrue();
+    assertThat(endPoint.isFillInterested())
+        .isTrue();
+  }
+
+  @Test
+  void neverReportsTheDrainsFillInterestAsTheConnectionsOwn() {
+    answering();
+
+    endPoint.close(null);
+
+    assertThat(fillInterest.get())
+        .isInstanceOf(InputDrain.class);
+    assertThat(inner.isFillInterested())
+        .isTrue();
+    assertThat(endPoint.isFillInterested())
+        .isFalse();
+  }
+
+  @Test
+  void neverReportsTheConnectionsOwnFillInterestOnceTheOutputIsShutWithoutaDrain() {
+    endPoint.fillInterested(Callback.NOOP);
+
+    endPoint.shutdownOutput();
+
+    assertThat(endPoint.draining())
+        .isNull();
+    assertThat(inner.isFillInterested())
+        .isTrue();
+    assertThat(endPoint.isFillInterested())
+        .isFalse();
+  }
+
+  @Test
+  void neverReportsTheConnectionsOwnFillInterestOnceaDrainStarts() {
+    answering();
+    endPoint.fillInterested(Callback.NOOP);
+    Callback registered = fillInterest.get();
+
+    endPoint.close(null);
+
+    assertThat(fillInterest.get())
+        .isSameAs(registered)
+        .isNotInstanceOf(InputDrain.class);
+    assertThat(inner.isFillInterested())
+        .isTrue();
+    assertThat(endPoint.isFillInterested())
+        .isFalse();
+  }
+
+  @Test
+  void neverReportsTheDrainsFillInterestWhenTheDrainStartsBetweenItsTwoQuestions() {
+    answering();
+    afterTheFirstQuestion.set(() -> endPoint.close(null));
+
+    boolean reported = endPoint.isFillInterested();
+
+    assertThat(fillInterest.get())
+        .isInstanceOf(InputDrain.class);
+    assertThat(reported)
+        .isFalse();
   }
 
   @Test

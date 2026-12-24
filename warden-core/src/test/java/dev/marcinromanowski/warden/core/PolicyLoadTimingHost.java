@@ -5,7 +5,6 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -38,12 +37,12 @@ final class PolicyLoadTimingHost implements BwrapLaunchHost {
       SandboxLaunchRequest request,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints,
+      SpellingExpansion expansion,
       Path sudo
   ) {
     long start = System.nanoTime();
     try {
-      kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
+      kernel.loadPolicy(request, names, sessionPaths, expansion, sudo);
     } finally {
       loads.add(Duration.ofNanos(System.nanoTime() - start));
     }

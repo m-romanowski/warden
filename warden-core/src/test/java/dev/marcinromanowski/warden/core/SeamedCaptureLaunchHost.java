@@ -5,7 +5,6 @@ import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
@@ -148,11 +147,11 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
       SandboxLaunchRequest request,
       AppArmorSessionProfileNames names,
       BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints,
+      SpellingExpansion expansion,
       Path sudo
   ) {
     beforeLoad.run();
-    kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
+    kernel.loadPolicy(request, names, sessionPaths, expansion, sudo);
   }
 
   @Override

@@ -11,6 +11,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,6 +24,7 @@ final class AppArmorProfileGenerator {
   private static final String INCLUDE_KEYWORD = "include";
   private static final String TUNABLES_INCLUDE = "#include <tunables/global>\n\n";
   private static final int EXCEPTION_PRIORITY = 1;
+  private static final int ANCESTOR_PRIORITY = EXCEPTION_PRIORITY + 1;
 
   static final String BWRAP_BRIDGE_DIRECTORY = "/tmp/warden-sandbox-bridge";
 
@@ -103,15 +105,25 @@ final class AppArmorProfileGenerator {
       Optional<String> stackedLabel,
       Set<Path> namespaceMountPoints
   ) {
-    final String requiredName = Preconditions.nonBlank(profileName, "profileName");
-    Optional<BwrapSessionPaths> requiredSessionPaths = Preconditions.nonNull(sessionPaths, "sessionPaths");
-    SpellingExpansion expansion = ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(
+    return sessionProfileBody(profileName, ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(
         List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules")),
         Preconditions.nonNull(namespaceMountPoints, "namespaceMountPoints")
-    );
+    ), sessionPaths, stackedLabel, namespaceMountPoints);
+  }
+
+  static String sessionProfileBody(
+      String profileName,
+      SpellingExpansion expansion,
+      Optional<BwrapSessionPaths> sessionPaths,
+      Optional<String> stackedLabel,
+      Set<Path> namespaceMountPoints
+  ) {
+    final String requiredName = Preconditions.nonBlank(profileName, "profileName");
+    Optional<BwrapSessionPaths> requiredSessionPaths = Preconditions.nonNull(sessionPaths, "sessionPaths");
     List<FilesystemRule> requiredRules = expansion.all();
     requireNoAllowWardensOwnDeniesSubtractFrom(requiredRules);
-    requireNoDenyOverReservedPaths(requiredRules, requiredSessionPaths);
+    List<AncestorLock> locks = AncestorLock.of(expansion);
+    requireNoDenyOverReservedPaths(requiredRules, locks, requiredSessionPaths);
     if (requiredSessionPaths.isPresent()) {
       requireEveryExceptionNamesSomethingThisLaunchBinds(requiredRules, namespaceMountPoints);
     }
@@ -123,7 +135,7 @@ final class AppArmorProfileGenerator {
       appendRuleClause(profile, rule);
     }
     appendTreeRootListingClauses(profile, requiredRules);
-    appendPinnedAncestorClauses(profile, requiredRules);
+    appendPinnedAncestorClauses(profile, locks);
     appendDeniedNameWriteClauses(profile, requiredRules);
     return profile.toString();
   }
@@ -358,6 +370,7 @@ final class AppArmorProfileGenerator {
 
   private static void requireNoDenyOverReservedPaths(
       List<FilesystemRule> rules,
+      List<AncestorLock> locks,
       Optional<BwrapSessionPaths> sessionPaths
   ) {
     if (sessionPaths.isEmpty()) {
@@ -365,6 +378,13 @@ final class AppArmorProfileGenerator {
     }
     List<Path> reserved = sessionPaths.get()
         .all();
+    Map<FilesystemRule, List<String>> locksByRule = new HashMap<>();
+    for (AncestorLock lock : locks) {
+      for (FilesystemRule rule : lock.pinnedBy()) {
+        locksByRule.computeIfAbsent(rule, _ -> new ArrayList<>())
+            .addAll(spellings(lock));
+      }
+    }
     for (FilesystemRule rule : rules) {
       if (!outRanksWardensOwnClauses(rule)) {
         continue;
@@ -376,13 +396,7 @@ final class AppArmorProfileGenerator {
             .map(AppArmorProfileGenerator::directoryOnlySpelling)
             .ifPresent(patterns::add);
       }
-      for (RulePath ancestor : rule.target()
-          .pinnedAncestorDirectories()) {
-        patterns.add(directoryOnlySpelling(ancestor));
-        if (ancestor.namesOneExactPath()) {
-          patterns.add(AppArmorGlobTranslator.toAppArmorPattern(ancestor));
-        }
-      }
+      patterns.addAll(locksByRule.getOrDefault(rule, List.of()));
       for (String pattern : patterns) {
         for (Path reservedPath : reserved) {
           if (matches(pattern, reservedPath.toString())) {
@@ -482,26 +496,26 @@ final class AppArmorProfileGenerator {
                 .contains(AccessKind.EXTERNAL_DIRECTORY));
   }
 
-  private static void appendPinnedAncestorClauses(StringBuilder profile, List<FilesystemRule> rules) {
+  private static void appendPinnedAncestorClauses(StringBuilder profile, List<AncestorLock> locks) {
     Map<String, String> emitted = new LinkedHashMap<>();
-    for (FilesystemRule rule : rules) {
-      if (effectiveDecisionIsAllow(rule.decision())) {
-        continue;
-      }
-      String reason = requireInertReason(rule.reason());
-      for (RulePath ancestor : rule.target()
-          .pinnedAncestorDirectories()) {
-        emitted.putIfAbsent(directoryOnlySpelling(ancestor), reason);
-        if (ancestor.namesOneExactPath()) {
-          emitted.putIfAbsent(AppArmorGlobTranslator.toAppArmorPattern(ancestor), reason);
-        }
+    for (AncestorLock lock : locks) {
+      String deny = lock.isAboveAnException() ? "  priority=" + ANCESTOR_PRIORITY + " deny " : "  deny ";
+      String reason = requireInertReason(lock.refusal()
+          .reason());
+      for (String spelling : spellings(lock)) {
+        emitted.putIfAbsent(deny + spelling, reason);
       }
     }
-    emitted.forEach((ancestor, reason) -> profile.append("  deny ")
-        .append(ancestor)
+    emitted.forEach((clause, reason) -> profile.append(clause)
         .append(" w, # ")
         .append(reason)
         .append('\n'));
+  }
+
+  private static List<String> spellings(AncestorLock lock) {
+    String directoryOnly = directoryOnlySpelling(lock.directory());
+    return lock.directory()
+        .namesOneExactPath() ? List.of(directoryOnly, AppArmorGlobTranslator.toAppArmorPattern(lock.directory())) : List.of(directoryOnly);
   }
 
   private static List<AppArmorRuleSpelling> spellings(FilesystemRule rule, String mode, boolean isAllow) {

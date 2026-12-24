@@ -2,14 +2,20 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.MountAccess;
 import dev.marcinromanowski.warden.api.PathMount;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 final class BwrapArgvGenerator {
@@ -22,6 +28,8 @@ final class BwrapArgvGenerator {
       new NamespaceOwnedPath("--tmpfs", "/tmp")
   );
   private static final List<Path> RESERVED_PATHS = reservedPaths();
+  private static final Path JVM_DIRECTORY = Path.of("/proc/self/cwd");
+  private static final Set<Path> MADE_BY_BWRAP = Set.of(Path.of("/tmp"), Path.of("/dev/shm"));
 
   private BwrapArgvGenerator() {
   }
@@ -37,6 +45,104 @@ final class BwrapArgvGenerator {
     }
     result.addAll(separator, List.of("--tmpfs", "/dev/pts", "--ro-bind", "/dev/null", "/dev/pts/ptmx"));
     return result;
+  }
+
+  static List<String> withPreparedDirectories(List<String> command, List<Path> directories) {
+    List<String> result = new ArrayList<>(command);
+    int firstCallerBind = result.indexOf("--bind");
+    for (Path directory : directories.reversed()) {
+      result.addAll(firstCallerBind, List.of("--perms", "0755", "--dir", directory.toString()));
+    }
+    return result;
+  }
+
+  static List<Path> directoriesToPrepare(List<AncestorLock> locks, Path sandboxRoot, List<PathMount> pathMounts) {
+    return locks.stream()
+        .filter(AncestorLock::isAboveAnException)
+        .map(lock -> lock.directory()
+            .onlyPathNamed())
+        .filter(directory -> isOnPrivateFilesystem(directory, sandboxRoot, pathMounts) && !MADE_BY_BWRAP.contains(directory))
+        .distinct()
+        .toList();
+  }
+
+  static List<Path> withoutMissingStartDirectories(List<Path> directories, SandboxLaunchRequest request) {
+    if (directories.isEmpty()) {
+      return directories;
+    }
+    List<Path> missing = missingStartDirectories(request);
+    return directories.stream()
+        .filter(directory -> missing.stream()
+            .noneMatch(directory::startsWith))
+        .toList();
+  }
+
+  private static List<Path> missingStartDirectories(SandboxLaunchRequest request) {
+    Set<Path> mounted = BwrapSandboxedProcessLauncher.namespaceMountPoints(request);
+    Predicate<Path> isMissing = directory -> !MADE_BY_BWRAP.contains(directory)
+        && !hasHostContentAt(directory, request.sandboxRoot(), request.pathMounts())
+        && mounted.stream()
+            .noneMatch(mount -> mount.startsWith(directory));
+    Map<String, String> environment = request.environmentVariables();
+    Optional<Path> start = startDirectoryOf(request.workingDirectory());
+    List<Path> missing = new ArrayList<>();
+    start.filter(isMissing)
+        .ifPresent(missing::add);
+    pathIn(environment.get("PWD"))
+        .filter(isMissing)
+        .ifPresent(missing::add);
+    if (start.isEmpty() || !missing.isEmpty()) {
+      pathIn(environment.getOrDefault("HOME", System.getenv("HOME")))
+          .map(home -> nameInside(home, mounted))
+          .filter(isMissing)
+          .ifPresent(missing::add);
+    }
+    return missing;
+  }
+
+  private static Optional<Path> startDirectoryOf(File named) {
+    try {
+      Path directory = named != null && named.isAbsolute() ? named.toPath() : Files.readSymbolicLink(JVM_DIRECTORY);
+      return Optional.of(named == null ? directory : directory.resolve(named.toPath())
+          .toRealPath());
+    } catch (IOException | InvalidPathException unreadable) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<Path> pathIn(String value) {
+    try {
+      return Optional.ofNullable(value)
+          .map(name -> Path.of("/")
+              .resolve(name)
+              .normalize());
+    } catch (InvalidPathException noPath) {
+      return Optional.empty();
+    }
+  }
+
+  private static Path nameInside(Path spelled, Set<Path> mounted) {
+    try {
+      return ResolvedDenySpellings.asTheKernelNamesIt(spelled, mounted);
+    } catch (UnresolvableTarget leadsNowhere) {
+      return spelled;
+    }
+  }
+
+  static boolean hasHostContentAt(Path directory, Path sandboxRoot, List<PathMount> pathMounts) {
+    return directory.startsWith(sandboxRoot)
+        || pathMounts.stream()
+            .anyMatch(mount -> directory.startsWith(mount.path()))
+        || bootstrapPaths()
+            .stream()
+            .anyMatch(bootstrap -> directory.startsWith(bootstrap)
+                && (Files.exists(bootstrap) || mirroredAsTheHostsLink(bootstrap)));
+  }
+
+  static boolean isOnPrivateFilesystem(Path directory, Path sandboxRoot, List<PathMount> pathMounts) {
+    return !hasHostContentAt(directory, sandboxRoot, pathMounts)
+        && !directory.startsWith(Path.of("/proc"))
+        && (!directory.startsWith(Path.of("/dev")) || directory.startsWith(Path.of("/dev/shm")));
   }
 
   static Set<Path> pathsThisBootstrapMountsOver() {

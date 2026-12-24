@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -76,11 +77,12 @@ class LinuxLaunchReservationEnforcementTest {
 
   private static String expected(String refusal) {
     return refusal + ", held reserved " + ProxyBudgetLedger.descriptorsFor(SandboxLimits.DEFAULT_PROXY_CONNECTIONS,
-        ProxyFixedShare.LINUX, 0) + " accepting more threads, after reserved 0 0 not accepting same threads";
+        ProxyFixedShare.onLinux(SandboxLimits.DEFAULT_CONTROL_PLANE_CONNECTIONS), 0)
+        + " accepting more threads, after reserved 0 0 not accepting no threads left";
   }
 
-  private String refusedAtTheBound() throws IOException {
-    long threadsBefore = ListeningPorts.jettyPoolThreads();
+  private String refusedAtTheBound() throws Exception {
+    Set<String> poolsBefore = JettyPoolThreads.names();
     List<Path> sockets = new CopyOnWriteArrayList<>();
     List<String> held = new CopyOnWriteArrayList<>();
     AtomicBoolean seamed = new AtomicBoolean();
@@ -96,7 +98,7 @@ class LinuxLaunchReservationEnforcementTest {
             descriptors[1] = command > 0 ? (int) PIDFDS.open(command) : -1;
             sent(descriptors[0], SIGSTOP);
             sent(descriptors[1], SIGSTOP);
-            held.add(held(sockets, threadsBefore));
+            held.add(held(sockets, poolsBefore));
           }
           return real.read(file);
         });
@@ -107,23 +109,23 @@ class LinuxLaunchReservationEnforcementTest {
         PIDFDS.close(descriptor);
       }
     }
-    return outcome + ", held " + String.join("|", held) + ", after " + after(sockets, threadsBefore);
+    return outcome + ", held " + String.join("|", held) + ", after " + after(sockets, poolsBefore);
   }
 
-  private String refusedAtTheByte() throws IOException {
-    long threadsBefore = ListeningPorts.jettyPoolThreads();
+  private String refusedAtTheByte() throws Exception {
+    Set<String> poolsBefore = JettyPoolThreads.names();
     List<Path> sockets = new CopyOnWriteArrayList<>();
     List<String> held = new CopyOnWriteArrayList<>();
     SeamedCaptureLaunchHost[] host = new SeamedCaptureLaunchHost[1];
     host[0] = SeamedCaptureLaunchHost.after(outer -> {
-      held.add(held(sockets, threadsBefore));
+      held.add(held(sockets, poolsBefore));
       outer.destroyForcibly();
       awaitEnd(outer);
       awaitGone(host[0].initPid());
     });
     String outcome = outcome(host[0], sockets, request(SandboxTimeouts.DEFAULT_PAYLOAD_START), "writing the byte that lets the"
         + " payload go", "refused at the byte");
-    return outcome + ", held " + String.join("|", held) + ", after " + after(sockets, threadsBefore);
+    return outcome + ", held " + String.join("|", held) + ", after " + after(sockets, poolsBefore);
   }
 
   private String outcome(BwrapLaunchHost host, List<Path> sockets, SandboxLaunchRequest request, String refusal, String named) {
@@ -142,15 +144,18 @@ class LinuxLaunchReservationEnforcementTest {
     }
   }
 
-  private String held(List<Path> sockets, long threadsBefore) {
+  private String held(List<Path> sockets, Set<String> poolsBefore) {
     return "reserved " + ledger.reservedDescriptors() + (sockets.size() == 1 && accepts(sockets.getFirst()) ? " accepting"
-        : " not accepting") + (ListeningPorts.jettyPoolThreads() > threadsBefore ? " more threads" : " no more threads");
+        : " not accepting") + (JettyPoolThreads.startedSince(poolsBefore)
+        .isEmpty() ? " no more threads" : " more threads");
   }
 
-  private String after(List<Path> sockets, long threadsBefore) {
+  private String after(List<Path> sockets, Set<String> poolsBefore) throws InterruptedException {
+    Set<String> ownPools = JettyPoolThreads.startedSince(poolsBefore);
+    JettyPoolThreads.join(ownPools, List.of());
+    List<Thread> left = JettyPoolThreads.liveIn(ownPools);
     return "reserved " + ledger.reservedDescriptors() + " " + ledger.reservedThreads() + (sockets.size() == 1 && !accepts(
-        sockets.getFirst()) ? " not accepting" : " accepting") + (ListeningPorts.jettyPoolThreads() == threadsBefore ? " same threads"
-        : " threads " + threadsBefore + " then " + ListeningPorts.jettyPoolThreads());
+        sockets.getFirst()) ? " not accepting" : " accepting") + (left.isEmpty() ? " no threads left" : " threads left " + left);
   }
 
   private SandboxLaunchRequest request(Duration payloadStart) throws IOException {

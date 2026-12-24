@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
@@ -81,6 +82,13 @@ class SandboxProxyServerStartTest {
     return SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(), "test", diagnostics);
   }
 
+  private static void assertNoThreadOfPoolStartedSince(Set<String> poolsBefore) throws InterruptedException {
+    Set<String> ownPools = JettyPoolThreads.startedSince(poolsBefore);
+    JettyPoolThreads.join(ownPools, List.of());
+    assertThat(JettyPoolThreads.liveIn(ownPools))
+        .isEmpty();
+  }
+
   private static boolean listening(int port) {
     try (Socket probe = new Socket(InetAddress.getLoopbackAddress(), port)) {
       return probe.isConnected();
@@ -90,9 +98,9 @@ class SandboxProxyServerStartTest {
   }
 
   @Test
-  void startWhoseUnixSocketConnectorFailsLeavesNoListenerAndNoJettyThreadBehind() throws IOException {
+  void startWhoseUnixSocketConnectorFailsLeavesNoListenerAndNoJettyThreadBehind() throws Exception {
     List<String> before = ListeningPorts.ofThisJvm();
-    long threadsBefore = ListeningPorts.jettyPoolThreads();
+    Set<String> poolsBefore = JettyPoolThreads.names();
 
     Throwable thrown = catchThrowable(() -> SandboxProxyServer.startOnUnixSocket(Path.of("/nonexistent-warden-proxy/proxy.sock"),
         List.of(), Optional.empty(), "test",
@@ -102,8 +110,7 @@ class SandboxProxyServerStartTest {
         .isNotNull();
     assertThat(ListeningPorts.ofThisJvm())
         .isEqualTo(before);
-    assertThat(ListeningPorts.jettyPoolThreads())
-        .isEqualTo(threadsBefore);
+    assertNoThreadOfPoolStartedSince(poolsBefore);
   }
 
   @Test
@@ -149,9 +156,9 @@ class SandboxProxyServerStartTest {
   }
 
   @Test
-  void startWhoseUnixSocketConnectorFailsWithAnErrorLeavesNoListenerAndNoJettyThreadBehind() throws IOException {
+  void startWhoseUnixSocketConnectorFailsWithAnErrorLeavesNoListenerAndNoJettyThreadBehind() throws Exception {
     List<String> before = ListeningPorts.ofThisJvm();
-    long threadsBefore = ListeningPorts.jettyPoolThreads();
+    Set<String> poolsBefore = JettyPoolThreads.names();
     StubError failure = new StubError();
 
     Throwable thrown = catchThrowable(() -> SandboxProxyServer.startOnUnixSocket(FailingPaths.failingWith(failure), List.of(),
@@ -162,8 +169,7 @@ class SandboxProxyServerStartTest {
         .isSameAs(failure);
     assertThat(ListeningPorts.ofThisJvm())
         .isEqualTo(before);
-    assertThat(ListeningPorts.jettyPoolThreads())
-        .isEqualTo(threadsBefore);
+    assertNoThreadOfPoolStartedSince(poolsBefore);
   }
 
   @Test

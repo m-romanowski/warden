@@ -8,7 +8,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,8 +75,8 @@ final class AbandonedStartHost implements BwrapLaunchHost {
 
   @Override
   public void loadPolicy(SandboxLaunchRequest request, AppArmorSessionProfileNames names, BwrapSessionPaths sessionPaths,
-      Set<Path> namespaceMountPoints, Path sudo) {
-    kernel.loadPolicy(request, names, sessionPaths, namespaceMountPoints, sudo);
+      SpellingExpansion expansion, Path sudo) {
+    kernel.loadPolicy(request, names, sessionPaths, expansion, sudo);
   }
 
   @Override
