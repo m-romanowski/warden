@@ -19,7 +19,7 @@ final class AppArmorSessionPolicy {
   static final Path POLICY_DIRECTORY = Path.of("/var/lib/warden/policy");
 
   private static final Path PROCESS_SELF = Path.of("/proc/self");
-  private static final List<String> POLICY_HELPER_CONTRACTS = List.of("5");
+  private static final List<String> POLICY_HELPER_CONTRACTS = List.of("7");
   private static final String CONTRACT_MARKER = "warden-policy-helper-contract:";
   private static final int CONTRACT_SEARCH_LINE_LIMIT = 64;
   private static final String LOAD_ACTION = "load";
@@ -55,15 +55,15 @@ final class AppArmorSessionPolicy {
       Path sudo,
       Path loadedProfiles
   ) {
-    String body = AppArmorProfileGenerator.sessionProfileBody(
+    PolicyHalves policy = AppArmorProfileGenerator.sessionPolicy(
         names.sessionProfile(),
         expansion,
         Optional.of(sessionPaths),
         Optional.of(names.stackedLabel()),
         namespaceMountPoints
     );
-    PrivilegedProcesses.requireSuccess(PrivilegedProcesses.exitThroughInterrupts(sudo, loadCommand(names.sessionId(), timeouts), body,
-        timeouts, PrivilegedProcesses::start));
+    PrivilegedProcesses.requireSuccess(PrivilegedProcesses.exitThroughInterrupts(sudo, loadCommand(names.sessionId(), timeouts),
+        policy.text(), timeouts, PrivilegedProcesses::start));
     LoadedProfiles.requireEnforced(loadedProfiles, names);
   }
 

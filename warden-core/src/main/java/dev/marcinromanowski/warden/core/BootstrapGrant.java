@@ -21,8 +21,8 @@ record BootstrapGrant(String tree, String modes) {
     }
   }
 
-  String clause() {
-    return tree + "/** " + modes;
+  String pattern() {
+    return tree + "/**";
   }
 
   Path treePath() {

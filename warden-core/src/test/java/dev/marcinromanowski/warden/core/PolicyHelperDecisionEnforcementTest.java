@@ -23,7 +23,6 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class PolicyHelperDecisionEnforcementTest {
 
-  private static final String BODY = "  #include <abstractions/base>\n  /** r,\n";
   private static final List<String> HOST = List.of();
   private static final Duration SETTLE = Duration.ofMillis(300);
   private static final Duration APPEAR_LIMIT = Duration.ofSeconds(20);
@@ -210,7 +209,7 @@ class PolicyHelperDecisionEnforcementTest {
     try (GeneratedPolicyHelper helper = GeneratedPolicyHelper.in(scratch)
         .handingOffParser(Duration.ofSeconds(2))
         .build()) {
-      StartedHelperRun load = helper.start(HOST, BODY, "load", id);
+      StartedHelperRun load = helper.start(HOST, HelperBodies.READING_EVERYTHING, "load", id);
       HeldLocks.awaitHeld(helper.lock(id), LOCK_LIMIT, load);
       boolean duringTheParse = Files.exists(helper.origin(id));
       HelperRun loaded = load.finished(APPEAR_LIMIT);
@@ -236,7 +235,7 @@ class PolicyHelperDecisionEnforcementTest {
     try (GeneratedPolicyHelper helper = GeneratedPolicyHelper.in(scratch)
         .handingOffParser(Duration.ofSeconds(3))
         .build()) {
-      StartedHelperRun load = helper.start(HOST, BODY, "load", id);
+      StartedHelperRun load = helper.start(HOST, HelperBodies.READING_EVERYTHING, "load", id);
       HeldLocks.awaitHeld(helper.lock(id), LOCK_LIMIT, load);
       HelperRun timedOut = helper.run(HOST, "", "unload", id, "1000");
       StartedHelperRun longer = helper.start(HOST, "", "unload", id, "10000");
@@ -264,7 +263,8 @@ class PolicyHelperDecisionEnforcementTest {
     try (GeneratedPolicyHelper helper = GeneratedPolicyHelper.in(scratch)
         .fakeParser(Duration.ZERO)
         .build()) {
-      HelperRun run = helper.run(List.of("/usr/bin/unshare", "--pid", "--fork", "--kill-child"), BODY, "load", id);
+      HelperRun run = helper.run(List.of("/usr/bin/unshare", "--pid", "--fork", "--kill-child"), HelperBodies.READING_EVERYTHING,
+          "load", id);
 
       assertThat(run.exit())
           .isEqualTo(73);
@@ -281,7 +281,7 @@ class PolicyHelperDecisionEnforcementTest {
     try (GeneratedPolicyHelper helper = GeneratedPolicyHelper.in(scratch)
         .fakeParser(Duration.ZERO)
         .build()) {
-      HelperRun loaded = helper.run(HOST, BODY, "load", id);
+      HelperRun loaded = helper.run(HOST, HelperBodies.READING_EVERYTHING, "load", id);
       boolean published = Files.exists(helper.origin(id));
       Files.writeString(helper.profiles(), "");
 
@@ -353,7 +353,7 @@ class PolicyHelperDecisionEnforcementTest {
           .systemdRun("#!/bin/sh\n" + unit.replace("ID", id))
           .build()) {
         HelperRun run = helper.run(List.of("/usr/bin/unshare", "--pid", "--fork", "--mount-proc", "--kill-child", "/bin/sh", "-c",
-            "\"$0\" load \"$1\" && exec \"$0\" unload \"$1\" 5000"), BODY, id);
+            "\"$0\" load \"$1\" && exec \"$0\" unload \"$1\" 5000"), HelperBodies.READING_EVERYTHING, id);
         answers.add(run.exit() + " " + run.decider());
       }
     }
@@ -407,7 +407,7 @@ class PolicyHelperDecisionEnforcementTest {
     try (GeneratedPolicyHelper helper = GeneratedPolicyHelper.in(scratch)
         .fakeParser(Duration.ofSeconds(2))
         .build()) {
-      StartedHelperRun load = helper.start(HOST, BODY, "load", id);
+      StartedHelperRun load = helper.start(HOST, HelperBodies.READING_EVERYTHING, "load", id);
       HeldLocks.awaitHeld(helper.lock(id), LOCK_LIMIT, load);
 
       HelperRun run = helper.run(HOST, "", "unload", id);

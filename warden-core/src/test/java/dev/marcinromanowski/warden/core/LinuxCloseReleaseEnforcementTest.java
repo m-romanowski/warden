@@ -52,7 +52,7 @@ class LinuxCloseReleaseEnforcementTest {
           .resolveSibling(id + ".lock"))
           .doesNotExist();
       assertThat(profiles())
-          .doesNotContain("warden-sandbox-" + id, "warden-bwrap-" + id, "warden-unpriv-" + id);
+          .doesNotContain("warden-sandbox-" + id, "warden-denies-" + id, "warden-bwrap-" + id, "warden-unpriv-" + id);
       Files.createDirectory(session.root());
       try (BwrapSessionLock lock = BwrapSessionLock.tryAcquire(session.root())
           .orElseThrow()) {

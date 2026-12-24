@@ -35,6 +35,11 @@ final class GeneratedPolicyHelperBuilder {
     return this;
   }
 
+  GeneratedPolicyHelperBuilder parserScript(String script) {
+    parser = script;
+    return this;
+  }
+
   GeneratedPolicyHelperBuilder systemdRun(String script) {
     systemdRun = Optional.of(script);
     return this;

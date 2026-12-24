@@ -36,7 +36,6 @@ class SessionLivenessEnforcementTest {
   private static final Duration PROBE_LIMIT = Duration.ofSeconds(180);
   private static final Duration UNIT_END_LIMIT = Duration.ofMillis(4500);
   private static final int HAND_UNLOADS = 20;
-  private static final String BODY = "  #include <abstractions/base>\n  /** r,\n";
   private static final String MASK_SYSTEMD = "/bin/mount -t tmpfs none /run/systemd && exec \"$0\" \"$@\"";
   private static final List<String> SUDO = List.of("/usr/bin/sudo", "-n");
   private static final List<String> FRESH = List.of("/usr/bin/sudo", "-n", "/usr/bin/unshare", "--pid", "--fork", "--mount-proc",
@@ -79,7 +78,7 @@ class SessionLivenessEnforcementTest {
       assertThat(live.deniedThroughout(mark))
           .isTrue();
       assertThat(loaded(live.id()))
-          .isEqualTo(3);
+          .isEqualTo(4);
     } finally {
       live.process()
           .close();
@@ -123,7 +122,7 @@ class SessionLivenessEnforcementTest {
       assertThat(live.deniedThroughout(mark))
           .isTrue();
       assertThat(loaded(live.id()))
-          .isEqualTo(3);
+          .isEqualTo(4);
     } finally {
       live.process()
           .close();
@@ -145,7 +144,7 @@ class SessionLivenessEnforcementTest {
           .hasValueSatisfying(why -> assertThat(why)
               .contains("exit 75", "warden-unload-decider: step1"));
       assertThat(loaded(id))
-          .isEqualTo(3);
+          .isEqualTo(4);
     } finally {
       launcher.destroyForcibly();
       launcher.waitFor();
@@ -170,7 +169,7 @@ class SessionLivenessEnforcementTest {
       assertThat(live.deniedThroughout(mark))
           .isTrue();
       assertThat(loaded(live.id()))
-          .isEqualTo(3);
+          .isEqualTo(4);
     } finally {
       live.process()
           .close();
@@ -306,7 +305,7 @@ class SessionLivenessEnforcementTest {
       assertThat(live.deniedThroughout(mark))
           .isTrue();
       assertThat(loaded(live.id()))
-          .isEqualTo(3);
+          .isEqualTo(4);
     } finally {
       live.process()
           .close();
@@ -321,7 +320,7 @@ class SessionLivenessEnforcementTest {
         .handingOffParser(Duration.ofSeconds(2))
         .build()) {
       int mark = live.abandonOnceDenied();
-      Path body = Files.writeString(scratch.resolve("kl3.body"), BODY);
+      Path body = Files.writeString(scratch.resolve("kl3.body"), HelperBodies.READING_EVERYTHING);
       List<String> racing = concat(GeneratedPolicyHelper.FRESH_PID_NAMESPACE, List.of("/bin/sh", "-c", "\"$0\" load \"$1\" < \"$2\" 2>&1 &"
           + " l=$!; n=0; until [ -e \"$3\" ] && k=$(set -- $(/usr/bin/stat -c '%d %i' \"$3\"); printf '%02x:%02x:%s'"
           + " $(( ($1 >> 8) & 0xfff | ($1 >> 32) & ~0xfff )) $(( $1 & 0xff | ($1 >> 12) & ~0xff )) \"$2\")"
@@ -340,7 +339,7 @@ class SessionLivenessEnforcementTest {
       assertThat(live.deniedThroughout(mark))
           .isTrue();
       assertThat(loaded(live.id()))
-          .isEqualTo(3);
+          .isEqualTo(4);
     } finally {
       live.process()
           .close();
@@ -354,7 +353,7 @@ class SessionLivenessEnforcementTest {
     root("/bin/ln", "-s", "/nonexistent-origin-target", origin.toString());
     try {
       HelperRun run = HelperRun.finished(HelperRun.start(scratch, concat(SUDO, List.of(AppArmorSessionPolicy.POLICY_HELPER.toString(),
-          "load", id)), BODY), PROBE_LIMIT);
+          "load", id)), HelperBodies.READING_EVERYTHING), PROBE_LIMIT);
 
       assertThat(run.exit())
           .isEqualTo(73);

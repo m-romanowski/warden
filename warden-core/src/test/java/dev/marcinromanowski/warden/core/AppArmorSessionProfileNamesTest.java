@@ -10,22 +10,21 @@ class AppArmorSessionProfileNamesTest {
 
   @Test
   void rendersTheStackedLabelInTheOrderTheKernelSortsItInto() {
-    AppArmorSessionProfileNames names = new AppArmorSessionProfileNames(SESSION_ID, "zzz-bwrap", "aaa-unpriv", "mmm-session");
+    AppArmorSessionProfileNames names = new AppArmorSessionProfileNames(SESSION_ID, "zzz-bwrap", "aaa-unpriv", "bbb-denies",
+        "mmm-session");
 
     assertThat(names.stackedLabel())
-        .isEqualTo("aaa-unpriv//&mmm-session//&zzz-bwrap");
+        .isEqualTo("aaa-unpriv//&bbb-denies//&mmm-session//&zzz-bwrap");
   }
 
   @Test
-  void givesEverySessionThreeNamesNoOtherSessionShares() {
+  void givesEverySessionFourNamesNoOtherSessionShares() {
     AppArmorSessionProfileNames first = AppArmorSessionProfileNames.forNewSession();
     AppArmorSessionProfileNames second = AppArmorSessionProfileNames.forNewSession();
 
-    assertThat(first.bwrapProfile())
-        .isNotEqualTo(second.bwrapProfile());
-    assertThat(first.unprivilegedProfile())
-        .isNotEqualTo(second.unprivilegedProfile());
-    assertThat(first.sessionProfile())
-        .isNotEqualTo(second.sessionProfile());
+    assertThat(first.all())
+        .hasSize(4)
+        .doesNotHaveDuplicates()
+        .doesNotContainAnyElementsOf(second.all());
   }
 }

@@ -64,14 +64,24 @@ class LaunchHostToolsTest {
   @Test
   void loadedProfilesInEnforceModePassAndComplainModeOrMissingOneIsRefused() throws IOException {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(SESSION);
-    Path enforced = profiles("enforced", names, "enforce", "enforce", "enforce");
-    Path complaining = profiles("complaining", names, "enforce", "complain", "enforce");
-    Path missing = profiles("missing", names, "enforce", "enforce", null);
+    Path enforced = profiles("enforced", names, "enforce", "enforce", "enforce", "enforce");
+    Path complaining = profiles("complaining", names, "enforce", "complain", "enforce", "enforce");
+    Path missing = profiles("missing", names, "enforce", "enforce", "enforce", null);
+    Path complainingDenies = profiles("complaining-denies", names, "enforce", "enforce", "complain", "enforce");
+    Path missingDenies = profiles("missing-denies", names, "enforce", "enforce", null, "enforce");
 
     LoadedProfiles.requireEnforced(enforced, names);
     Throwable complain = catchThrowable(() -> LoadedProfiles.requireEnforced(complaining, names));
     Throwable absent = catchThrowable(() -> LoadedProfiles.requireEnforced(missing, names));
+    Throwable complainDenies = catchThrowable(() -> LoadedProfiles.requireEnforced(complainingDenies, names));
+    Throwable absentDenies = catchThrowable(() -> LoadedProfiles.requireEnforced(missingDenies, names));
 
+    assertThat(complainDenies)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining(names.deniesProfile() + " in complain mode, not enforce");
+    assertThat(absentDenies)
+        .isInstanceOf(SandboxEstablishmentException.class)
+        .hasMessageContaining("the kernel lists no profile " + names.deniesProfile());
     assertThat(complain)
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessage("The kernel lists the session's profile " + names.unprivilegedProfile() + " in complain mode, not enforce, so no"
@@ -84,8 +94,9 @@ class LaunchHostToolsTest {
   @Test
   void removedSessionPassesOnlyWhenTheKernelListsNoneOfItsProfiles() throws IOException {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(SESSION);
-    Path empty = profiles("removed", AppArmorSessionProfileNames.of("f".repeat(32)), "enforce", "enforce", "enforce");
-    Path left = profiles("left", names, null, "enforce", null);
+    Path empty = profiles("removed", AppArmorSessionProfileNames.of("f".repeat(32)), "enforce", "enforce", "enforce",
+        "enforce");
+    Path left = profiles("left", names, null, "enforce", null, null);
 
     LoadedProfiles.requireAbsent(empty, names);
     Throwable thrown = catchThrowable(() -> LoadedProfiles.requireAbsent(left, names));
@@ -177,11 +188,11 @@ class LaunchHostToolsTest {
   }
 
   @Test
-  void entryThatVanishesBetweenTheListingAndItsReadIsSkippedAndTheSessionsOwnThreeAreStillRequired() throws IOException {
+  void entryThatVanishesBetweenTheListingAndItsReadIsSkippedAndTheSessionsOwnFourAreStillRequired() throws IOException {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(SESSION);
-    Path enforced = profiles("vanished", names, "enforce", "enforce", "enforce");
+    Path enforced = profiles("vanished", names, "enforce", "enforce", "enforce", "enforce");
     Files.createDirectories(enforced.resolve("p.vanished"));
-    Path missing = profiles("vanished-and-missing", names, "enforce", null, "enforce");
+    Path missing = profiles("vanished-and-missing", names, "enforce", null, "enforce", "enforce");
     Files.createDirectories(missing.resolve("p.vanished"));
 
     LoadedProfiles.requireEnforced(enforced, names);
@@ -196,7 +207,7 @@ class LaunchHostToolsTest {
   @Test
   void entryWhoseNameCannotBeReadStillRefusesNamingTheList() throws IOException {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(SESSION);
-    Path listed = profiles("unreadable", names, "enforce", "enforce", "enforce");
+    Path listed = profiles("unreadable", names, "enforce", "enforce", "enforce", "enforce");
     Path name = Files.writeString(Files.createDirectories(listed.resolve("p.unreadable"))
         .resolve("name"), "other\n");
     Files.setPosixFilePermissions(name, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
@@ -659,12 +670,12 @@ class LaunchHostToolsTest {
     }
   }
 
-  private Path profiles(String name, AppArmorSessionProfileNames names, String bwrapMode, String unprivilegedMode, String sessionMode)
-      throws IOException {
+  private Path profiles(String name, AppArmorSessionProfileNames names, String bwrapMode, String unprivilegedMode, String deniesMode,
+      String sessionMode) throws IOException {
     Path directory = Files.createDirectories(scratch.resolve(name));
     int entry = 0;
     for (String[] profile : new String[][] {{names.bwrapProfile(), bwrapMode}, {names.unprivilegedProfile(), unprivilegedMode},
-        {names.sessionProfile(), sessionMode}, {"unrelated-profile", "enforce"}}) {
+        {names.deniesProfile(), deniesMode}, {names.sessionProfile(), sessionMode}, {"unrelated-profile", "enforce"}}) {
       if (profile[1] == null) {
         continue;
       }

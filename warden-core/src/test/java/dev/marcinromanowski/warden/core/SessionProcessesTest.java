@@ -32,7 +32,8 @@ class SessionProcessesTest {
   private static final String ID = "0123456789abcdef0123456789abcdef";
   private static final String OTHER_ID = "fedcba9876543210fedcba9876543210";
   private static final String OUTER = "warden-bwrap-" + ID + " (enforce)";
-  private static final String PAYLOAD = "warden-bwrap-" + ID + "//&warden-sandbox-" + ID + "//&warden-unpriv-" + ID + " (enforce)";
+  private static final String PAYLOAD = "warden-bwrap-" + ID + "//&warden-denies-" + ID + "//&warden-sandbox-" + ID
+      + "//&warden-unpriv-" + ID + " (enforce)";
 
   @TempDir
   private Path proc;
@@ -471,7 +472,8 @@ class SessionProcessesTest {
       "warden-bwrap-ID (enforce)|true",
       "warden-unpriv-ID (enforce)|true",
       "warden-sandbox-ID (complain)|true",
-      "warden-bwrap-ID//&warden-sandbox-ID//&warden-unpriv-ID (enforce)|true",
+      "warden-denies-ID (enforce)|true",
+      "warden-bwrap-ID//&warden-denies-ID//&warden-sandbox-ID//&warden-unpriv-ID (enforce)|true",
       "unconfined//&warden-unpriv-ID (enforce)|true",
       "warden-bwrap-ID//&warden-unpriv-ID (mixed)|true",
       "warden-bwrap-ID//child (enforce)|true",

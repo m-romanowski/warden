@@ -10,6 +10,7 @@ record AppArmorSessionProfileNames(
     String sessionId,
     String bwrapProfile,
     String unprivilegedProfile,
+    String deniesProfile,
     String sessionProfile
 ) {
 
@@ -24,6 +25,7 @@ record AppArmorSessionProfileNames(
     }
     Preconditions.nonBlank(bwrapProfile, "bwrapProfile");
     Preconditions.nonBlank(unprivilegedProfile, "unprivilegedProfile");
+    Preconditions.nonBlank(deniesProfile, "deniesProfile");
     Preconditions.nonBlank(sessionProfile, "sessionProfile");
   }
 
@@ -38,6 +40,7 @@ record AppArmorSessionProfileNames(
         sessionId,
         "warden-bwrap-" + sessionId,
         "warden-unpriv-" + sessionId,
+        "warden-denies-" + sessionId,
         "warden-sandbox-" + sessionId
     );
   }
@@ -47,17 +50,21 @@ record AppArmorSessionProfileNames(
         .matches();
   }
 
+  List<String> all() {
+    return List.of(bwrapProfile, unprivilegedProfile, deniesProfile, sessionProfile);
+  }
+
   boolean carriedBy(String label) {
     String stripped = label.strip();
     int mode = stripped.lastIndexOf(LABEL_MODE_OPENING);
     String stack = mode < 0 ? stripped : stripped.substring(0, mode);
     return Arrays.stream(stack.split(STACK_SEPARATOR))
         .map(component -> component.split(SUBPROFILE_SEPARATOR, 2)[0])
-        .anyMatch(profile -> profile.equals(bwrapProfile) || profile.equals(unprivilegedProfile) || profile.equals(sessionProfile));
+        .anyMatch(all()::contains);
   }
 
   String stackedLabel() {
-    return List.of(bwrapProfile, unprivilegedProfile, sessionProfile)
+    return all()
         .stream()
         .sorted()
         .collect(Collectors.joining(STACK_SEPARATOR));

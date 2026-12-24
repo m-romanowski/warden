@@ -20,6 +20,41 @@ profile without an exception carries none.
 > `qualifiesOnlyExceptionsAndTheLocksAboveThem`, `ExceptionAncestorProfileTest`,
 > `declaredExceptionInsideDenyGlobActuallyAllowsTheRead`
 
+## The caller's rules stand in two profiles
+
+`warden-sandbox-<id>` holds what is granted: warden's bootstrap grants, the two includes and every
+ordinary allow. `warden-denies-<id>` allows everything and holds every deny and every lock that a rule of
+the caller causes. The payload carries both, and a stack grants only what each of its members grants. The
+parser's time goes into denies that meet broad grants inside one profile, which [decisions.md](decisions.md)
+has the figures for.
+
+- warden's own denies stand beside the include they narrow, in `warden-sandbox-<id>`. So the denies profile
+  holds nothing of its own, and a caller whose rules cause neither a deny nor an exception gets one that only
+  allows.
+- An exception stands in both with the same letters and the same priority. In the grants alone the
+  denies would still refuse it, and in the denies alone nothing would grant it.
+- A priority decides inside one profile and never across the two, so the locks above an exception stand
+  beside the denies and a refusal of either profile is final.
+- The denies profile says `ix` for every exec. Any other transition would let a program leave the stack.
+- One class writes both, `PolicyHalves`. It takes one clause per call as a path, its letters and what the
+  clause decides, and refuses every letter, path, include and peer it does not know. So a transition or a
+  new kind of clause has to be added there first.
+- A kind of access the denies profile's own allowances leave out is refused for every payload.
+
+What bites: a path that a rule denies and no rule grants is now refused by the grants too, which hold no
+deny for it, so the kernel logs that refusal where one profile kept silent. No test holds the log.
+
+A file renamed between the two profiles' checks keeps its refusal where the rules already pin the
+directories or the name goes with the file. A deny of `EXECUTE` or `LOCK` alone and an existing second
+hard link stay open as they are in [limits.md](limits.md), split or not.
+
+> `eachHalfHoldsItsOwnClausesOfTheSingleProfileAndEveryExceptionStandsInBoth`, `PolicyHalvesTest`,
+> `deniesHalfHoldsWhatTheRulesOfTheCallerCauseAndNothingOfWardensOwn`,
+> `pairRefusesWhatEachHalfAloneGrants`, `fileNoOrdinaryGrantCoversIsReadThroughItsExceptionAlone`,
+> `exceptionMissingInEitherHalfIsNoException`, `payloadReadsThroughItsExceptionTheFileNoOrdinaryGrantCovers`,
+> `payloadTwoExecsFurtherCarriesTheFourNamesAndIsRefusedWhatEitherHalfRefuses`,
+> `fileWhoseDirectoryIsRenamedDuringItsReadsStaysDeniedUnderThePairAsUnderOneProfile`
+
 ## What bwrap owns, and what the profile owns
 
 bwrap owns what AppArmor cannot express: the network, pid and IPC namespaces, and making a path
@@ -350,6 +385,7 @@ because no check here can show one glob subsumes another, see [limits.md](limits
 > `refusesTheSandboxRootTheBootstrapWouldGrantOnItsOwn`,
 > `refusesTheDeclaredMountResolvingUnderTheBootstrapGrants`,
 > `refusesEveryLetterTheIncludedAbstractionWouldHaveGrantedUnderPrivate`,
+> `readsThroughItsExceptionUnderPrivateAndNothingBesideIt`,
 > `refusesTheAllowItsOwnBootstrapDenyWouldSubtractFrom`,
 > `refusesTheExceptionInItsOwnDeniedRegionExactlyWhenItNamesExecute`,
 > `carriesTheAllowBroadEnoughToCoverThatDenyWithoutNamingIt`
@@ -481,7 +517,7 @@ the checks pass.
   its bytes are not read, because a sudo can be executable without being readable.
 - `sudo` resolves to a file that is setuid root. warden starts it with `-n` and an empty environment,
   and after it reports a load warden reads each session profile's `name` and `mode` under
-  `/sys/kernel/security/apparmor/policy/profiles`. All three must be listed in enforce mode after the
+  `/sys/kernel/security/apparmor/policy/profiles`. All four must be listed in enforce mode after the
   load and none after an unload or a sweep. The list file `profiles` is not readable without privilege,
   the per-profile files are. An entry that vanishes between the listing and its read is skipped. It
   is another session's profile going away, or this session's own after its unload.
@@ -540,13 +576,13 @@ That every exec it makes goes through the stack is held by no test.
 > order through a scripted file system and real files,
 > `bothPlumbingExecutablesAreBoundReadOnlyIntoTheBridgeDirectoryAfterEveryMountOfTheCaller`,
 > `namesSocatByAbsolutePathSoTheSandboxDoesNotResolveItFromPath`,
-> `givesEverySessionThreeNamesNoOtherSessionShares` for the profile names alone,
+> `givesEverySessionFourNamesNoOtherSessionShares` for the profile names alone,
 > `concurrentSessionsEachEnforceTheirOwnRulesAndNeitherSeesTheOthers`,
 > `oneLauncherChecksTheToolsAgainAtItsNextLaunch`, `sudoTheUserCanRunButNotReadPassesOnItsSetuidRootStatAlone`,
 > `shaGivenForToolInRootsTreeIsKeptSoTheCopyIsChecked`, `helperPathDirectoriesAreTheOnesTheInstalledHelperSetsAsItsPath`,
 > `hopOnRemoteOrClusterFileSystemIsRefusedForToolTakenAsItIsAndTakenForToolCopiedBySha256`,
 > `copyOfSourceThatGivesItsBytesOnceIsHashedOnTheBytesItWrote`,
-> `entryThatVanishesBetweenTheListingAndItsReadIsSkippedAndTheSessionsOwnThreeAreStillRequired`,
+> `entryThatVanishesBetweenTheListingAndItsReadIsSkippedAndTheSessionsOwnFourAreStillRequired`,
 > `LoadedProfilesEnforcementTest` in Lima for two launchers of one JVM and the load and unload read against a list,
 > `HostToolsEnforcementTest` in Lima for the planted `PATH`, the stock chains, a link into root's tree,
 > a group write bit and a FUSE mount, `statfsReadsTheMagicOfProcAndSysfs`, and the embedder
@@ -581,11 +617,16 @@ parsed as profile syntax, a brace would close the block the helper opened, and t
 An enforcing profile with no signal rule denies the signals a JavaScript runtime uses to suspend its
 own threads, with a failure that names nothing actionable. The allowance is scoped to this profile's
 own label, in the bare spelling and in the stacked one a real launch takes, which has to be the
-component-sorted label the kernel renders. Both tests below read profile text, so the signals a
-runtime needs and the label the kernel renders are in the unheld section.
+component-sorted label the kernel renders with all four names. A label with one member more or fewer than
+the rule names loses the payload its signals to its own children. The base abstraction names the grants
+profile alone in its `ptrace`, `signal` and `unix` peers, and a payload's peers answer it as they did under a
+label of three names: its own children take signals, a trace of one and a signal to the namespace's init are
+refused. The signals a JavaScript runtime needs are in the unheld section.
 
 > `rejectsReasonContainingLineBreak`, `permitsSignalsWithinThisProfileAndNoWider`,
-> `rendersTheStackedLabelInTheOrderTheKernelSortsItInto`
+> `rendersTheStackedLabelInTheOrderTheKernelSortsItInto`, `payloadEndsItsOwnChildByaSignal`,
+> `childIsSignalledUnderThePairAndNotWhereTheRuleNamesTheGrantsProfileAlone`,
+> `everyPeerAnswersaPayloadAsItDidWhenItsLabelHeldThreeNames`
 
 ## The session policy and its store
 
@@ -610,9 +651,11 @@ returned.
 > `SandboxProxyInterruptionTest`: `theProxySharedByLinuxAndMacOsFinishesAnInterruptedStartAndKeepsTheFlagForTheLaunchToRefuse`,
 > `EmbeddedFastExitTest`: `interruptionWhileResolvingTheEndedBackendRefusesAsAnInterruptedLaunchAndKeepsTheFlag`
 
-One session loads three profiles as a unit: a confinement profile attached to the session's own bwrap
+One session loads four profiles as a unit: a confinement profile attached to the session's own bwrap
 copy, which lets an unprivileged bwrap build its namespaces, a capability-stripping profile stacked
-with it, and the caller's profile, which the payload shell transitions into. Removing them belongs to
+with it, and the caller's two, which the payload shell transitions into. warden starts nothing unless
+the kernel lists all four in enforce mode, and with the denies removed after that check no transition
+into the payload shell runs. Removing them belongs to
 the session directory
 rather than to a handle from the load: a load that timed out, or whose JVM died, after the kernel took the policy leaves no
 handle, and the profiles would outlive every session. So closing a session removes the policy its
@@ -891,7 +934,7 @@ holds the session lock, because a payload that outlives the unload runs unconfin
 shows. That is a statement about payloads and about warden's own events. warden's own init and socat can be left
 unconfined when the launcher dies while the sandbox starts, and a process of the same user can write to the session's
 gate, so it holds against neither. A lock taken by the starting program would make it true of every
-process, and is not taken. Removing all three profiles leaves its tasks reading `unconfined` or
+process, and is not taken. Removing all four profiles leaves its tasks reading `unconfined` or
 `unconfined//&warden-unpriv-<id>`, and `warden-unpriv` grants every file, so the payload reads what its rules denied.
 `rootRemovalUnderaLiveSessionLiftsItsDenies` holds this through a root `apparmor_parser -R`, which only a test does.
 The helper's own `unload` removes nothing while a task of the session lives, whichever pid namespace asks.
@@ -926,8 +969,8 @@ What bites in that scan:
 
 A session that cannot be proved empty is kept: profile and directory stay and a report of its own says the profile stays
 loaded and why. `reclaimed` is reported only after a clean scan and a successful unload. An unload the helper answers
-with 75 or 77 keeps the session the same way (`SessionKeptByTheHelperTest`). A kept session costs about 584 KB
-and 0.1 us per exec. A launcher in an AppArmor profile of its own needs a `signal` send rule for the session's labels and
+with 75 or 77 keeps the session the same way (`SessionKeptByTheHelperTest`). A kept session costs
+46 KiB of kernel memory, 193 KiB with a list of 214 denies, and 0.1 us per exec. A launcher in an AppArmor profile of its own needs a `signal` send rule for the session's labels and
 read on `/proc/*/attr/apparmor/current` and `/proc/*/task/*/attr/apparmor/current`. Without the send it takes the 2 s and
 keeps every session it closes, and without the read it refuses at once and keeps every session it closes. warden gives such
 a launcher no other way out, since the helper unloads and does not kill.
@@ -940,7 +983,11 @@ loader's attempt reads the record and never opens the file. The kernel's raw sta
 that cannot be read is a failure and the session stays. The lock file goes only after the release, so a losing
 sweep never reports a false `could not lock`.
 
-> `loadsAndRemovesExactlyTheThreeProfilesTheSessionIdNames`,
+> `loadsAndRemovesExactlyTheFourProfilesTheSessionIdNames`,
+> `eachTransitionRunsNoInstructionOfThePayloadShellOnceTheDeniesAreRemoved`,
+> `launchWhoseDeniesAreRemovedAfterTheLoadWasCheckedRunsNeitherThePayloadShellNorThePayload`,
+> `loadWhoseDeniesOnlyComplainIsRefusedWhereTheSameLoadInEnforceModePasses`,
+> `liveTaskUnderOneOfTheNamesAloneKeepsItLoadedAndItsEndLetsTheUnloadRemoveIt`,
 > `removesTheSessionPolicyOnCloseEvenWhenNothingEverHeldTheHandleToIt`,
 > `closesTheSessionWhosePolicyNeverReachedTheKernel`,
 > `createsEverySessionDirectoryReachableByItsOwnerAlone`,
@@ -1067,9 +1114,8 @@ Each is in the code and nothing fails when it stops being true.
 - **A timed-out load's profiles stay loaded until a sweep.** A load timed out by the request's own
   limit is driven, its session kept and reclaimed by the sweep, but whether the helper reached the
   kernel after the timeout is its own timing, so no test sees the profiles loaded in between.
-- **The signals a runtime needs, and the label the kernel renders.** Both are held as profile text.
-  A test would run a JavaScript runtime under the profile, and read the stacked label from
-  `/proc/self/attr/current` inside a launch.
+- **The signals a runtime needs.** Held as profile text and for a shell that ends its own child. A test
+  would run a JavaScript runtime under the profile.
 - **The modes of the per-session copies and the bridge script, and the setuid bit dropped from the
   bwrap copy.** A test would stat each after a launch.
 - **The lock file's creation attribute.** It keeps a lock this call creates from ever existing at the

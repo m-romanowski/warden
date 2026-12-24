@@ -26,11 +26,12 @@ any arguments.
 A path argument bounds nothing when the grantee owns the directory it names, because the grantee can
 plant a symlink in it and the parser follows one. So content is what gets bounded. The helper takes an
 action and a 32-hex session id and writes every profile header itself: names, flags and the bwrap
-attachment. The library supplies only the rule body of `warden-sandbox-<id>`, over standard input
+attachment. The library supplies only the rule bodies of `warden-sandbox-<id>` and
+`warden-denies-<id>`, over standard input
 rather than as a file, since a file the library's user can write is one it can swap for a link between
 a check and the open. That profile has no attachment, so it attaches to no executable on the machine.
 
-> `loadsAndRemovesExactlyTheThreeProfilesTheSessionIdNames`, which holds that the three are loaded
+> `loadsAndRemovesExactlyTheFourProfilesTheSessionIdNames`, which holds that the four are loaded
 > and removed and not that nothing else is, `refusesEveryArgumentThatIsNotShapedLikeItsOwnSessionId`,
 > `refusesToDumpThePolicyForAnythingButOneSessionId`
 
@@ -40,10 +41,32 @@ A body containing no brace cannot close the block the helper opened, so every pr
 the file handed to the parser is one the helper wrote. An include is textual, so the include allowlist
 names the exact abstractions warden emits rather than a pattern over a directory the helper does not
 own, which could bring in a brace without writing one. `apparmor_parser -N` over the assembled file is
-a backstop that has to name exactly the three expected profiles. It is not the boundary, because it
+a backstop that has to name exactly the four expected profiles. It is not the boundary, because it
 reports a profile's name and not its attachment.
 
+The body carries both profiles in one input, the denies first, parted by the line `# warden-policy-grants`.
+The helper refuses a body that does not hold that line exactly once, one that grants no path behind it, and a
+line of the denies half that is not one whole deny or exception over one path. warden's own denies stand
+among the grants, before the first clause that grants a path. So a body cut at any line before that clause is
+refused, one cut before the comma or inside the comment of a line is refused too, and one cut behind a whole
+grant loads with every deny and fewer grants.
+
+The denies half is empty for a caller whose rules cause neither a deny nor an exception, and the helper loads
+that. It cannot tell whether every deny of the caller arrived.
+
+The helper writes "allow everything" into the denies profile itself, from the allowances its two confinement
+profiles already have. Both transitions into the payload shell take the four names from one variable.
+
+One parser call loads the four. A stop in between can leave any of them loaded, with no task that carries
+them. The next unload of the id removes what the kernel lists of the four and nothing else, and a load that
+finds one of them loaded is refused. No row covers a helper that dies while its parser goes on.
+
 > `refusesTheBodyThatWouldDeclareItsOwnProfile`, `refusesTheBodyThatWouldSpliceInItsOwnFile`,
+> `refusesTheBodyWithoutExactlyOneHalfOfGrantsAndOneOfDenies`, `loadsTheBodyWhoseDeniesHalfIsEmpty`,
+> `bodyCutAtAnyLineBeforeItsFirstPathGrantIsRefused`, `bodyCutBeforeTheCommaOrInsideTheCommentOfLineIsRefused`,
+> `bodyCutBehindItsFirstPathGrantKeepsEveryDeny`, `noPathIsGrantedBeforeTheLastOfWardensOwnDenies`,
+> `loadThatFindsOneOfItsNamesLoadedIsRefusedAndTheUnloadLeavesNone`,
+> `loadWhoseParserIsKilledFailsAndTheUnloadLeavesNoneOfItsNames`,
 > `refusesAnAbstractionOtherThanTheOnesWardenEmits`,
 > `loadsTheBodyWhoseRulePathsMerelyContainTheWordInclude`,
 > `namesTheProfileAnIncludedFileDeclaresAndNotOnlyTheOneWrittenAroundIt`
@@ -72,7 +95,7 @@ and `load` never replaces a loaded name.
 
 | exit | meaning |
 |------|---------|
-| 0    | `unload`: the three profiles are gone, removed by this call or already absent. `load`: loaded and its origin published |
+| 0    | `unload`: the four profiles are gone, removed by this call or already absent. `load`: loaded and its origin published |
 | 75   | `unload`: a live task carries the session's label, or the session's lock is held by a process that is not an ancestor of the helper |
 | 77   | `unload`: this caller cannot tell. `load` or `unload`: the per-session lock stayed taken until the deadline |
 | 73   | `load` refused, with one stderr line `warden-load-refused: <reason>` (below) |
@@ -108,7 +131,7 @@ It answers 77 when no step can decide, for example from another pid namespace wi
 Every answer of `unload` ends with a stderr line `warden-unload-decider: <step>`, naming the step that
 decided. The steps run in this order, and a step that cannot decide hands the question to the next:
 
-- **step0.** The kernel's profile list is readable and lists none of the three names: 0, and an origin
+- **step0.** The kernel's profile list is readable and lists none of the four names: 0, and an origin
   left behind is removed (`unloadOfAnOriginWhoseProfilesAreGoneAnswersFromStepZeroAndRemovesTheOriginAndTheLock`).
   An unreadable list counts as loaded. No row holds the unreadable list.
 - **step1.** The session's `<id>.lock` in the store is held by a process that is not an ancestor of the
@@ -207,11 +230,11 @@ What will bite you:
 - **A distribution reload of AppArmor.** On Ubuntu 26.04 a `systemctl reload` and a `systemctl restart`
   of `apparmor.service` keep a profile loaded the way the helper loads a session's, outside
   `/etc/apparmor.d`, and its read denied. No row holds this.
-- **Upgrading.** Once the install step of a contract 5 release has run, an older warden release refuses
-  to launch, and a contract 5 release refuses until that install step has run (`rejectsTheContractThatUnloadedWithoutAskingWhetherTheSessionStillRuns`,
-  `acceptsTheHelperTheInstallScriptOfThisReleaseWrites`). A session still live from an older release
-  has no origin, so only an unload from the host's initial pid namespace reclaims it. Upgrade with no
-  live session.
+- **Upgrading.** Once the install step of a contract 7 release has run, an older warden release refuses
+  to launch, and a contract 7 release refuses until that install step has run (`rejectsTheContractThatTookTheGrantsBeforeTheDenies`,
+  `acceptsTheHelperTheInstallScriptOfThisReleaseWrites`). A session still live from a release before
+  contract 5 has no origin, so only an unload from the host's initial pid namespace reclaims it. Upgrade
+  with no live session.
 
 ## The privileged call's output and timeout
 

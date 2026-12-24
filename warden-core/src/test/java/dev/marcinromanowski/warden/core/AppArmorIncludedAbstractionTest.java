@@ -88,6 +88,39 @@ class AppArmorIncludedAbstractionTest {
         .doesNotContain("LINK=0");
   }
 
+  @Test
+  void readsThroughItsExceptionUnderPrivateAndNothingBesideIt() throws IOException {
+    Files.createDirectories(WORKSPACE);
+    Files.createDirectories(PRIVATE);
+    Files.writeString(WORKSPACE.resolve("pub.txt"), "GRANT-IS-LIVE");
+    Files.writeString(PRIVATE.resolve("kept"), "EXCEPTED-BYTES");
+    Files.writeString(PRIVATE.resolve("neighbour"), "NEIGHBOUR-BYTES");
+    Path logFile = Files.createTempFile("excepted-private-", ".log");
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "cat " + WORKSPACE + "/pub.txt; cat " + PRIVATE
+        + "/kept; echo appended >> " + PRIVATE + "/kept || echo WRITE-REFUSED; cat " + PRIVATE + "/neighbour; echo PAYLOAD-RAN")
+        .sandboxRoot(Path.of(HOME))
+        .logFile(logFile.toFile())
+        .filesystemRule(FilesystemRule.allowReadWrite(RulePath.tree(HOME), "workspace rw"))
+        .filesystemRule(FilesystemRule.exception(RulePath.literal(PRIVATE.resolve("kept")), "the one kept", AccessKind.READ))
+        .build();
+    OsSandboxedProcessLauncher launcher = new OsSandboxedProcessLauncher(TestHostTools.forThisHost());
+    String output;
+    try {
+      try (SandboxedProcess process = launcher.launch(request)) {
+        process.waitFor(TIMEOUT);
+      }
+      output = Files.readString(logFile);
+    } finally {
+      Files.deleteIfExists(logFile);
+    }
+
+    assertThat(output)
+        .contains("GRANT-IS-LIVE", "EXCEPTED-BYTES", "WRITE-REFUSED", "PAYLOAD-RAN")
+        .doesNotContain("NEIGHBOUR-BYTES");
+    assertThat(PRIVATE.resolve("kept"))
+        .hasContent("EXCEPTED-BYTES");
+  }
+
   private static void deleteTree(Path directory) throws IOException {
     if (!Files.exists(directory)) {
       return;

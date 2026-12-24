@@ -100,7 +100,29 @@ class AppArmorSessionPolicyContractTest {
 
     assertThat(AppArmorSessionPolicy.contractMismatch(helper))
         .hasValueSatisfying(problem -> assertThat(problem)
-            .contains("declares contract 4", "for contract [5]")
+            .contains("declares contract 4", "for contract [7]")
+        );
+  }
+
+  @Test
+  void rejectsTheContractThatLoadedTheDeniesInsideTheProfileOfTheGrants(@TempDir Path tempDirParameter) throws IOException {
+    Path helper = Files.writeString(tempDirParameter.toRealPath()
+        .resolve("helper"), "#!/bin/sh\n# warden-policy-helper-contract: 5\n");
+
+    assertThat(AppArmorSessionPolicy.contractMismatch(helper))
+        .hasValueSatisfying(problem -> assertThat(problem)
+            .contains("declares contract 5", "for contract [7]")
+        );
+  }
+
+  @Test
+  void rejectsTheContractThatTookTheGrantsBeforeTheDenies(@TempDir Path tempDirParameter) throws IOException {
+    Path helper = Files.writeString(tempDirParameter.toRealPath()
+        .resolve("helper"), "#!/bin/sh\n# warden-policy-helper-contract: 6\n");
+
+    assertThat(AppArmorSessionPolicy.contractMismatch(helper))
+        .hasValueSatisfying(problem -> assertThat(problem)
+            .contains("declares contract 6", "for contract [7]")
         );
   }
 

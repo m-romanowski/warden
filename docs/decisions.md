@@ -116,14 +116,38 @@ legitimately. Both decided by comparing spellings while both kernels match objec
 reached through a link, a case variant on macOS or a class path entry that is a link each skipped the
 guard. Four design rounds each found a new gap of this kind.
 
+## The denies compile in a profile of their own
+
+A list of 214 denies over 120 patterns and about 80 rules around them took the parser 29.3 s as one
+profile, on Ubuntu 26.04 with parser 5.0.2. The session's four profiles take 1.2 to 1.3 s with the same list.
+The time comes from the denies meeting the broad grants in one automaton: half of the list
+still took 78 to 83 % of it, and the grants narrowed to one tree brought it to 1.8 s. So the two are loaded
+as two profiles the payload carries together, see
+[linux-apparmor.md](linux-apparmor.md#the-callers-rules-stand-in-two-profiles).
+
+warden's own six denies over the encrypted-home region stand with the grants, beside the include they narrow.
+Among the denies of that list they took the compilation from 1.2 s to 2.4 to 2.6 s, and the grants compile in
+0.03 s with them and without them.
+
+The price is one more profile in every access check. Opening and closing a granted file took 2774 ns under
+the four profiles and 2424 ns under three, 1029 ns without any. That is 0.35 microseconds for each open, so a
+build that opens a million files pays about a third of a second. The kernel memory of a session went from
+858 KiB to 193 KiB with that list and from 68 KiB to 46 KiB without one. Both were taken before the six moved.
+
+Every session loads its own pair, whatever its list. Rejected: one denies profile shared by all sessions
+with the same list. A second is not worth the questions of who loads it, who removes it last and what a
+crash leaves, and an exception of one session would open its path for the others. Rejected too: the split
+only above some size of the list, because it saves a short list a third of a microsecond for each open and leaves two texts,
+two labels and two sets of rows.
+
 ## The privileged-command timeout is one fixed default a caller can override
 
 The default is one constant, `SandboxTimeouts.DEFAULT_PRIVILEGED_COMMAND`, not a value computed from
 the rule list. The slow privileged call is the AppArmor policy load, and nothing in a rule list
-predicts what it costs: its compile time follows the deny pattern set against the allow tree rather
-than the number of clauses, and it is non-monotonic, so a strict subset of a deny list can compile
-slower than the whole list. A limit computed from the rules would claim a precision nobody has, so
-one fixed default sits above the policy loads that were measured.
+predicts what it costs: its compile time follows the pattern set rather than the number of clauses, and
+it was non-monotonic where denies and grants stood in one profile, so a strict subset of a deny list
+could compile slower than the whole list. A limit computed from the rules would claim a precision nobody
+has, so one fixed default sits above the policy loads that were measured.
 
 It is overridable because the cost belongs to the caller's own patterns and the machine they run on,
 neither of which warden can see. A caller whose launch fails on this timeout while the policy loads

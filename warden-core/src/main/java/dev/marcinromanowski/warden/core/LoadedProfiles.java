@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -25,7 +24,7 @@ final class LoadedProfiles {
 
   static void requireEnforced(Path profiles, AppArmorSessionProfileNames names) {
     Map<String, String> loaded = modes(profiles, names);
-    for (String name : List.of(names.bwrapProfile(), names.unprivilegedProfile(), names.sessionProfile())) {
+    for (String name : names.all()) {
       String mode = loaded.get(name);
       if (mode == null) {
         throw new SandboxEstablishmentException("The policy helper reported the session's policy loaded, and the kernel lists no profile "

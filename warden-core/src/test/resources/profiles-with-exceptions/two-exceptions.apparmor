@@ -1,0 +1,88 @@
+#include <tunables/global>
+
+profile stored-text flags=(attach_disconnected) {
+  #include <abstractions/base>
+  #include <abstractions/ssl_certs>
+  deny /home/*/.Private/ rwlmx,
+  deny /home/*/.Private/** rwlmx,
+  deny /root/.Private/ rwlmx,
+  deny /root/.Private/** rwlmx,
+  deny /home/.ecryptfs/*/.Private/ rwlmx,
+  deny /home/.ecryptfs/*/.Private/** rwlmx,
+  network,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /usr/lib/** mrix,
+  /lib/** mrix,
+  /lib64/** mrix,
+  /usr/lib64/** mrix,
+  /usr/share/** r,
+  signal peer=stored-text,
+  deny /**/.env r, # fixture
+  deny /**/.env/ r, # fixture
+  deny /.env r, # fixture
+  deny /.env/ r, # fixture
+  deny /**/.env w, # fixture
+  deny /**/.env/ w, # fixture
+  deny /.env w, # fixture
+  deny /.env/ w, # fixture
+  deny /**/*.key r, # fixture
+  deny /**/*.key/ r, # fixture
+  deny /*.key r, # fixture
+  deny /*.key/ r, # fixture
+  deny /**/*.key w, # fixture
+  deny /**/*.key/ w, # fixture
+  deny /*.key w, # fixture
+  deny /*.key/ w, # fixture
+  deny /**/.ssh/** r, # fixture
+  deny /**/.ssh/ r, # fixture
+  deny /.ssh/** r, # fixture
+  deny /.ssh/ r, # fixture
+  deny /**/.ssh/** w, # fixture
+  deny /**/.ssh/ w, # fixture
+  deny /.ssh/** w, # fixture
+  deny /.ssh/ w, # fixture
+  deny /**/.ssh w, # fixture
+  deny /**/.ssh/ w, # fixture
+  deny /.ssh w, # fixture
+  deny /.ssh/ w, # fixture
+  deny /**/ro.txt w, # fixture
+  deny /**/ro.txt/ w, # fixture
+  deny /ro.txt w, # fixture
+  deny /ro.txt/ w, # fixture
+  deny /**/nolock.db k, # fixture
+  deny /**/nolock.db/ k, # fixture
+  deny /nolock.db k, # fixture
+  deny /nolock.db/ k, # fixture
+  deny /**/denied-tool x, # fixture
+  deny /**/denied-tool/ x, # fixture
+  deny /denied-tool x, # fixture
+  deny /denied-tool/ x, # fixture
+  allow @BASE@ r, # fixture
+  allow @BASE@/ r, # fixture
+  allow @BASE@/** rwkix, # fixture
+  deny @BASE@/*/ws/own.txt r, # fixture
+  deny @BASE@/*/ws/own.txt/ r, # fixture
+  priority=1 allow @BASE@/first/ws/ex/.env r, # fixture
+  priority=1 allow @BASE@/second/ws/ex/.env r, # fixture
+  allow @BASE@/ r, # the root of a granted tree
+  deny /**/.ssh/ w, # fixture
+  deny /.ssh/ w, # fixture
+  deny /.ssh w, # fixture
+  priority=2 deny @BASE@/ w, # fixture
+  priority=2 deny @BASE@ w, # fixture
+  deny @BASE@/*/ w, # fixture
+  deny @BASE@/*/ws/ w, # fixture
+  priority=2 deny @BASE@/first/ w, # fixture
+  priority=2 deny @BASE@/first w, # fixture
+  priority=2 deny @BASE@/first/ws/ w, # fixture
+  priority=2 deny @BASE@/first/ws w, # fixture
+  priority=2 deny @BASE@/first/ws/ex/ w, # fixture
+  priority=2 deny @BASE@/first/ws/ex w, # fixture
+  priority=2 deny @BASE@/second/ w, # fixture
+  priority=2 deny @BASE@/second w, # fixture
+  priority=2 deny @BASE@/second/ws/ w, # fixture
+  priority=2 deny @BASE@/second/ws w, # fixture
+  priority=2 deny @BASE@/second/ws/ex/ w, # fixture
+  priority=2 deny @BASE@/second/ws/ex w, # fixture
+}

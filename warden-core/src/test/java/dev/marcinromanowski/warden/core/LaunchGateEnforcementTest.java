@@ -679,7 +679,7 @@ class LaunchGateEnforcementTest {
         .lines()
         .filter(line -> line.startsWith("run "))
         .toList())
-        .containsExactly("run emfile=true scan=EMPTY outerAlive=true session=true profiles=3 afterTheOuterEnded=swept");
+        .containsExactly("run emfile=true scan=EMPTY outerAlive=true session=true profiles=4 afterTheOuterEnded=swept");
   }
 
   private void resumeUntilThePayloadRunsOrTheOuterEnded(HeldStart held) {

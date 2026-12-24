@@ -39,7 +39,7 @@ trap 'rm -f "$STAGED_HELPER" "${STAGED_SUDOERS:-}"' EXIT INT TERM
 
 cat > "$STAGED_HELPER" <<HELPER
 #!/bin/sh
-# warden-policy-helper-contract: 5
+# warden-policy-helper-contract: 7
 #
 # Installed by warden's install-apparmor-policy.sh. Root-owned, and the single command warden's
 # daemon user may run as root.
@@ -50,6 +50,17 @@ cat > "$STAGED_HELPER" <<HELPER
 # and add the new number to POLICY_HELPER_CONTRACTS in AppArmorSessionPolicy. Contract 2 is the
 # include allowlist admitting <abstractions/ssl_certs>: a machine still running contract 1 refuses
 # every session launch of this release, with this script's own wording as the only clue.
+#
+# Contract 7 takes the denies first and the grants behind the marker line, so a body that is cut on the
+# way is refused or grants less. A contract 6 helper wants them the other way round and refuses the body.
+# The denies half holds only what the caller's rules cause and may be empty, and warden's own denies stand
+# among the grants.
+#
+# Contract 6 loads the session's policy in two profiles. warden-sandbox-<id> holds what is granted and
+# warden-denies-<id> allows everything and holds every deny, because compiling the denies against the
+# broad grants inside one profile took minutes for a long deny list. The body carries both halves,
+# parted by one marker line. A contract 5 helper would read the marker as a comment and load one
+# profile that means the same, and its transition would not name the fourth.
 #
 # Contract 5 loads with -a, so a loaded name is never replaced, and records the pid namespace of
 # the load beside the session. Its unload removes a session's profiles only when no task carrying one
@@ -70,16 +81,16 @@ cat > "$STAGED_HELPER" <<HELPER
 #
 # It accepts no path and no policy text that could name a profile. The one argument is a session id,
 # and every profile header - names, flags and the bwrap attachment - is written here. What the
-# daemon supplies is the rule body of warden-sandbox-<id>, a profile with no attachment
-# specification, which therefore attaches to no executable on the machine and replaces nothing the
-# distribution ships.
+# daemon supplies is the rule bodies of warden-sandbox-<id> and warden-denies-<id>, profiles with no
+# attachment specification, which therefore attach to no executable on the machine and replace
+# nothing the distribution ships.
 #
 # That bound rests on one invariant: a body containing no brace cannot close the block this script
 # opened, so every "{" and "}" in the file handed to the parser is one written here, and so is every
 # profile declaration between them. The single-file include allowlist is the other half of it - an
 # include is textual, so a wider allowlist would be a way to bring in a brace without writing one.
 # apparmor_parser -N over the assembled file is the backstop that would catch a profile declared by
-# any route this reasoning missed, and it is checked against the exact three names expected.
+# any route this reasoning missed, and it is checked against the exact four names expected.
 #
 # -N is a backstop and not the boundary, because it reports a profile's name and not its attachment:
 # "profile warden-sandbox-<id> /usr/sbin/sshd { }" prints only the name while confining sshd.
@@ -124,7 +135,10 @@ fi
 
 BWRAP_PROFILE="warden-bwrap-$SESSION_ID"
 UNPRIVILEGED_PROFILE="warden-unpriv-$SESSION_ID"
+DENIES_PROFILE="warden-denies-$SESSION_ID"
 SESSION_PROFILE="warden-sandbox-$SESSION_ID"
+# Both transitions below read it from here, so neither can name fewer than the four.
+PAYLOAD_STACK="$BWRAP_PROFILE//&$DENIES_PROFILE//&$SESSION_PROFILE//&$UNPRIVILEGED_PROFILE"
 SESSION_ROOT="$SESSIONS_DIRECTORY/$SESSION_ID"
 
 umask 077
@@ -138,8 +152,8 @@ POLICY_FILE="$WORK_DIRECTORY/policy"
 
 # The two confinement profiles carry no caller policy at all: they let an unprivileged bwrap build a
 # user namespace on a kernel that restricts that to confined processes, and hand the payload on. The
-# stacked peer label the kernel renders is component-sorted, which for these three names is bwrap,
-# sandbox, unpriv.
+# stacked peer label the kernel renders is component-sorted, which for the four names is bwrap,
+# denies, sandbox, unpriv.
 write_policy() {
   BODY_FILE="$WORK_DIRECTORY/body"
   head -c $((MAXIMUM_BODY_BYTES + 1)) > "$BODY_FILE"
@@ -176,6 +190,24 @@ write_policy() {
     refuse "session profile body may include nothing but <abstractions/base> and <abstractions/ssl_certs>"
   fi
 
+  # The denies come first, so a body cut anywhere before its grants lost the line that parts the two or
+  # grants no path, and either is refused. The denies half may hold nothing but path clauses that refuse
+  # or carve an exception. It is empty for a caller whose rules cause neither.
+  GRANTS_FILE="$WORK_DIRECTORY/grants"
+  DENIES_FILE="$WORK_DIRECTORY/denies"
+  if [ "$(LC_ALL=C grep -cxF '# warden-policy-grants' "$BODY_FILE")" -ne 1 ]; then
+    refuse "session profile body must hold the line that parts its two halves exactly once"
+  fi
+  LC_ALL=C sed '/^# warden-policy-grants$/,$d' "$BODY_FILE" > "$DENIES_FILE"
+  LC_ALL=C sed -e '/^# warden-policy-grants$/,$!d' -e '/^# warden-policy-grants$/d' "$BODY_FILE" > "$GRANTS_FILE"
+  if ! LC_ALL=C grep -qE "^  (allow |priority=1 allow )?$CLAUSE_PATH $GRANTED_LETTERS,( #.*)?\$" "$GRANTS_FILE"; then
+    refuse "the grants half grants no path"
+  fi
+  if LC_ALL=C grep -qvE "^  ((deny|priority=2 deny) $CLAUSE_PATH [mrwlkx]+|priority=1 allow $CLAUSE_PATH $GRANTED_LETTERS),( #.*)?\$" \
+      "$DENIES_FILE" || LC_ALL=C grep -q '#.*include' "$DENIES_FILE"; then
+    refuse "the denies half may hold nothing but one deny or one exception over a path on each line"
+  fi
+
   {
     printf '#include <tunables/global>\n\n'
     printf 'profile %s %s/tools/bwrap flags=(attach_disconnected,mediate_deleted) {\n' \
@@ -183,26 +215,35 @@ write_policy() {
     printf '  allow capability,\n'
     printf '%s' "$NAMESPACE_SETUP_ALLOWANCES"
     printf '  allow pix /** -> &%s//&%s,\n' "$BWRAP_PROFILE" "$UNPRIVILEGED_PROFILE"
-    printf '  px %s/session/payload-shell -> %s//&%s//&%s,\n' \
-      "$SESSION_ROOT" "$BWRAP_PROFILE" "$UNPRIVILEGED_PROFILE" "$SESSION_PROFILE"
+    printf '  px %s/session/payload-shell -> %s,\n' "$SESSION_ROOT" "$PAYLOAD_STACK"
     printf '}\n\n'
     printf 'profile %s flags=(attach_disconnected,mediate_deleted) {\n' "$UNPRIVILEGED_PROFILE"
     printf '%s' "$NAMESPACE_SETUP_ALLOWANCES"
     printf '  allow pix /** -> &%s,\n' "$UNPRIVILEGED_PROFILE"
-    printf '  px %s/session/payload-shell -> %s//&%s//&%s,\n' \
-      "$SESSION_ROOT" "$BWRAP_PROFILE" "$UNPRIVILEGED_PROFILE" "$SESSION_PROFILE"
+    printf '  px %s/session/payload-shell -> %s,\n' "$SESSION_ROOT" "$PAYLOAD_STACK"
     printf '  audit deny capability,\n'
     printf '}\n\n'
+    printf 'profile %s flags=(attach_disconnected) {\n' "$DENIES_PROFILE"
+    printf '  allow capability,\n'
+    printf '%s' "$NAMESPACE_SETUP_ALLOWANCES"
+    printf '  allow ix /**,\n'
+    cat "$DENIES_FILE"
+    printf '}\n\n'
     printf 'profile %s flags=(attach_disconnected) {\n' "$SESSION_PROFILE"
-    cat "$BODY_FILE"
+    cat "$GRANTS_FILE"
     printf '}\n'
   } > "$POLICY_FILE"
 
   "$PARSER" -N "$POLICY_FILE" > "$WORK_DIRECTORY/names"
   DECLARED=$(LC_ALL=C sort < "$WORK_DIRECTORY/names")
-  EXPECTED=$(printf '%s\n%s\n%s\n' "$BWRAP_PROFILE" "$SESSION_PROFILE" "$UNPRIVILEGED_PROFILE" | LC_ALL=C sort)
+  EXPECTED=$(printf '%s\n%s\n%s\n%s\n' "$BWRAP_PROFILE" "$DENIES_PROFILE" "$SESSION_PROFILE" "$UNPRIVILEGED_PROFILE" \
+    | LC_ALL=C sort)
   [ "$DECLARED" = "$EXPECTED" ] || refuse "policy declares profiles outside this session: $DECLARED"
 }
+
+# One path as warden writes it: a letter, a digit, a wildcard or an octal escape, never a blank or a comma.
+CLAUSE_PATH='/([A-Za-z0-9/._*?-]|\\[0-7]{3})*'
+GRANTED_LETTERS='([mrwk]+(ix)?|ix)'
 
 NAMESPACE_SETUP_ALLOWANCES='  allow file rwlkm /{**,},
   allow network,
@@ -237,8 +278,8 @@ my $PR_SET_PDEATHSIG = 1;
 my $PR_SET_DUMPABLE = 4;
 my %PRCTL = (x86_64 => 157, aarch64 => 167);
 my $MINIMUM_HAND_OFF_MS = 3000;
-my $LISTED = qr{^warden-(?:bwrap|unpriv|sandbox)-$ID(?://| )};
-my $CARRIER = qr{(?:^|//&)warden-(?:bwrap|unpriv|sandbox)-$ID(?: |//|$)};
+my $LISTED = qr{^(warden-(?:bwrap|unpriv|denies|sandbox)-$ID)(?://| )};
+my $CARRIER = qr{(?:^|//&)warden-(?:bwrap|unpriv|denies|sandbox)-$ID(?: |//|$)};
 my $LOCK_PATH = "$POLICY/locks/$ID";
 my $ORIGIN = "$POLICY/$ID.origin";
 my $OWNER = $$;
@@ -517,10 +558,13 @@ sub run_parser {
 
 sub remove_profiles {
   my $file = "$WORK/policy";
+  open(my $list, "<", $PROFILES) or return 0;
+  my %names = map { $_ =~ $LISTED ? ($1 => 1) : () } <$list>;
+  close $list or return 0;
   open(my $stubs, ">", $file) or return 0;
-  printf {$stubs} "profile %s {\n}\n", "warden-$_-$ID" for qw(bwrap unpriv sandbox);
+  printf {$stubs} "profile %s {\n}\n", $_ for sort keys %names;
   close $stubs or return 0;
-  run_parser("-R", $file);
+  run_parser("-R", $file) if %names;
   return none_listed();
 }
 

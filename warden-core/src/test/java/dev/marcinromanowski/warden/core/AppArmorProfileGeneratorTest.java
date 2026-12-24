@@ -952,7 +952,7 @@ class AppArmorProfileGeneratorTest {
     assertThat(AppArmorProfileGenerator.BOOTSTRAP_GRANTS)
         .isNotEmpty()
         .allSatisfy(grant -> assertThat(profile)
-            .contains(grant.clause() + ",")
+            .contains(grant.pattern() + " " + grant.modes() + ",")
         );
   }
 
@@ -1037,7 +1037,7 @@ class AppArmorProfileGeneratorTest {
 
   @Test
   void emitsEveryDenyInTheListAndNoOtherWithTheLettersItCarries() {
-    List<String> emitted = denyClausesIn(AppArmorProfileGenerator.BOOTSTRAP_ALLOWANCES);
+    List<String> emitted = denyClausesIn(generate(List.of()));
 
     assertThat(emitted)
         .containsExactly(
@@ -1091,7 +1091,7 @@ class AppArmorProfileGeneratorTest {
 
   @Test
   void coversWithTheListEveryPathItsOwnBootstrapTextGrants() {
-    List<Path> granted = everyLiteralPrefixGrantedIn(AppArmorProfileGenerator.BOOTSTRAP_ALLOWANCES);
+    List<Path> granted = everyLiteralPrefixGrantedIn(generate(List.of()));
 
     assertThat(granted)
         .isNotEmpty();

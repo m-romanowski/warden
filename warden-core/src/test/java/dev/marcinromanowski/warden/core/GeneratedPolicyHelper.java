@@ -81,7 +81,7 @@ record GeneratedPolicyHelper(Path root, Path helper, Path policy, Path store, Pa
 
   void list(String sessionId) throws IOException {
     StringBuilder lines = new StringBuilder();
-    for (String kind : List.of("bwrap", "unpriv", "sandbox")) {
+    for (String kind : List.of("bwrap", "unpriv", "denies", "sandbox")) {
       lines.append("warden-")
           .append(kind)
           .append('-')

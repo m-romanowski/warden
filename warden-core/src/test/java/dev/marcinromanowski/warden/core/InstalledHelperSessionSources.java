@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 
 final class InstalledHelperSessionSources implements LeftSessionSources {
 
-  private static final Pattern SESSION_PROFILE = Pattern.compile("^warden-(?:bwrap|unpriv|sandbox)-([0-9a-f]{32})(?://.*)?$");
+  private static final Pattern SESSION_PROFILE = Pattern.compile("^warden-(?:bwrap|unpriv|denies|sandbox)-([0-9a-f]{32})(?://.*)?$");
 
   @Override
   public Set<String> loadedIds() throws IOException {

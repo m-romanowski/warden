@@ -84,7 +84,7 @@ class BwrapSessionStoreTest {
   void removesTheSessionPolicyOnCloseEvenWhenNothingEverHeldTheHandleToIt() throws IOException {
     String sessionId = newSessionId();
     BwrapSession session = BwrapSessionStore.open(sessionId, _ -> {}, SandboxTimeouts.defaults(), TestHostTools.SUDO);
-    TestProcesses.run(helperCommand("load", sessionId), "  /** r,\n");
+    TestProcesses.run(helperCommand("load", sessionId), HelperBodies.of("  /** r,\n"));
     assertThat(loadedProfileNames())
         .contains("warden-sandbox-" + sessionId);
 
@@ -111,7 +111,7 @@ class BwrapSessionStoreTest {
   void reclaimsTheProfilesAndFilesOfTheSessionNoOneIsHoldingAnyMore() throws IOException {
     String abandoned = newSessionId();
     stageSession(abandoned);
-    TestProcesses.run(helperCommand("load", abandoned), "  /** r,\n");
+    TestProcesses.run(helperCommand("load", abandoned), HelperBodies.of("  /** r,\n"));
     assertThat(loadedProfileNames())
         .contains("warden-sandbox-" + abandoned);
 

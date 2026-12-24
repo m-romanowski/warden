@@ -101,7 +101,7 @@ class LoadedProfilesEnforcementTest {
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
     Path stillLists = Files.createDirectories(scratch.resolve("still-lists"));
     int entry = 0;
-    for (String profile : List.of(names.bwrapProfile(), names.unprivilegedProfile(), names.sessionProfile())) {
+    for (String profile : names.all()) {
       Path at = Files.createDirectories(stillLists.resolve("p." + entry++));
       Files.writeString(at.resolve("name"), profile + "\n");
       Files.writeString(at.resolve("mode"), LoadedProfiles.ENFORCE + "\n");

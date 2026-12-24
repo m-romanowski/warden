@@ -1207,7 +1207,7 @@ and the seventh until node starts with its log file outside the grants.
   the helper's `unload <id>` alone. It lists the helper's leftover `session.*` work directories and
   each `<id>.origin` whose profiles are not loaded too, with a removal by name for the first and the
   helper's `unload <id>` for the second. Run those inside the guest, `limactl shell warden-linux`. The
-  helper unloads the session's three profiles and succeeds when they are already gone, so a directory
+  helper unloads the session's four profiles and succeeds when they are already gone, so a directory
   goes only after its profiles. An unload that answers 75 found a live task of that session: end the
   carrier first, then run it again.
 

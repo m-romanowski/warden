@@ -42,7 +42,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -533,7 +532,7 @@ class BwrapSessionReleaseEnforcementTest {
         .contains("decoy-denied")
         .doesNotContain("decoy-read", DECOY);
     assertThat(loaded)
-        .hasSize(3);
+        .hasSize(4);
   }
 
   @Test
@@ -551,8 +550,8 @@ class BwrapSessionReleaseEnforcementTest {
       before = Files.readAllLines(request.logFile()
           .toPath());
       AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(host.sessionId());
-      Path stubs = Files.writeString(scratch.resolve("stubs"), Stream.of(names.bwrapProfile(), names.unprivilegedProfile(),
-              names.sessionProfile())
+      Path stubs = Files.writeString(scratch.resolve("stubs"), names.all()
+          .stream()
           .map(name -> "profile " + name + " {\n}\n")
           .reduce("", String::concat));
 

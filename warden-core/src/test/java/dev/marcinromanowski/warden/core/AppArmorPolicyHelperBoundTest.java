@@ -3,6 +3,9 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -15,12 +18,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @EnabledOnOs(OS.LINUX)
 @KernelTest
@@ -53,8 +60,10 @@ class AppArmorPolicyHelperBoundTest {
   }
 
   @Test
-  void loadsAndRemovesExactlyTheThreeProfilesTheSessionIdNames() throws IOException {
+  void loadsAndRemovesExactlyTheFourProfilesTheSessionIdNames() throws IOException {
     String sessionId = newSessionId();
+    List<String> names = AppArmorSessionProfileNames.of(sessionId)
+        .all();
 
     SandboxExecResult loaded = helper("load", sessionId, WELL_FORMED_BODY);
     Map<String, String> whileLoaded = loadedProfiles();
@@ -63,15 +72,11 @@ class AppArmorPolicyHelperBoundTest {
     assertThat(loaded)
         .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(whileLoaded)
-        .containsKeys(
-            "warden-bwrap-" + sessionId, "warden-unpriv-" + sessionId, "warden-sandbox-" + sessionId
-        );
+        .containsKeys(names.toArray(String[]::new));
     assertThat(unloaded)
         .hasFieldOrPropertyWithValue("exitCode", 0);
     assertThat(loadedProfiles())
-        .doesNotContainKeys(
-            "warden-bwrap-" + sessionId, "warden-unpriv-" + sessionId, "warden-sandbox-" + sessionId
-        );
+        .doesNotContainKeys(names.toArray(String[]::new));
   }
 
   @Test
@@ -181,6 +186,146 @@ class AppArmorPolicyHelperBoundTest {
         .isNotZero();
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "  deny /etc/shadow r,\n  /** r,\n",
+      "  deny /etc/shadow r,\n# warden-policy-grants\n  /** r,\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow r,\n# warden-policy-grants\n",
+      "  deny /etc/shadow r,\n",
+      "# warden-policy-grants\n",
+      "  deny /etc/shadow r,\n  allow /etc/gshadow r,\n# warden-policy-grants\n  /** r,\n",
+      "  #include <abstractions/base>\n  deny /etc/shadow r,\n# warden-policy-grants\n  /** r,\n",
+      "  priority=3 allow /etc/shadow r,\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow r, allow /etc/gshadow r,\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow r, priority=3 allow /etc/gshadow r,\n# warden-policy-grants\n  /** r,\n",
+      "  priority=1 allow /etc/shadow r, deny /etc/gshadow r,\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/a b r,\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow q,\n# warden-policy-grants\n  /** r,\n",
+      "  priority=1 allow /etc/shadow px,\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow r\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow r, #include <abstractions/base>\n# warden-policy-grants\n  /** r,\n",
+      "  deny /etc/shadow r,\n# warden-policy-grants\n  # nothing granted\n\n",
+      "  deny /etc/shadow r,\n# warden-policy-grants\n  network,\n"
+  })
+  void refusesTheBodyWithoutExactlyOneHalfOfGrantsAndOneOfDenies(String body) throws IOException {
+    String sessionId = newSessionId();
+    String control = newSessionId();
+
+    SandboxExecResult refused = helperReading("load", sessionId, body);
+    SandboxExecResult accepted = helperReading("load", control,
+        "  deny /**/a\\176b?/*.key rwlkmx, # a reason, with a comma\n  priority=1 allow /etc/a rwkix,\n  priority=2 deny /etc/ w,\n"
+            + "# warden-policy-grants\n  /** r,\n");
+    final Map<String, String> whileLoaded = loadedProfiles();
+    helper("unload", control, "");
+
+    assertThat(refused)
+        .hasFieldOrPropertyWithValue("exitCode", 64);
+    assertThat(accepted)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(whileLoaded)
+        .containsKey("warden-denies-" + control)
+        .doesNotContainKeys(AppArmorSessionProfileNames.of(sessionId)
+            .all()
+            .toArray(String[]::new));
+  }
+
+  @Test
+  void bodyCutAtAnyLineBeforeItsFirstPathGrantIsRefused() throws IOException {
+    String sessionId = newSessionId();
+    List<String> body = bodyWithOneDeny(sessionId)
+        .lines()
+        .toList();
+    int firstGrant = body.indexOf("  /bin/** rix,");
+    Map<Integer, Integer> exits = new TreeMap<>();
+    for (int kept = 0; kept <= firstGrant; kept++) {
+      String cut = body.subList(0, kept)
+          .stream()
+          .map(line -> line + "\n")
+          .collect(Collectors.joining());
+      SandboxExecResult refused = helperReading("dump", sessionId, cut);
+      exits.put(kept, refused.exitCode());
+    }
+    SandboxExecResult whole = helperReading("dump", sessionId, String.join("\n", body) + "\n");
+
+    assertThat(body.subList(0, firstGrant))
+        .contains("  deny /**/*.env r, # denied anywhere", "  deny /home/.ecryptfs/*/.Private/** rwlmx,");
+    assertThat(exits)
+        .hasSize(firstGrant + 1)
+        .allSatisfy((_, exit) -> assertThat(exit)
+            .isEqualTo(64));
+    assertThat(whole)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "  deny /**/*.env r", "  deny /**/*.env r, # denied any", "# warden-policy-gr", "# warden-policy-grants",
+      "  deny /root/.Private/** rwl", "  deny /home/.ecryptfs/*/.Private/** rwlmx,", "  /bin/** ri", "  /bin/** rix",
+      "  allow /w/** r", "  allow /w/** r, # gran"
+  })
+  void bodyCutBeforeTheCommaOrInsideTheCommentOfLineIsRefused(String last) throws IOException {
+    String sessionId = newSessionId();
+    String body = bodyWithOneDeny(sessionId);
+    int cut = body.indexOf(last) + last.length();
+
+    SandboxExecResult refused = helperReading("dump", sessionId, body.substring(0, cut));
+    SandboxExecResult whole = helperReading("dump", sessionId, body);
+
+    assertThat(body)
+        .containsOnlyOnce(last);
+    assertThat(refused.exitCode())
+        .isNotZero();
+    assertThat(whole)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+  }
+
+  @Test
+  void bodyCutBehindItsFirstPathGrantKeepsEveryDeny() throws IOException {
+    String sessionId = newSessionId();
+    String body = bodyWithOneDeny(sessionId);
+    String firstGrant = "  /bin/** rix,\n";
+
+    SandboxExecResult cut = helperReading("dump", sessionId, body.substring(0, body.indexOf(firstGrant) + firstGrant.length()));
+
+    assertThat(cut)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(cut.output())
+        .contains("  deny /**/*.env r, # denied anywhere\n")
+        .contains(AppArmorProfileGenerator.BOOTSTRAP_DENIES.stream()
+            .map(path -> "  deny " + path + " rwlmx,\n")
+            .toList())
+        .contains(firstGrant)
+        .doesNotContain("  allow /w/** r");
+  }
+
+  private static String bodyWithOneDeny(String sessionId) {
+    List<FilesystemRule> rules = List.of(
+        FilesystemRule.denyRead(RulePath.glob("**/*.env"), "denied anywhere"),
+        FilesystemRule.allow(RulePath.tree("/w"), "granted", AccessKind.READ)
+    );
+    return AppArmorProfileGenerator.sessionProfileBody("warden-sandbox-" + sessionId, rules, Optional.empty(), Optional.empty(),
+        BwrapArgvGenerator.pathsThisBootstrapMountsOver());
+  }
+
+  @Test
+  void loadsTheBodyWhoseDeniesHalfIsEmpty() throws IOException {
+    String sessionId = newSessionId();
+
+    SandboxExecResult loaded = helperReading("load", sessionId, "# warden-policy-grants\n  /** r,\n");
+    final Map<String, String> whileLoaded = loadedProfiles();
+    final SandboxExecResult dumped = helperReading("dump", sessionId, "# warden-policy-grants\n  /** r,\n");
+    helper("unload", sessionId, "");
+
+    assertThat(loaded)
+        .hasFieldOrPropertyWithValue("exitCode", 0);
+    assertThat(whileLoaded)
+        .containsKeys(AppArmorSessionProfileNames.of(sessionId)
+            .all()
+            .toArray(String[]::new));
+    assertThat(dumped.output())
+        .contains("  allow ix /**,\n}\n\nprofile warden-sandbox-" + sessionId + " flags=(attach_disconnected) {\n  /** r,\n}\n");
+  }
+
   private static String sha256(byte[] content) {
     try {
       return HexFormat.of()
@@ -197,7 +342,11 @@ class AppArmorPolicyHelperBoundTest {
         .replace("-", "");
   }
 
-  private static SandboxExecResult helper(String action, String sessionId, String body) throws IOException {
+  private static SandboxExecResult helper(String action, String sessionId, String grants) throws IOException {
+    return helperReading(action, sessionId, HelperBodies.of(grants));
+  }
+
+  private static SandboxExecResult helperReading(String action, String sessionId, String body) throws IOException {
     return TestProcesses.run(
         List.of("sudo", AppArmorSessionPolicy.POLICY_HELPER.toString(), action, sessionId), body
     );

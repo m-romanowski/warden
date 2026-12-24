@@ -16,8 +16,6 @@ import org.junit.jupiter.api.condition.OS;
 @KernelTest
 class AppArmorPolicyTransitionTest {
 
-  private static final String BODY = "  #include <abstractions/base>\n  /** r,\n";
-
   @Test
   void transitionsOnThePayloadShellAloneIntoTheStackCarryingTheCallersProfile() throws IOException {
     String sessionId = UUID.randomUUID()
@@ -28,9 +26,8 @@ class AppArmorPolicyTransitionTest {
         .filter(line -> line.contains(" -> "))
         .map(String::strip)
         .toList();
-    String stack = "warden-bwrap-" + sessionId
-        + "//&warden-unpriv-" + sessionId
-        + "//&warden-sandbox-" + sessionId;
+    String stack = AppArmorSessionProfileNames.of(sessionId)
+        .stackedLabel();
 
     assertThat(String.join("\n", policy))
         .contains(" -> ");
@@ -64,7 +61,7 @@ class AppArmorPolicyTransitionTest {
 
     SandboxExecResult dumped = TestProcesses.run(
         List.of("sudo", AppArmorSessionPolicy.POLICY_HELPER.toString(), "dump", sessionId),
-        BODY
+        HelperBodies.READING_EVERYTHING
     );
 
     assertThat(dumped)

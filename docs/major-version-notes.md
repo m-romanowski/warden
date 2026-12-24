@@ -20,6 +20,13 @@ there and works on macOS. That is not new in this release. What such a lock is f
 > `directoryThePatternSpellsCannotBeMovedAwayFromItsDeny`,
 > `unrelatedDirectoryOfThatNameStaysWhereItIsAndOnLinuxCannotBeMade`
 
+On Linux a session loads four AppArmor profiles, and a payload's label has a fourth member,
+`warden-denies-<id>`. A launcher in an AppArmor profile of its own needs its `signal` rule for that label
+too. The policy helper has contract 7, so the install step has to run again before the first launch. A long
+deny list compiles in under three seconds where it took half a minute, and each open of a file costs a third of
+a microsecond more, see
+[decisions.md](decisions.md#the-denies-compile-in-a-profile-of-their-own).
+
 `SandboxLaunchRequest` adds explicit terminal mode, an embedded-terminal starter and the
 `SandboxLaunchRequest.ownPtyReadingUsersTerminalsAllowed` record component. Callers constructing the record directly
 must supply the new components. Builders default to NONE and a disabled own-PTY option.

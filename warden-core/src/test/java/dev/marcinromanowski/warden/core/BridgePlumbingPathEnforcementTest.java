@@ -321,6 +321,7 @@ class BridgePlumbingPathEnforcementTest {
     Map<String, Integer> counted = new TreeMap<>();
     for (String[] run : runs(root)) {
       String label = run[0].replace(names.sessionProfile(), "SESSION")
+          .replace(names.deniesProfile(), "DENIES")
           .replace(names.unprivilegedProfile(), "UNPRIV")
           .replace(names.bwrapProfile(), "BWRAP");
       counted.merge(label + " uid=" + run[1] + " args=" + run[2], 1, Integer::sum);

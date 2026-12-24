@@ -33,8 +33,8 @@ class ProfilesWithoutExceptionTest {
 
     assertThat(AppArmorProfileGenerator.generate("stored-text", rules))
         .doesNotContain("priority=");
-    assertThat(appArmor(rules, base))
-        .isEqualTo(stored(ruleSet + ".apparmor"));
+    assertThat(AppArmorHalfLines.rendered(rules, base))
+        .isEqualTo(AppArmorHalfLines.ofTheSingleProfileStoredIn("/profiles-without-exception/" + ruleSet + ".apparmor"));
     assertThat(seatbelt(rules, base))
         .isEqualTo(stored(ruleSet + ".sb"));
   }
@@ -84,11 +84,6 @@ class ProfilesWithoutExceptionTest {
     };
   }
 
-  static String appArmor(List<FilesystemRule> rules, Path base) {
-    return withoutTheDirectoriesAbove(base, AppArmorProfileGenerator.generate("stored-text", rules),
-        directory -> AppArmorGlobTranslator.toAppArmorPattern(RulePath.literal(directory)));
-  }
-
   static String seatbelt(List<FilesystemRule> rules, Path base) {
     SeatbeltFilePlace place = new SeatbeltFilePlace(Path.of("/private/var/folders/stored"), new LaunchingUser(4242, () -> "someone"));
     return withoutTheDirectoriesAbove(base, SeatbeltProfileGenerator.generate(rules, 1080, Optional.empty(),
@@ -103,7 +98,7 @@ class ProfilesWithoutExceptionTest {
   private static String withoutTheDirectoriesAbove(Path base, String profile, UnaryOperator<String> spelled) {
     List<String> above = Stream.iterate(base.getParent(), directory -> directory.getParent() != null, Path::getParent)
         .map(directory -> spelled.apply(directory.toString()))
-        .flatMap(directory -> Stream.of("deny " + directory + "/ w,", "deny " + directory + " w,", "\"^" + directory + "$\""))
+        .map(directory -> "\"^" + directory + "$\"")
         .toList();
     return profile.lines()
         .filter(line -> above.stream()

@@ -37,7 +37,7 @@ class ExceptionAncestorParserTimingEnforcementTest {
           ? FilesystemRule.exception(RulePath.literal(fixture), "fixture", AccessKind.READ)
           : FilesystemRule.denyRead(RulePath.literal(fixture), "denied fixture"));
     }
-    Path profile = Files.writeString(raw.resolve("profile"), AppArmorProfileGenerator.generate("exception-timing", rules));
+    Path profile = Files.writeString(raw.resolve("profile"), HelperBodies.compiledPair("exception-timing", rules));
     long start = System.nanoTime();
     SandboxExecResult result = TestProcesses.run(List.of("/usr/sbin/apparmor_parser", "-Q", "-K", profile.toString()));
     long elapsed = System.nanoTime() - start;

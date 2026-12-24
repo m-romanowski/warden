@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -21,16 +21,14 @@ import java.util.Set;
 
 final class AppArmorProfileGenerator {
 
-  private static final String INCLUDE_KEYWORD = "include";
   private static final String TUNABLES_INCLUDE = "#include <tunables/global>\n\n";
-  private static final int EXCEPTION_PRIORITY = 1;
-  private static final int ANCESTOR_PRIORITY = EXCEPTION_PRIORITY + 1;
 
   static final String BWRAP_BRIDGE_DIRECTORY = "/tmp/warden-sandbox-bridge";
 
   private static final String SOCKET_MODE = "rw";
 
-  private static final char DIRECTORY_LISTING_MODE = 'r';
+  private static final String DIRECTORY_LISTING_MODE = "r";
+  private static final String WRITE_MODE = "w";
   private static final String TREE_ROOT_REASON = "the root of a granted tree";
 
   static final String BOOTSTRAP_DENY_MODE = "rwlmx";
@@ -52,15 +50,6 @@ final class AppArmorProfileGenerator {
       new BootstrapGrant("/usr/lib64", "mrix"),
       new BootstrapGrant("/usr/share", "r")
   );
-
-  static final String BOOTSTRAP_ALLOWANCES =
-      """
-      #include <abstractions/base>
-      #include <abstractions/ssl_certs>
-      """
-          + denyLines(BOOTSTRAP_DENIES)
-          + "network,\n"
-          + clauseLines(BOOTSTRAP_GRANTS);
 
   private AppArmorProfileGenerator() {
   }
@@ -105,13 +94,14 @@ final class AppArmorProfileGenerator {
       Optional<String> stackedLabel,
       Set<Path> namespaceMountPoints
   ) {
-    return sessionProfileBody(profileName, ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(
+    PolicyHalves policy = sessionPolicy(profileName, ResolvedDenySpellings.withEverySpellingTheKernelMayPresent(
         List.copyOf(Preconditions.nonNull(filesystemRules, "filesystemRules")),
         Preconditions.nonNull(namespaceMountPoints, "namespaceMountPoints")
     ), sessionPaths, stackedLabel, namespaceMountPoints);
+    return policy.text();
   }
 
-  static String sessionProfileBody(
+  static PolicyHalves sessionPolicy(
       String profileName,
       SpellingExpansion expansion,
       Optional<BwrapSessionPaths> sessionPaths,
@@ -127,17 +117,26 @@ final class AppArmorProfileGenerator {
     if (requiredSessionPaths.isPresent()) {
       requireEveryExceptionNamesSomethingThisLaunchBinds(requiredRules, namespaceMountPoints);
     }
-    StringBuilder profile = new StringBuilder();
-    profile.append(indent(BOOTSTRAP_ALLOWANCES))
-        .append(indent(sameProfileSignalAllowances(requiredName, stackedLabel)));
-    requiredSessionPaths.ifPresent(paths -> appendReservedClauses(profile, paths));
+    PolicyHalves policy = new PolicyHalves();
+    appendBootstrapClauses(policy);
+    policy.signalPeer(requiredName);
+    stackedLabel.ifPresent(policy::signalPeer);
+    requiredSessionPaths.ifPresent(paths -> appendReservedClauses(policy, paths));
     for (FilesystemRule rule : requiredRules) {
-      appendRuleClause(profile, rule);
+      appendRuleClause(policy, rule);
     }
-    appendTreeRootListingClauses(profile, requiredRules);
-    appendPinnedAncestorClauses(profile, locks);
-    appendDeniedNameWriteClauses(profile, requiredRules);
-    return profile.toString();
+    appendTreeRootListingClauses(policy, requiredRules);
+    appendPinnedAncestorClauses(policy, locks);
+    appendDeniedNameWriteClauses(policy, requiredRules);
+    return policy;
+  }
+
+  private static void appendBootstrapClauses(PolicyHalves policy) {
+    policy.include(PolicyHalves.BASE_ABSTRACTION);
+    policy.include(PolicyHalves.TRUST_STORE_ABSTRACTION);
+    BOOTSTRAP_DENIES.forEach(deny -> policy.ownDeny(deny, BOOTSTRAP_DENY_MODE));
+    policy.network();
+    BOOTSTRAP_GRANTS.forEach(grant -> policy.ownGrant(grant.pattern(), grant.modes()));
   }
 
   private static void requireEveryExceptionNamesSomethingThisLaunchBinds(
@@ -204,30 +203,20 @@ final class AppArmorProfileGenerator {
         .anyMatch(candidate -> PatternCoverage.covers(candidate.target(), named));
   }
 
-  private static String sameProfileSignalAllowances(String profileName, Optional<String> stackedLabel) {
-    return "signal peer=" + profileName + ",\n"
-        + stackedLabel.map(label -> "signal peer=" + label + ",\n")
-            .orElse("");
-  }
-
-  private static void appendReservedClauses(StringBuilder profile, BwrapSessionPaths paths) {
-    appendReservedClause(profile, paths.targetBinary(), "mrix");
-    appendReservedClause(profile, paths.payloadShell(), "mrix");
-    appendReservedClause(profile, paths.proxySocket(), SOCKET_MODE);
+  private static void appendReservedClauses(PolicyHalves policy, BwrapSessionPaths paths) {
+    appendReservedClause(policy, paths.targetBinary(), "mrix");
+    appendReservedClause(policy, paths.payloadShell(), "mrix");
+    appendReservedClause(policy, paths.proxySocket(), SOCKET_MODE);
     paths.controlSocket()
-        .ifPresent(socket -> appendReservedClause(profile, socket, SOCKET_MODE));
-    appendReservedClause(profile, paths.inSandboxBridgeScript(), "r");
-    appendReservedClause(profile, paths.inSandboxProxySocket(), SOCKET_MODE);
+        .ifPresent(socket -> appendReservedClause(policy, socket, SOCKET_MODE));
+    appendReservedClause(policy, paths.inSandboxBridgeScript(), "r");
+    appendReservedClause(policy, paths.inSandboxProxySocket(), SOCKET_MODE);
     paths.inSandboxControlSocket()
-        .ifPresent(socket -> appendReservedClause(profile, socket, SOCKET_MODE));
+        .ifPresent(socket -> appendReservedClause(policy, socket, SOCKET_MODE));
   }
 
-  private static void appendReservedClause(StringBuilder profile, Path path, String mode) {
-    profile.append("  ")
-        .append(AppArmorPathEscaping.escapeLiteralPath(path.toString()))
-        .append(' ')
-        .append(mode)
-        .append(",\n");
+  private static void appendReservedClause(PolicyHalves policy, Path path, String mode) {
+    policy.ownGrant(AppArmorPathEscaping.escapeLiteralPath(path.toString()), mode);
   }
 
   static void requireNothingTheBootstrapGrantsIsBoundOverIt(
@@ -301,20 +290,6 @@ final class AppArmorProfileGenerator {
     return BOOTSTRAP_GRANTS.stream()
         .map(BootstrapGrant::treePath)
         .toList();
-  }
-
-  private static String denyLines(List<String> denies) {
-    return denies.stream()
-        .reduce(
-            "",
-            (accumulated, deny) -> accumulated + "deny " + deny + " " + BOOTSTRAP_DENY_MODE + ",\n",
-            String::concat
-        );
-  }
-
-  private static String clauseLines(List<BootstrapGrant> grants) {
-    return grants.stream()
-        .reduce("", (accumulated, grant) -> accumulated + grant.clause() + ",\n", String::concat);
   }
 
   static void requireNoAllowWardensOwnDeniesSubtractFrom(List<FilesystemRule> rules) {
@@ -431,27 +406,24 @@ final class AppArmorProfileGenerator {
     );
   }
 
-  private static void appendRuleClause(StringBuilder profile, FilesystemRule rule) {
+  private static void appendRuleClause(PolicyHalves policy, FilesystemRule rule) {
     boolean isAllow = effectiveDecisionIsAllow(rule.decision());
     String mode = accessMode(rule.accessKinds(), isAllow);
-    String reason = requireInertReason(rule.reason());
-    String qualifier = rule.decision() == Decision.ALLOW_EXCEPTION ? "priority=" + EXCEPTION_PRIORITY + " " : "";
-    String clauseVerb = isAllow ? "allow" : "deny";
+    PolicyDecision decision = policyDecision(rule.decision());
     for (AppArmorRuleSpelling spelling : spellings(rule, mode, isAllow)) {
-      profile.append("  ")
-          .append(qualifier)
-          .append(clauseVerb)
-          .append(' ')
-          .append(spelling.pattern())
-          .append(' ')
-          .append(spelling.mode())
-          .append(", # ")
-          .append(reason)
-          .append('\n');
+      policy.rule(decision, spelling.pattern(), spelling.mode(), rule.reason());
     }
   }
 
-  private static void appendTreeRootListingClauses(StringBuilder profile, List<FilesystemRule> rules) {
+  private static PolicyDecision policyDecision(Decision decision) {
+    return switch (decision) {
+      case ALLOW -> PolicyDecision.ALLOW;
+      case ALLOW_EXCEPTION -> PolicyDecision.EXCEPTION;
+      case DENY, ASK -> PolicyDecision.DENY;
+    };
+  }
+
+  private static void appendTreeRootListingClauses(PolicyHalves policy, List<FilesystemRule> rules) {
     Set<String> containers = new LinkedHashSet<>();
     for (FilesystemRule rule : rules) {
       if (rule.decision() == Decision.ALLOW && rule.accessKinds()
@@ -461,31 +433,21 @@ final class AppArmorProfileGenerator {
             .ifPresent(container -> containers.add(directoryOnlySpelling(container)));
       }
     }
-    containers.forEach(container -> profile.append("  allow ")
-        .append(container)
-        .append(' ')
-        .append(DIRECTORY_LISTING_MODE)
-        .append(", # ")
-        .append(TREE_ROOT_REASON)
-        .append('\n'));
+    containers.forEach(container -> policy.rule(PolicyDecision.ALLOW, container, DIRECTORY_LISTING_MODE, TREE_ROOT_REASON));
   }
 
-  private static void appendDeniedNameWriteClauses(StringBuilder profile, List<FilesystemRule> rules) {
-    Map<String, String> emitted = new LinkedHashMap<>();
+  private static void appendDeniedNameWriteClauses(PolicyHalves policy, List<FilesystemRule> rules) {
+    Set<String> emitted = new HashSet<>();
     for (FilesystemRule rule : rules) {
       if (!deniesReadingContent(rule) || !rule.target()
           .namesOneExactPath()) {
         continue;
       }
-      emitted.putIfAbsent(
-          AppArmorGlobTranslator.toAppArmorPattern(rule.target()), requireInertReason(rule.reason())
-      );
+      String path = AppArmorGlobTranslator.toAppArmorPattern(rule.target());
+      if (emitted.add(path)) {
+        policy.rule(PolicyDecision.DENY, path, WRITE_MODE, rule.reason());
+      }
     }
-    emitted.forEach((path, reason) -> profile.append("  deny ")
-        .append(path)
-        .append(" w, # ")
-        .append(reason)
-        .append('\n'));
   }
 
   private static boolean deniesReadingContent(FilesystemRule rule) {
@@ -496,20 +458,17 @@ final class AppArmorProfileGenerator {
                 .contains(AccessKind.EXTERNAL_DIRECTORY));
   }
 
-  private static void appendPinnedAncestorClauses(StringBuilder profile, List<AncestorLock> locks) {
-    Map<String, String> emitted = new LinkedHashMap<>();
+  private static void appendPinnedAncestorClauses(PolicyHalves policy, List<AncestorLock> locks) {
+    Set<List<Object>> emitted = new HashSet<>();
     for (AncestorLock lock : locks) {
-      String deny = lock.isAboveAnException() ? "  priority=" + ANCESTOR_PRIORITY + " deny " : "  deny ";
-      String reason = requireInertReason(lock.refusal()
-          .reason());
+      PolicyDecision decision = lock.isAboveAnException() ? PolicyDecision.LOCK : PolicyDecision.DENY;
       for (String spelling : spellings(lock)) {
-        emitted.putIfAbsent(deny + spelling, reason);
+        if (emitted.add(List.of(decision, spelling))) {
+          policy.rule(decision, spelling, WRITE_MODE, lock.refusal()
+              .reason());
+        }
       }
     }
-    emitted.forEach((clause, reason) -> profile.append(clause)
-        .append(" w, # ")
-        .append(reason)
-        .append('\n'));
   }
 
   private static List<String> spellings(AncestorLock lock) {
@@ -564,10 +523,10 @@ final class AppArmorProfileGenerator {
     if (!isAllow) {
       return List.of(base, new AppArmorRuleSpelling(pattern + "/", mode));
     }
-    if (!grantsListing || mode.indexOf(DIRECTORY_LISTING_MODE) < 0) {
+    if (!grantsListing || !mode.contains(DIRECTORY_LISTING_MODE)) {
       return List.of(base);
     }
-    return List.of(base, new AppArmorRuleSpelling(pattern + "/", String.valueOf(DIRECTORY_LISTING_MODE)));
+    return List.of(base, new AppArmorRuleSpelling(pattern + "/", DIRECTORY_LISTING_MODE));
   }
 
   private static boolean matches(String appArmorPattern, String literalCandidate) {
@@ -598,26 +557,5 @@ final class AppArmorProfileGenerator {
 
   private static boolean effectiveDecisionIsAllow(Decision decision) {
     return decision.permitsAccess();
-  }
-
-  private static String requireInertReason(String reason) {
-    if (reason.indexOf('\n') >= 0 || reason.indexOf('\r') >= 0) {
-      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason);
-    }
-    if (reason.indexOf('{') >= 0 || reason.indexOf('}') >= 0) {
-      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a brace: " + reason, reason);
-    }
-    if (reason.contains(INCLUDE_KEYWORD)) {
-      String message = "Sandbox rule reason must not contain \"" + INCLUDE_KEYWORD + "\", which AppArmor"
-          + " honours inside a comment: " + reason;
-      throw new SandboxRuleRejectedException(message, reason);
-    }
-    return reason;
-  }
-
-  private static String indent(String block) {
-    return block.lines()
-        .map(line -> line.isBlank() ? line : "  " + line)
-        .reduce("", (accumulated, line) -> accumulated + line + "\n");
   }
 }

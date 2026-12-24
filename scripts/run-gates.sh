@@ -111,7 +111,7 @@ if [[ "$(uname -s)" == "Linux" ]]; then
         echo "  sudo rm -rf /var/lib/warden/sessions/${entry}"
       fi
     done <<< "${leftover_sessions}"
-    { grep -oE '^warden-(bwrap|unpriv|sandbox)-[0-9a-f]{32}' <<< "${leftover_profiles}" | grep -oE '[0-9a-f]{32}$'
+    { grep -oE '^warden-(bwrap|unpriv|denies|sandbox)-[0-9a-f]{32}' <<< "${leftover_profiles}" | grep -oE '[0-9a-f]{32}$'
       grep -oE '^[0-9a-f]{32}\.origin$' <<< "${leftover_policy}" | grep -oE '^[0-9a-f]{32}'; } | sort -u \
       | while read -r id; do
         grep -qx "${id}" <<< "${leftover_sessions}" || echo "  sudo /usr/local/sbin/warden-apparmor-policy unload ${id}"
