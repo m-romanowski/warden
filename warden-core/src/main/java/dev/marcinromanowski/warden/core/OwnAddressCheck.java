@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,6 +15,7 @@ final class OwnAddressCheck {
   private static final String LINUX = "linux";
   private static final String DARWIN = "darwin";
   private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
+  private static final InetAddress IPV6_LOOPBACK = InetAddress.ofLiteral("::1");
   private static final int SELF_TEST_PORT = 80;
   private static final int BYTE_BITS = 8;
   private static final int BYTE_MASK = 0xFF;
@@ -59,8 +61,7 @@ final class OwnAddressCheck {
       }
       if (CurrentPlatform.current()
           .startsWith(LINUX)) {
-        requireLocal(sources.routes()
-            .answerFor(IPV4_LOOPBACK, SELF_TEST_PORT));
+        requireLoopbacksLocal(listed);
       }
     } catch (AddressCheckFailure failure) {
       throw new SandboxEstablishmentException("The sandbox proxy does not start, because it cannot tell this machine's own addresses"
@@ -167,10 +168,21 @@ final class OwnAddressCheck {
     return answer instanceof RouteFound(RouteType type) && type == RouteType.LOCAL;
   }
 
-  private static void requireLocal(RouteAnswer loopback) {
-    if (!deliveredLocally(loopback)) {
-      throw new AddressCheckFailure("route-self-test-failed", "the route lookup for " + IPV4_LOOPBACK.getHostAddress()
-          + " answered " + loopback + ", not LOCAL");
+  private void requireLoopbacksLocal(List<OwnInterfaceAddress> listed) {
+    requireLocal(IPV4_LOOPBACK);
+    if (listed.stream()
+        .anyMatch(own -> own.address() instanceof Inet6Address && own.address()
+            .isLoopbackAddress())) {
+      requireLocal(IPV6_LOOPBACK);
+    }
+  }
+
+  private void requireLocal(InetAddress loopback) {
+    RouteAnswer answer = sources.routes()
+        .answerFor(loopback, SELF_TEST_PORT);
+    if (!deliveredLocally(answer)) {
+      throw new AddressCheckFailure("route-self-test-failed", "the route lookup for " + loopback.getHostAddress() + " answered "
+          + answer + ", not LOCAL");
     }
   }
 

@@ -51,7 +51,7 @@ class OneExchangeConnectionPoolTest {
           });
       HttpClient client = new HttpClient();
       client.setSocketAddressResolver(delayedOnce);
-      client.getTransport()
+      client.getHttpClientTransport()
           .setConnectionPoolFactory(destination -> new OneExchangeConnectionPool(destination, client.getMaxConnectionsPerDestination(),
               held));
       client.start();
@@ -104,7 +104,7 @@ class OneExchangeConnectionPoolTest {
           });
       HttpClient client = new HttpClient();
       client.setSocketAddressResolver(delayed);
-      client.getTransport()
+      client.getHttpClientTransport()
           .setConnectionPoolFactory(destination -> new OneExchangeConnectionPool(destination, client.getMaxConnectionsPerDestination(),
               held));
       client.start();

@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.client.transport.HttpRequest;
@@ -18,6 +20,7 @@ import org.eclipse.jetty.http.HttpURI;
 import org.eclipse.jetty.http.HttpVersion;
 import org.eclipse.jetty.http.MetaData;
 import org.eclipse.jetty.io.ByteArrayEndPoint;
+import org.eclipse.jetty.server.HttpStream;
 import org.eclipse.jetty.util.Callback;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -485,6 +488,30 @@ class ClientExchangeTest {
 
     assertThat(lines)
         .containsExactly(SUBJECT + GONE, "HTTP GET http://b.example/" + GONE);
+  }
+
+  @Test
+  void runsTheAnswerHookWhenTheStreamItWrapsThrowsAsItSucceedsOrFails() {
+    IllegalStateException thrownByJetty = new IllegalStateException("the wrapped stream threw");
+    AtomicInteger hooks = new AtomicInteger();
+    HttpStream throwing = new HttpStream.Wrapper(new SentStream()) {
+      @Override
+      public void succeeded() {
+        throw thrownByJetty;
+      }
+
+      @Override
+      public void failed(Throwable failure) {
+        throw thrownByJetty;
+      }
+    };
+    ClientStream succeeding = new ClientStream(throwing, exchange, () -> true, hooks::incrementAndGet);
+    ClientStream failing = new ClientStream(throwing, exchangeAt(2), () -> true, hooks::incrementAndGet);
+
+    assertThat(List.of(catchThrowable(succeeding::succeeded), catchThrowable(() -> failing.failed(CUT))))
+        .containsOnly(thrownByJetty);
+    assertThat(hooks)
+        .hasValue(2);
   }
 
   @Test

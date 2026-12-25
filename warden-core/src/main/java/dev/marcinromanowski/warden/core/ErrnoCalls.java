@@ -6,15 +6,18 @@ import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
+import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
 import java.util.Arrays;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class ErrnoCalls {
 
   private static final StructLayout CALL_STATE = Linker.Option.captureStateLayout();
   private static final VarHandle ERRNO = CALL_STATE.varHandle(MemoryLayout.PathElement.groupElement("errno"));
+  private static final Runnable NOTHING = () -> {};
 
   private ErrnoCalls() {
   }
@@ -24,20 +27,49 @@ final class ErrnoCalls {
   }
 
   static MethodHandle link(String name, FunctionDescriptor descriptor, Supplier<RuntimeException> absent, Linker.Option... options) {
-    Linker linker = Linker.nativeLinker();
-    MemorySegment symbol = linker.defaultLookup()
-        .find(name)
+    return link(Linker.nativeLinker()
+        .defaultLookup(), name, descriptor, absent, options);
+  }
+
+  static MethodHandle link(
+      SymbolLookup lookup,
+      String name,
+      FunctionDescriptor descriptor,
+      Supplier<RuntimeException> absent,
+      Linker.Option... options
+  ) {
+    MemorySegment symbol = lookup.find(name)
         .orElseThrow(absent);
     Linker.Option[] withTheState = Arrays.copyOf(options, options.length + 1);
     withTheState[options.length] = Linker.Option.captureCallState("errno");
-    return linker.downcallHandle(symbol, descriptor, withTheState);
+    return Linker.nativeLinker()
+        .downcallHandle(symbol, descriptor, withTheState);
   }
 
   static int call(MethodHandle handle, Arena arena, Runnable afterTheCall, Object... arguments) {
     return (int) callLong(handle, arena, afterTheCall, arguments);
   }
 
+  static int callCountingBytes(MethodHandle handle, Arena arena, Object... arguments) {
+    return (int) callLong(handle, arena, NOTHING, ErrnoCalls::threwUnexpectedly, 0L, arguments);
+  }
+
   static long callLong(MethodHandle handle, Arena arena, Runnable afterTheCall, Object... arguments) {
+    return callLong(handle, arena, afterTheCall, ErrnoCalls::threwUnexpectedly, -1L, arguments);
+  }
+
+  static long callLong(MethodHandle handle, Arena arena, Function<Throwable, RuntimeException> threw, Object... arguments) {
+    return callLong(handle, arena, NOTHING, threw, -1L, arguments);
+  }
+
+  private static long callLong(
+      MethodHandle handle,
+      Arena arena,
+      Runnable afterTheCall,
+      Function<Throwable, RuntimeException> threw,
+      long failedAtOrBelow,
+      Object... arguments
+  ) {
     MemorySegment state = arena.allocate(CALL_STATE);
     Object[] withTheState = new Object[arguments.length + 1];
     withTheState[0] = state;
@@ -49,9 +81,13 @@ final class ErrnoCalls {
     } catch (RuntimeException | Error failure) {
       throw failure;
     } catch (Throwable unexpected) {
-      throw new IllegalStateException("a native call threw " + unexpected, unexpected);
+      throw threw.apply(unexpected);
     }
     afterTheCall.run();
-    return result < 0 ? -(int) ERRNO.get(state, 0L) : result;
+    return result <= failedAtOrBelow ? -(int) ERRNO.get(state, 0L) : result;
+  }
+
+  private static RuntimeException threwUnexpectedly(Throwable unexpected) {
+    return new IllegalStateException("a native call threw " + unexpected, unexpected);
   }
 }

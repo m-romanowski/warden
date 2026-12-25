@@ -77,6 +77,11 @@ final class SandboxConnectHandler extends ConnectHandler {
       Response.writeError(request, response, callback, HttpStatus.BAD_REQUEST_400);
       return;
     }
+    if (host.inInvalidDomain()) {
+      exchange.refused(exchange.subject(), HttpStatus.FORBIDDEN_403 + " " + RefusalReason.RESERVED_TUNNEL);
+      SandboxRefusal.write(request, response, callback);
+      return;
+    }
     if (ownAddress.refusedAsTarget(request, response, callback, host, hostPort.getPort())) {
       return;
     }

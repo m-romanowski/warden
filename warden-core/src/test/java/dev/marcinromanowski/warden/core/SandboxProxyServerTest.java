@@ -4084,6 +4084,11 @@ class SandboxProxyServerTest {
         "GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000000\r\n\r\n"
             + "CONNECT /x HTTP/1.1\r\nHost: b-later.example:443\r\n\r\n"
     ));
+    if (outcome.refusals()
+        .isEmpty()) {
+      System.out.println("[no target] no refusal line, statuses " + outcome.statuses() + ", lines " + outcome.lines()
+          + ", raw layer kept " + outcome.rawHeads());
+    }
 
     assertThat(outcome.refusals())
         .singleElement()

@@ -112,6 +112,16 @@ class CanonicalHostTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @ParameterizedTest
+  @CsvSource({"a.invalid, true", "A.INVALID., true", "invalid, true", "ａ.ｉｎｖａｌｉｄ, true", "s.broker.invalid, true",
+      "invalid.example, false", "xinvalid, false", "localhost, false", "x.test, false", "example, false", "x.example, false",
+      "192.0.2.7, false", "[2001:db8::1], false"})
+  void tellsTheReservedInvalidNameAndEveryNameUnderItFromEveryOtherHost(String spelling, boolean inInvalidDomain) {
+    assertThat(CanonicalHost.of(spelling)
+        .inInvalidDomain())
+        .isEqualTo(inInvalidDomain);
+  }
+
   private static String spelled(String spelling) {
     return CODE_POINT.matcher(spelling)
         .replaceAll(codePoint -> Character.toString(Integer.parseInt(codePoint.group(1), 16)));

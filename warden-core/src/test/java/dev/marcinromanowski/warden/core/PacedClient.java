@@ -17,6 +17,9 @@ import java.util.concurrent.Semaphore;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.eclipse.jetty.client.HttpClient;
+import org.eclipse.jetty.io.Connection;
+import org.eclipse.jetty.io.EndPoint;
+import org.eclipse.jetty.server.Connector;
 import org.eclipse.jetty.server.Server;
 
 final class PacedClient {
@@ -28,6 +31,7 @@ final class PacedClient {
   private static final int QUIET_MILLIS = 500;
   private static final int LAST_ANSWER_MILLIS = 3000;
   private static final int READ_BYTES = 16_384;
+  private static final int KEPT_HEADS = 64;
 
   private PacedClient() {
   }
@@ -36,6 +40,7 @@ final class PacedClient {
     List<String> diagnostics = new CopyOnWriteArrayList<>();
     ByteArrayOutputStream received = new ByteArrayOutputStream();
     Semaphore reportedSent = new Semaphore(0);
+    List<Utf8HostEndPoint> rawLayers = new ArrayList<>();
     Server proxyServer = new Server();
     try (AnsweringOrigin origin = AnsweringOrigin.start(reportedSent)) {
       try (
@@ -62,6 +67,7 @@ final class PacedClient {
             out.flush();
           }
           Thread.sleep(PAUSE_MILLIS);
+          rawLayersOf(proxyServer, rawLayers);
           drain(client, in, received, QUIET_MILLIS);
         }
         drain(client, in, received, LAST_ANSWER_MILLIS);
@@ -74,7 +80,32 @@ final class PacedClient {
     }
     return new PacedOutcome(statuses, diagnostics.stream()
         .filter(line -> !line.startsWith("proxy "))
-        .toList());
+        .toList(), keptHeads(rawLayers));
+  }
+
+  private static void rawLayersOf(Server proxyServer, List<Utf8HostEndPoint> rawLayers) {
+    for (Connector connector : proxyServer.getConnectors()) {
+      for (EndPoint endPoint : connector.getConnectedEndPoints()) {
+        Connection connection = endPoint.getConnection();
+        if (connection != null && connection.getEndPoint() instanceof Utf8HostEndPoint rawLayer && !rawLayers.contains(rawLayer)) {
+          rawLayers.add(rawLayer);
+        }
+      }
+    }
+  }
+
+  private static List<String> keptHeads(List<Utf8HostEndPoint> rawLayers) {
+    List<String> kept = new ArrayList<>();
+    for (Utf8HostEndPoint rawLayer : rawLayers) {
+      for (long number = 1; number <= KEPT_HEADS; number++) {
+        rawLayer.writes()
+            .head(number)
+            .ifPresent(head -> kept.add(head.ordinal() + " " + head.subject() + head.unreadable()
+                .map(reason -> " unreadable " + reason)
+                .orElse("")));
+      }
+    }
+    return kept;
   }
 
   private static void drain(Socket client, InputStream in, ByteArrayOutputStream received, int quietMillis) throws IOException {

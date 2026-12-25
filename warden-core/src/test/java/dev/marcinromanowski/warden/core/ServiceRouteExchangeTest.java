@@ -133,11 +133,11 @@ class ServiceRouteExchangeTest {
   void scanOfTheLongestLegalLineRunsInSmallStackAtCostThatGrowsWithTheLineAndNoFaster(String shape)
       throws InterruptedException {
     AtomicReference<Throwable> failure = new AtomicReference<>();
-    long[] nanos = new long[2];
+    double[] readsPerByte = new double[2];
     Thread small = new Thread(null, () -> {
       try {
-        nanos[0] = nanosPerTenScans(shape, 65536);
-        nanos[1] = nanosPerTenScans(shape, 16384);
+        readsPerByte[0] = readsPerByteOfaScan(shape, 65536);
+        readsPerByte[1] = readsPerByteOfaScan(shape, 16384);
       } catch (RuntimeException | Error scanFailure) {
         failure.set(scanFailure);
       }
@@ -147,8 +147,8 @@ class ServiceRouteExchangeTest {
 
     assertThat(failure.get())
         .isNull();
-    assertThat((double) nanos[0] / nanos[1])
-        .isLessThan(8.0);
+    assertThat(readsPerByte[0])
+        .isLessThan(2 * readsPerByte[1]);
   }
 
   @Test
@@ -200,20 +200,13 @@ class ServiceRouteExchangeTest {
     return best;
   }
 
-  private static long nanosPerTenScans(String shape, int bytes) {
-    String line = longestLegalLine(shape, bytes);
-    long best = Long.MAX_VALUE;
-    for (int round = 0; round < 15; round++) {
-      long start = System.nanoTime();
-      for (int scan = 0; scan < 10; scan++) {
-        if (shape.equals("trailer") ? !ChunkLine.isTrailerField(line) : ChunkLine.sizeOf(line)
-            .isEmpty()) {
-          throw new IllegalStateException(shape + " refused");
-        }
-      }
-      best = Math.min(best, System.nanoTime() - start);
+  private static double readsPerByteOfaScan(String shape, int bytes) {
+    CountedReads line = new CountedReads(longestLegalLine(shape, bytes));
+    if (shape.equals("trailer") ? !ChunkLine.isTrailerField(line) : ChunkLine.sizeOf(line)
+        .isEmpty()) {
+      throw new IllegalStateException(shape + " refused");
     }
-    return best;
+    return (double) line.reads() / line.length();
   }
 
   private static String longestLegalLine(String shape, int bytes) {

@@ -146,6 +146,33 @@ class SandboxProxyLineConsumerTest {
                 .map(failure -> Arguments.of(connector, request, failure))));
   }
 
+  @ParameterizedTest(name = "{0} {1} {2}")
+  @MethodSource("targetlessRequestsAndConsumerFailures")
+  void handsTheLineConsumersFailureForaRequestWithoutaTargetToTheThreadsHandlerOnce(
+      ProxyConnector connector,
+      String request,
+      Throwable failure,
+      @TempDir Path socketDirectory
+  ) throws Exception {
+    String answered = firstLine(connector, socketDirectory, request, line -> {
+      if (line.contains(" refused=")) {
+        thrown(failure);
+      }
+    });
+
+    assertThat(answered)
+        .matches("HTTP/1\\.1 4\\d\\d .*");
+    assertThat(uncaught)
+        .containsExactly(failure);
+  }
+
+  static Stream<Arguments> targetlessRequestsAndConsumerFailures() {
+    return Stream.of(ProxyConnector.values())
+        .flatMap(connector -> Stream.of("GET /path HTTP/1.1\r\n\r\n", "GET /path HTTP/1.0\r\n\r\n")
+            .flatMap(request -> consumerFailures()
+                .map(failure -> Arguments.of(connector, request, failure))));
+  }
+
   @ParameterizedTest(name = "{0}")
   @EnumSource(ProxyConnector.class)
   void releasesTheListenerWhenTheStartLineFailsWhateverTheConsumerThrows(ProxyConnector connector, @TempDir Path socketDirectory) {

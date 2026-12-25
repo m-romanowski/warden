@@ -24,6 +24,22 @@ final class RefusalReason {
   static final String BAD_PORT = "Bad port";
   static final String HEAD_NOT_READ = "a head after a body the proxy could not count";
   static final String HEAD_UNREAD = "a head the proxy could not read";
+  static final String RESERVED_FORWARD = "a reserved name no brokered upstream binds";
+  static final String RESERVED_TUNNEL = "a reserved name is brokered over plain http only";
+  static final String BROKERED_DISAGREES = "the request line and its parsed target disagree";
+  static final String BROKERED_SCHEME = "a sentinel is brokered over plain http only";
+  static final String BROKERED_PORT = "a sentinel is reached on port 80 only";
+  static final String BROKERED_PATH = "the path is outside the brokered path grammar";
+  static final String BROKERED_ROUTE = "no brokered route matches";
+  static final String BROKERED_UPGRADE = "a brokered upstream does not upgrade";
+  static final String BROKERED_FIELD = "a request field holds a value no upstream client sends";
+  static final String BROKERED_TOO_LARGE = "the request body is above the brokered limit";
+  static final String BROKERED_LIVE_CALLS = "the brokered upstream is at its live call limit";
+  static final String BROKERED_FAILED = "the brokered answer failed";
+  static final String BROKERED_TIMED_OUT = "no brokered answer within its answer timeout";
+  static final String BROKERED_UPLOAD_IDLE = "the client's upload went silent";
+  static final String BROKERED_STOPPED = "the brokered answer stopped";
+  static final String BROKERED_GAP = "the brokered answer went silent past its gap timeout";
 
   private static final String CONNECTION_FAILED = "the connection failed";
   private static final String CONNECTION_FAILED_AFTER_HEAD = "the connection failed before the response ended";

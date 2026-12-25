@@ -159,6 +159,46 @@ list on that kind of machine.
 > defaults, and `overridingOneLeavesTheOthersAtTheirDefaults` that the override leaves the
 > graceful-shutdown default as it was
 
+## A brokered route matches the raw path, and spellings a reader maps are refused
+
+Rejected: matching a route against the path Jetty canonicalises. Jetty passes `..`, `/./`, `;a=b`
+and `%6d` on raw and resolves them in its canonical path, so a prefix route on the canonical form
+would admit a raw path the upstream reads as another one. warden matches the bytes the client sent,
+so any other spelling of a path can only fail to match, and refuses every spelling a reader could
+turn into a separator or a dot segment: an ASCII escape of a reserved byte, malformed or overlong
+UTF-8, a segment whose NFKC form holds a separator, `%` or a control, and a segment of dots and
+spaces. NFKC is checked because an upstream that normalises Unicode reads `．．／` as `../`. A segment
+holding a Default_Ignorable_Code_Point is refused too, because NFKC keeps U+00AD, U+200B and U+034F
+and a reader that drops them, as NFKC_Casefold and UTS 46 do, reads `.%C2%AD.` as `..`. A segment of
+dots and Unicode White_Space is refused, because NFKC keeps U+1680 and U+2028 and a reader that strips
+white space reads `..`. Both rules read the Unicode property rather than a list, so a hand-kept list
+cannot fall behind it, and they refuse ZWJ and ZWNJ in a path segment under any route. A reader that
+maps a path beyond decoding, NFKC, ignorable characters and trimming, such as one that reads `+` as a
+space, is outside the guarantee.
+
+## Four response fields are stripped by default
+
+`Set-Cookie`, `Set-Cookie2`, `Authentication-Info` and `Proxy-Authentication-Info` can carry a
+session or a credential the hook's upstream issues, so warden strips them in every case.
+`keepingResponseField` names one at a time for an upstream that needs it. warden writes no credential,
+and everything else the hook returns reaches the payload, so a route whose answer carries a credential
+or something derived from one, a signed URL in a redirect or a body or an error body that quotes the
+key, must not be brokered. A hook forwards an allowlist of request fields rather than every field.
+
+## A sentinel is no stand-in for the real host
+
+The dispatcher answers the sentinel only. It does not keep the payload off the host the hook talks
+to, because the sentinel and that host are different names and the rule list decides the real one
+like any other. A caller denies the real host itself. One credential usually spans every session of
+its user, which is why exact routes are preferred over prefixes.
+
+## The connector idle timeout stays fixed
+
+A pending write or read fails at the connector idle timeout even while the dispatcher's idle listener
+answers false, and Jetty sees a client leave only once something is pending. So the fixed five minutes
+bound a slow reader and a silent uploader, and the upstream's answer and gap timeouts, up to an hour,
+bound only the hook. Making the idle timeout a tunable is left for later.
+
 ## Claims with no test behind them
 
 Every cost and outcome on this page that no test above holds is a measurement, and nothing fails

@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
  *     and a name suffix for every name strictly below it, or {@code "*"} for every host. The rule keeps
  *     it in the spelling a request is read into, a name in its ASCII form, so a rule and a request meet
  *     in one spelling. Anything else is refused here with a message naming what it is: a port, a URL,
- *     a path, whitespace, a wildcard elsewhere, or a host no request can name
+ *     a path, whitespace, a wildcard elsewhere, a host no request can name, or a name under the reserved
+ *     {@code invalid}, which the proxy decides before any rule
  * @param port the specific port this rule is scoped to, or empty for any port
  * @param decision whether a matching connection attempt is allowed or denied
  * @param reason a short, human-readable reason
@@ -65,12 +66,17 @@ public record NetworkRule(
     if (host.indexOf('*') >= 0) {
       throw refusedPattern(hostPattern, "a wildcard stands only alone or as a leading *.");
     }
+    String name;
     try {
-      return subdomains ? SUBDOMAIN_PREFIX + CanonicalHost.nameSuffix(host) : CanonicalHost.of(host)
+      name = subdomains ? CanonicalHost.nameSuffix(host) : CanonicalHost.of(host)
           .text();
     } catch (IllegalArgumentException unreadable) {
       throw refusedPattern(hostPattern, "its host is unreadable, " + unreadable.getMessage());
     }
+    if (CanonicalHost.namesInvalidDomain(name)) {
+      throw refusedPattern(hostPattern, "it is under the reserved .invalid name, which the proxy decides before any rule");
+    }
+    return subdomains ? SUBDOMAIN_PREFIX + name : name;
   }
 
   private static IllegalArgumentException refusedPattern(String hostPattern, String reason) {

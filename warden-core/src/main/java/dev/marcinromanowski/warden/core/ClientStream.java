@@ -66,14 +66,20 @@ final class ClientStream extends HttpStream.Wrapper {
   @Override
   public void succeeded() {
     exchange.ended();
-    super.succeeded();
-    answerEnded.run();
+    try {
+      super.succeeded();
+    } finally {
+      answerEnded.run();
+    }
   }
 
   @Override
   public void failed(Throwable failure) {
     exchange.ended();
-    super.failed(failure);
-    answerEnded.run();
+    try {
+      super.failed(failure);
+    } finally {
+      answerEnded.run();
+    }
   }
 }

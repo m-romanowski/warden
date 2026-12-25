@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class NetworkRuleTest {
 
@@ -78,5 +79,22 @@ class NetworkRuleTest {
     assertThat(NetworkRule.allowHost(pattern, "a pattern of the grammar")
         .hostPattern())
         .isEqualTo(canonical);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"x.invalid", "*.a.invalid", "*.invalid", "invalid", "X.INVALID.", "ｘ.ｉｎｖａｌｉｄ", "*.ＩＮＶＡＬＩＤ"})
+  void refusesEveryPatternUnderTheReservedInvalidNameWhichTheProxyDecidesBeforeAnyRule(String pattern) {
+    assertThatThrownBy(() -> NetworkRule.allowHost(pattern, "a reserved name"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("hostPattern " + pattern + " is outside the rule grammar: it is under the reserved .invalid name, which the proxy"
+            + " decides before any rule");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"*", "*.example", "invalid.example", "*.invalid.example", "xinvalid"})
+  void keepsEveryPatternBesideTheReservedInvalidName(String pattern) {
+    assertThat(NetworkRule.allowHost(pattern, "a pattern beside the reserved name")
+        .hostPattern())
+        .isEqualTo(pattern);
   }
 }

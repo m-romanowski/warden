@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 import org.eclipse.jetty.client.HttpResponseException;
-import org.eclipse.jetty.http.BadMessageException;
 import org.eclipse.jetty.http.HttpException;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.io.EofException;
@@ -60,7 +59,7 @@ class RefusalReasonTest {
 
   @Test
   void readsJettysOwnReasonForaRequestItCannotRead() {
-    assertThat(RefusalReason.of(new BadMessageException(HttpStatus.BAD_REQUEST_400, "Bad chunk char: 32")))
+    assertThat(RefusalReason.of(new HttpException.RuntimeException(HttpStatus.BAD_REQUEST_400, "Bad chunk char: 32")))
         .isEqualTo("Bad chunk char: 32");
   }
 
@@ -93,7 +92,7 @@ class RefusalReasonTest {
 
   @Test
   void namesJettysRefusalByItsStatusWhereJettyGivesNoReason() {
-    assertThat(RefusalReason.of(new BadMessageException(HttpStatus.EXPECTATION_FAILED_417)))
+    assertThat(RefusalReason.of(new HttpException.RuntimeException(HttpStatus.EXPECTATION_FAILED_417)))
         .isEqualTo("Expectation Failed");
   }
 
@@ -137,7 +136,7 @@ class RefusalReasonTest {
 
   @Test
   void boundsJettysOwnReason() {
-    assertThat(RefusalReason.of(new BadMessageException(HttpStatus.BAD_REQUEST_400, "x".repeat(500))))
+    assertThat(RefusalReason.of(new HttpException.RuntimeException(HttpStatus.BAD_REQUEST_400, "x".repeat(500))))
         .hasSizeLessThanOrEqualTo(RefusalReason.MAXIMUM_LENGTH);
   }
 

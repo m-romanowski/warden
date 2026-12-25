@@ -11,23 +11,19 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
-import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
-import java.lang.invoke.VarHandle;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 final class FfmHoldSocketBinding implements HoldSocketBinding {
 
-  private static final StructLayout CALL_STATE = Linker.Option.captureStateLayout();
-  private static final VarHandle ERRNO = CALL_STATE.varHandle(MemoryLayout.PathElement.groupElement("errno"));
+  private static final Runnable NOTHING = () -> {};
   private static final int AF_INET = 2;
   private static final int AF_INET6 = 30;
   private static final int SOCK_STREAM = 1;
@@ -222,41 +218,23 @@ final class FfmHoldSocketBinding implements HoldSocketBinding {
   }
 
   private static MethodHandle linked(String name, FunctionDescriptor descriptor, Linker.Option... options) {
-    return linkedIn(Linker.nativeLinker()
-        .defaultLookup(), name, descriptor, options);
+    return ErrnoCalls.link(name, descriptor, absent(name), options);
   }
 
-  private static MethodHandle linkedIn(SymbolLookup lookup, String name, FunctionDescriptor descriptor, Linker.Option... options) {
-    Linker linker = Linker.nativeLinker();
-    MemorySegment symbol = lookup.find(name)
-        .orElseThrow(() -> new SandboxEstablishmentException("The proxy cannot hold its port on every address, because "
-            + name + " is not a symbol of this JVM's C library"));
-    Linker.Option[] withTheState = Arrays.copyOf(options, options.length + 1);
-    withTheState[options.length] = Linker.Option.captureCallState("errno");
-    return linker.downcallHandle(symbol, descriptor, withTheState);
+  private static MethodHandle linkedIn(SymbolLookup lookup, String name, FunctionDescriptor descriptor) {
+    return ErrnoCalls.link(lookup, name, descriptor, absent(name));
+  }
+
+  private static Supplier<RuntimeException> absent(String name) {
+    return () -> new SandboxEstablishmentException("The proxy cannot hold its port on every address, because " + name
+        + " is not a symbol of this JVM's C library");
   }
 
   private static int call(MethodHandle handle, Arena arena, Object... arguments) {
-    return checked(handle, arena, -1, arguments);
+    return ErrnoCalls.call(handle, arena, NOTHING, arguments);
   }
 
   private static int callCountingBytes(MethodHandle handle, Arena arena, Object... arguments) {
-    return checked(handle, arena, 0, arguments);
-  }
-
-  private static int checked(MethodHandle handle, Arena arena, int failedAtOrBelow, Object... arguments) {
-    MemorySegment state = arena.allocate(CALL_STATE);
-    Object[] withTheState = new Object[arguments.length + 1];
-    withTheState[0] = state;
-    System.arraycopy(arguments, 0, withTheState, 1, arguments.length);
-    int result;
-    try {
-      result = (int) handle.invokeWithArguments(withTheState);
-    } catch (RuntimeException | Error failure) {
-      throw failure;
-    } catch (Throwable unexpected) {
-      throw new IllegalStateException("a native call threw " + unexpected, unexpected);
-    }
-    return result <= failedAtOrBelow ? -(int) ERRNO.get(state, 0L) : result;
+    return ErrnoCalls.callCountingBytes(handle, arena, arguments);
   }
 }

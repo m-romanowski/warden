@@ -59,7 +59,7 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
     httpClient.setDestinationIdleTimeout(DESTINATION_IDLE_MILLIS);
     httpClient.getClientConnector()
         .setSelectors(SandboxProxyServer.CLIENT_SELECTORS);
-    httpClient.getTransport()
+    httpClient.getHttpClientTransport()
         .setConnectionPoolFactory(destination -> new OneExchangeConnectionPool(destination, httpClient.getMaxConnectionsPerDestination()));
   }
 
@@ -86,6 +86,12 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
       return refuseUnforwardable(request, response, callback);
     }
     CanonicalHost host = readHost.get();
+    if (host.inInvalidDomain()) {
+      ClientExchange exchange = lines.of(request);
+      exchange.refused(exchange.subject(), HttpStatus.FORBIDDEN_403 + " " + RefusalReason.RESERVED_FORWARD);
+      SandboxRefusal.write(request, response, callback);
+      return true;
+    }
     Integer defaultPort = DEFAULT_PORTS.get(httpUri.getScheme()
         .toLowerCase(Locale.ROOT));
     if (defaultPort == null) {

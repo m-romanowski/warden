@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import org.eclipse.jetty.http.MetaData;
 import org.eclipse.jetty.server.HttpStream;
 
@@ -25,6 +26,7 @@ final class ClientExchange {
   private ClaimedLine claimed;
   private boolean settled;
   private UntypedRequestContent upload;
+  private BooleanSupplier brokeredUploadEnded;
 
   ClientExchange(long number, ClientWrites writes, ExchangeLines lines, String subject, Optional<SentTarget> sent) {
     this.number = number;
@@ -47,7 +49,7 @@ final class ClientExchange {
   }
 
   synchronized void uploads(UntypedRequestContent forwarded) {
-    if (upload != null) {
+    if (upload != null || brokeredUploadEnded != null) {
       throw new IllegalStateException("an exchange forwards one upload");
     }
     upload = Preconditions.nonNull(forwarded, "forwarded");
@@ -57,7 +59,23 @@ final class ClientExchange {
     return Optional.ofNullable(upload);
   }
 
+  synchronized void uploadsBrokered(BooleanSupplier ended) {
+    if (upload != null || brokeredUploadEnded != null) {
+      throw new IllegalStateException("an exchange forwards one upload");
+    }
+    brokeredUploadEnded = Preconditions.nonNull(ended, "ended");
+  }
+
+  private synchronized Optional<BooleanSupplier> brokeredUpload() {
+    return Optional.ofNullable(brokeredUploadEnded);
+  }
+
   boolean requestEnded(HttpStream stream) {
+    Optional<BooleanSupplier> brokered = brokeredUpload();
+    if (brokered.isPresent()) {
+      return brokered.get()
+          .getAsBoolean();
+    }
     boolean uploadSettled = upload()
         .map(UntypedRequestContent::sent)
         .orElse(true);

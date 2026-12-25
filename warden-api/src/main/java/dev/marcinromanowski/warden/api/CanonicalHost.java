@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
 public final class CanonicalHost {
 
   private static final String ROOT_LABEL = ".";
+  private static final String INVALID = "invalid";
+  private static final String UNDER_INVALID = ".invalid";
   private static final int MAXIMUM_NAME_LENGTH = 253;
   private static final Pattern NAME_LABEL = Pattern.compile("[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?");
   private static final Pattern NUMERIC_LABEL = Pattern.compile("[0-9]+|0x[0-9a-f]*");
@@ -177,6 +179,21 @@ public final class CanonicalHost {
    */
   public String uriHost() {
     return ipv6 ? "[" + text + "]" : text;
+  }
+
+  /**
+   * Whether this host is the reserved name {@code invalid} or a name under it, which RFC 6761
+   * section 6.4 keeps out of every resolver. It reads the canonical spelling, so every spelling of
+   * one name answers alike, and it is false for every address literal.
+   *
+   * @return true for {@code invalid} and every name under it
+   */
+  public boolean inInvalidDomain() {
+    return !addressLiteral && namesInvalidDomain(text);
+  }
+
+  static boolean namesInvalidDomain(String asciiName) {
+    return INVALID.equals(asciiName) || asciiName.endsWith(UNDER_INVALID);
   }
 
   /**

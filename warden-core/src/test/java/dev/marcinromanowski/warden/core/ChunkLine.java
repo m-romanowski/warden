@@ -11,7 +11,7 @@ final class ChunkLine {
   private ChunkLine() {
   }
 
-  static OptionalLong sizeOf(String line) {
+  static OptionalLong sizeOf(CharSequence line) {
     int at = 0;
     while (at < line.length() && line.charAt(at) == ' ') {
       at++;
@@ -24,13 +24,13 @@ final class ChunkLine {
       return OptionalLong.empty();
     }
     try {
-      return OptionalLong.of(Long.parseLong(line.substring(digitsStart, at), 16));
+      return OptionalLong.of(Long.parseLong(line, digitsStart, at, 16));
     } catch (NumberFormatException _) {
       return OptionalLong.empty();
     }
   }
 
-  static boolean isTrailerField(String line) {
+  static boolean isTrailerField(CharSequence line) {
     int at = tokenEnd(line, 0);
     if (at == NOT_FOUND || at == line.length() || line.charAt(at) != ':') {
       return false;
@@ -43,7 +43,7 @@ final class ChunkLine {
     return true;
   }
 
-  private static boolean extensionsFrom(String line, int start) {
+  private static boolean extensionsFrom(CharSequence line, int start) {
     int at = start;
     while (at < line.length()) {
       int semicolon = blanksEnd(line, at);
@@ -70,7 +70,7 @@ final class ChunkLine {
     return true;
   }
 
-  private static int blanksEnd(String line, int start) {
+  private static int blanksEnd(CharSequence line, int start) {
     int at = start;
     while (at < line.length() && (line.charAt(at) == ' ' || line.charAt(at) == '\t')) {
       at++;
@@ -78,7 +78,7 @@ final class ChunkLine {
     return at;
   }
 
-  private static int tokenEnd(String line, int start) {
+  private static int tokenEnd(CharSequence line, int start) {
     int at = start;
     while (at < line.length() && isTokenByte(line.charAt(at))) {
       at++;
@@ -86,7 +86,7 @@ final class ChunkLine {
     return at == start ? NOT_FOUND : at;
   }
 
-  private static int quotedEnd(String line, int openingQuote) {
+  private static int quotedEnd(CharSequence line, int openingQuote) {
     int at = openingQuote + 1;
     while (at < line.length()) {
       char next = line.charAt(at);

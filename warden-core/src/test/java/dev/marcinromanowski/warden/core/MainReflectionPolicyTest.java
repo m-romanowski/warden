@@ -41,7 +41,6 @@ class MainReflectionPolicyTest {
         .isEqualTo(new TreeMap<>(Map.ofEntries(
             Map.entry(internal(AppArmorGlobTranslator.class), CONSTANT_SWITCH),
             Map.entry(internal(ErrnoCalls.class), Set.of(INVOKE_WITH_ARGUMENTS, READ_INT)),
-            Map.entry(internal(FfmHoldSocketBinding.class), Set.of(INVOKE_WITH_ARGUMENTS, READ_INT)),
             Map.entry(internal(FfmPidfdBinding.class), Set.of(VAR_HANDLE + "get(" + SEGMENT + "J)S",
                 VAR_HANDLE + "set(" + SEGMENT + "JI)V", VAR_HANDLE + "set(" + SEGMENT + "JS)V")),
             Map.entry(internal(FfmStatfsBinding.class), Set.of(VAR_HANDLE + "get(" + SEGMENT + "J)J")),
@@ -59,7 +58,6 @@ class MainReflectionPolicyTest {
                 "(" + SEGMENT + "I" + SEGMENT + "I)I", "(" + SEGMENT + "I" + SEGMENT + "IS)I", "(" + SEGMENT + SEGMENT + ")I",
                 "(" + SEGMENT + SEGMENT + "I" + SEGMENT + SEGMENT + SEGMENT + "J)I",
                 "(" + SEGMENT + SEGMENT + SEGMENT + SEGMENT + SEGMENT + SEGMENT + ")I", "(" + SEGMENT + "S)I")),
-            Map.entry(internal(NetlinkCalls.class), Set.of(INVOKE_WITH_ARGUMENTS, READ_INT)),
             Map.entry(internal(ProcessUid.class), exact("()I")),
             Map.entry(internal(ProxyClassPreload.class), Set.of(
                 "java/lang/Class.forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;")),
@@ -85,8 +83,8 @@ class MainReflectionPolicyTest {
         .asInternalName()
         .equals("java/lang/foreign/Linker"))
         .keySet())
-        .containsExactly(internal(ErrnoCalls.class), internal(FfmHoldSocketBinding.class), internal(LinuxPidfdCalls.class),
-            internal(MacOsProcessCalls.class), internal(NetlinkCalls.class), internal(ProcessUid.class));
+        .containsExactly(internal(ErrnoCalls.class), internal(LinuxPidfdCalls.class), internal(MacOsProcessCalls.class),
+            internal(ProcessUid.class));
   }
 
   private static String nativePortKeeper(String suffix) {

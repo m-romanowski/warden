@@ -304,6 +304,35 @@ class OwnAddressCheckTest {
   }
 
   @Test
+  void selfTestsTheIpv6LoopbackWhenThisMachineListsItAndRefusesUnlessItAnswersLocalOnLinux() {
+    InetAddress ipv6Loopback = InetAddress.ofLiteral("::1");
+    List<OwnInterfaceAddress> dualStack = List.of(LOOPBACK, own("lo", "::1", 128));
+    List<InetAddress> asked = new ArrayList<>();
+    Throwable listedLocal = startOnLinux(sources((destination, port) -> {
+      asked.add(destination);
+      return LOCAL;
+    }, dualStack));
+    Throwable unlisted = startOnLinux(sources((destination, port) -> destination.equals(ipv6Loopback) ? UNICAST : LOCAL,
+        List.of(LOOPBACK)));
+    Throwable listedUnicast = startOnLinux(sources((destination, port) -> destination.equals(ipv6Loopback) ? UNICAST : LOCAL,
+        dualStack));
+    Throwable listedInvalid = startOnLinux(sources((destination, port) -> destination.equals(ipv6Loopback)
+        ? KernelRouteReplies.refused(NetlinkRouteLookup.EINVAL) : LOCAL, dualStack));
+
+    assertThat(asked)
+        .containsExactly(InetAddress.ofLiteral("127.0.0.1"), ipv6Loopback);
+    assertThat(listedLocal)
+        .isNull();
+    assertThat(unlisted)
+        .isNull();
+    assertThat(List.of(listedUnicast, listedInvalid))
+        .allSatisfy(start -> assertThat(start)
+            .isInstanceOf(SandboxEstablishmentException.class)
+            .hasMessageContaining("(route-self-test-failed)")
+            .hasMessageContaining("route lookup for 0:0:0:0:0:0:0:1 answered"));
+  }
+
+  @Test
   void writesTheOwnAddressRefusalAsItsReasonAndTheAddress() {
     OwnAddressCheckRefusal refusal = new OwnAddressCheckRefusal("own.example", InetAddress.ofLiteral("192.0.2.10"),
         OwnAddressCheckRefusal.OWN_ADDRESS, "this machine holds");

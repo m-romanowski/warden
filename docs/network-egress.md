@@ -1392,11 +1392,15 @@ dropped, so a `DENY` rule on an address the proxy would drop still refuses the n
 
 At the proxy's start the interface list must name a loopback address and give every global address a
 usable prefix length, and on Linux the route lookup for `127.0.0.1` must answer `LOCAL`, or the
-launch is refused with the reason, an `EINVAL` from a malformed request included. A lookup that
-answered `LOCAL` for everything would refuse every target, which is loud.
+launch is refused with the reason, an `EINVAL` from a malformed request included. When the list names
+`::1`, the lookup for `::1` must answer `LOCAL` too. Without it, a lookup that fails for IPv6 alone
+would drop every AAAA as unroutable, and an IPv6-only host would refuse every name with no reason
+naming the lookup. A lookup that answered `LOCAL` for everything would refuse every target, which is
+loud.
 
 > `OwnAddressCheckTest`, among them
-> `refusesaCandidateWhoseEmbeddedIpv4TheKernelDeliversLocallyOrAnswersAnotherErrnoAndPassesItOtherwiseOnLinux`
+> `refusesaCandidateWhoseEmbeddedIpv4TheKernelDeliversLocallyOrAnswersAnotherErrnoAndPassesItOtherwiseOnLinux`,
+> `selfTestsTheIpv6LoopbackWhenThisMachineListsItAndRefusesUnlessItAnswersLocalOnLinux`
 > and `readsTheInterfaceListOnceForaNameWithSeveralCandidates`, `NetlinkRouteLookupTest`,
 > `OwnAddressProxyRefusalTest`, `OwnAddressSourcesGuardTest` (production builds the real lookup,
 > list and probe), `OwnAddressRealSourcesTest`, and `OwnAddressRefusalEnforcementTest` in Lima with
@@ -1748,6 +1752,143 @@ from inside the JVM and no query reaches a name server. A test that needs a name
 proxy its own lookup.
 
 > `answersEveryNameaTestLooksUpInsideTheTestJvm`, `stillResolvesLoopbackAndLiterals`
+
+## A brokered upstream
+
+A `BrokeredUpstream` binds a sentinel host under `.invalid` to a hook outside the sandbox. The payload
+holds a placeholder credential and sends plain http to `http://<sentinel>` through the proxy, and the
+hook adds the real credential and answers. warden writes no credential into the sandbox. What the hook
+returns reaches the payload, so keeping a credential, and anything derived from one, out of the answer is
+the consumer's responsibility. The dispatcher is built to sit between the authority check and the
+CONNECT handler, so the authority check's 400s come first, but it is not wired into the proxy yet:
+until a launch can carry upstreams, nothing in the proxy constructs it, the assembly's list is empty and
+every request passes on as before. The rows below drive a test chain that wires it in that place.
+
+**A name under `.invalid` never reaches a decision, an ask or a lookup.** RFC 6761 keeps the name out
+of every resolver, so warden reserves it: a bound sentinel is claimed by the dispatcher, an unbound
+name on the forward path gets 403 `a reserved name no brokered upstream binds`, and a CONNECT to any
+name under it gets 403 `a reserved name is brokered over plain http only` and its connection closed.
+Both checks run before the proxy's own-address check, so the line is the same on the proxy's own
+port. A `NetworkRule` naming such a host is refused when it is built.
+
+> `refusesAnUnboundInvalidHostOnTheForwardPathBeforeAnyDecisionAskOrLookup`,
+> `refusesaTunnelToaBoundAndAnUnboundInvalidHostAndKeepsAnAllowedTunnel`,
+> `refusesAnInvalidHostOnTheProxysOwnPortWithTheReservedLineOnBothPaths`,
+> `refusesEveryPatternUnderTheReservedInvalidNameWhichTheProxyDecidesBeforeAnyRule`
+
+**The dispatcher claims a request by its host alone and then checks it in a fixed order**, absolute
+and origin form alike, each refusal writing `<subject> refused=<status> <words>` before the hook is
+called: the request line against Jetty's parse (400), the scheme (403), the port (403), the path
+grammar (403), the routes (403), an upgrade (501), a field value no JDK client sends (400), a declared
+body above the limit (413) and the live call limit (503). The path and route refusals answer
+`path not brokered by sandbox network policy`. The method, path and query the hook gets are the
+strings that were matched, taken from the request line as sent.
+
+> `brokersAnAbsoluteFormPostWithTheMatchedStringsAndNoLookupOrAsk`,
+> `brokersAnOriginFormRequestNamingTheSentinelInItsHostField`,
+> `refusesEachRequestaCheckRefusesWithThatChecksLineAndNoHookCall`,
+> `refusesAnUpgradeWith501AndNoHookCall`, `refusesaDeclaredBodyAboveTheLimitAndCutsaChunkedOneAtTheLimit`
+
+**A route matches the raw path byte for byte, and a path a reader could map elsewhere is refused.**
+The grammar is the plain path bytes, `%HH` escapes that decode to a visible ASCII byte other than
+`% . / ; ? # \` or to well-formed UTF-8 at U+0080 and above, and no empty segment. Each decoded
+segment is refused when its NFKC form holds a separator, `%`, a control or a Unicode
+Default_Ignorable_Code_Point such as U+00AD, U+200B, U+034F or U+FE0F, or is only dots and Unicode
+White_Space. The rule reads Unicode properties, not a list. So an admitted spelling of a path stays
+the same segments under a reader that decodes any number of times, normalises to NFKC, drops
+ignorable characters or trims trailing dots and white space, and can only fail to match a route. ZWJ
+and ZWNJ are default ignorable, so a path segment holding either is refused under any route. `+`
+stays admitted, so a reader that reads `+` as a space is outside the guarantee. warden sets no URI compliance of its own and relies on
+none of Jetty's 400s.
+
+> `refusesEverySpellingOutsideTheGrammar`, `refusesEverySpellingThroughTheProxyInBothForms`,
+> `refusesWithItsOwnLineWhatJettyAdmitsUnderUnsafeCompliance`,
+> `refusesaDotSegmentJettyPassesOnRawUnderDefaultCompliance`,
+> `refusesaSegmentOfDotsAndUnicodeWhiteSpaceInBothForms`,
+> `refusesaSegmentHoldingaDefaultIgnorableCodePointInBothForms`,
+> `refusesEveryEscapeWhoseNfkcFormHoldsaSeparatorOrDotsInBothForms`
+
+**The hook sees end-to-end fields only, and the payload never sees four response fields.** A hook
+forwards an allowlist of the fields its upstream needs rather than every field, because a method,
+path or scope override such as `X-HTTP-Method-Override` or `X-Original-URL` would carry the credential
+past the route, and sets its credential with `setHeader`, never `header`, so the placeholder does not
+travel beside it. A signed URL in a redirect or a body, and an error body that quotes part of the key,
+reach the payload like any other answer. Hop-by-hop,
+framing and `Proxy-*` request fields are dropped, and names that differ only in case are merged under
+the first spelling, because a JDK `HttpHeaders` refuses both. warden writes no hop-by-hop or framing
+response field, adds no `Via` or `Forwarded`, and strips `Set-Cookie`, `Set-Cookie2`,
+`Authentication-Info` and `Proxy-Authentication-Info` in every case unless the upstream keeps one.
+
+> `dropsHopByHopAndFramingRequestFieldsAndMergesNamesThatDifferInCase`,
+> `handsTheHookOnlyValuesaJdkRequestBuilderAccepts`,
+> `stripsEachCredentialBearingResponseFieldInEverySpellingUnlessKept`,
+> `dropsHopByHopAndFramingResponseFieldsAndAddsNoViaOrForwarded`
+
+**A brokered request's body belongs to the broker until it ends.** The proxy reads nothing of it
+when the hook's head is written, so a hook that answers before the upload ends still gets every
+byte while its answer is open. Once the answer has ended, the hook's body subscriber gets `onError`
+and reads nothing more, and a head written before the body ended carries `Connection: close`, so nothing pipelined
+behind an unread body is read.
+
+> `handsTheHookEveryUploadByteAfterItsAnswerHeadWentOutBeforeTheUploadEnded`,
+> `closesTheConnectionOnTheHeadOfaHookThatLeftaMebibyteUnread`,
+> `keepsTheConnectionForTheNextRequestAfteraHookThatReadItsBody`
+
+**Hook code runs on two virtual threads of the exchange, and one outcome decides the response.** The
+exchange thread calls the hook, its future, its body's subscription and each batch, and the upload
+thread reads the request and calls the hook's body subscriber. The discard of an answer that arrives
+after its exchange ended, a cancel whose subscription arrives on a thread warden does not own, a
+second body subscriber's refusal, and an upload subscribed after the exchange ended each run on a
+short-lived virtual thread that counts against the live call limit until it ends. A cancel whose
+subscription arrives on a brokered thread runs there, which can be a thread of another exchange of
+the same handler. The live count can therefore exceed the limit by an exchange's own counted threads,
+which only what the hook does in that exchange bounds, while new admissions stop at the limit, so a
+hook that blocks cannot pile up threads past what its exchanges hold. Every outcome change goes
+through one transition, which wakes both threads, and the exchange thread then cancels or discards
+whatever answer, body or subscription it holds, bodiless answers included, with its interrupt flag
+cleared. Every decision takes the lock that claims the head and issues its write, so the head is out
+once claimed, and an upload-side 413 or 408 decided before the claim is answered with its own status.
+Jetty threads, the timers and the close only decide the outcome and wake those two threads. The first
+decision wins, and only the winner writes and completes the request. A hook's throwable reaches no line, response or output stream. A
+response the hook gives after it lost is subscribed and cancelled, which ends its upstream exchange.
+
+> `releasesTheLiveCallOfaHookThatKeepsItsUploadSubscriptionWithoutDemand`,
+> `cancelsTheBodyOfaBodilessAnswerWhenTheProxyClosesAtItsHead`,
+> `answers413ToAnUploadPastTheLimitThatDecidesWhileTheHeadWaitsForTheLock`,
+> `countsaCancelThatArrivesOnAnotherThreadAndBlocksInHookCodeAgainstTheLiveCallLimit`,
+> `countsaSecondUploadSubscribersRefusalThatBlocksInHookCodeAgainstTheLiveCallLimit`,
+> `countsAnUploadSubscribedAfterItsExchangeEndedThatBlocksInHookCodeAgainstTheLiveCallLimit`,
+> `cancelsEveryLosingBodyWhosePublisherSleepsInSubscribeEvenWhenTheExchangeThreadWasInterrupted`,
+> `answers413ToaChunkedBodyPastTheLimitWhoseDecisionLandsBeforeTheHeadIsWritten`,
+> `countsaDiscardThreadStuckInHookCodeAgainstTheLiveCallLimit`,
+> `decidesOneOutcomeWhenTheHookAnswersAtTheAnswerTimersInstantAndCancelsEveryLosingBody`,
+> `runsEveryHookCallbackOnTheAnswerPathOnaBrokeredVirtualThread`,
+> `runsTheCancelOfaHookFutureSubclassOnaBrokeredThreadOnTheCloseAndDeparturePaths`,
+> `answersEveryHookFailureBeforeTheHeadWith502AndKeepsItsTextOutOfEveryLine`,
+> `cutsTheAnswerWhenTheHookFailsAfterItsHead`,
+> `decidesOneOutcomeWhileAnUploadDemandIsPending`, `subscribesToaLateAnswersBodyAndCancelsIt`,
+> `cancelsTheSentFutureThroughAnsweringAfterTheAnswerTimeout`
+
+**The answer timeout bounds the hook up to its head, the gap timeout bounds its silence after it,
+and the connector idle timeout bounds the client.** A pending write to a client that stops reading,
+and a pending read from one that stops sending, fail at the fixed connector idle timeout whatever the
+upstream's timeouts are, so a slow reader is cut and a silent upload answered 408. The dispatcher
+keeps the idle timeout from ending an exchange that waits with nothing pending.
+
+> `answers504WithinTheAnswerTimeoutCancelsTheFutureAndInterruptsaBlockedHook`,
+> `cutsaHookSilentAfterItsHeadWithinTheGapTimeout`,
+> `delivers200ToaWaitingClientPastTheConnectorIdleTimeout`,
+> `cutsaClientThatStopsReadingAtTheConnectorIdleTimeoutWithTheLineOfTheEndedConnection`,
+> `answers408ToaSilentUploadAndFailsTheHooksSubscriber`
+
+**A hook that does not end keeps its live call.** A call is live from the hook call until its exchange
+has ended and neither thread is in hook code, so a hook that swallows interrupts holds its count past
+its 504 and past the close, and new admissions stop while it does. Close ends every
+exchange in flight with `the sandbox proxy closed` and interrupts both threads.
+
+> `holdsTheLiveCallCountWhileaHookSwallowsInterruptsPastIts504AndPastClose`,
+> `endsEveryInFlightExchangeWithTheClosedWordsAndLeavesOnlyHookStuckThreads`,
+> `answersAnOrdinaryRequestWhileEveryLiveCallOfaSixteenThreadProxyIsBlocked`
 
 ## Claims with no test behind them
 

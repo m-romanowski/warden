@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -19,9 +20,13 @@ import org.junit.jupiter.api.io.TempDir;
 @KernelTest
 class DefaultStackJvmProxyRouteTest {
 
-  static final String TARGET = "jvm-route.invalid";
+  static final String TARGET = "jvm-route.example";
+  static final String RESERVED_TARGET = "jvm-route.invalid";
+  static final String RESERVED_LINE = "CONNECT " + RESERVED_TARGET + ":443 refused=403 a reserved name is brokered over plain http only";
+  static final String REFUSED_TUNNEL = "https=error IOException: Unable to tunnel through proxy. Proxy returns \"HTTP/1.1 403 Forbidden\"";
+  static final int REPORT_READS = 10;
 
-  static final String PROBE =
+  static final String PROBE_TEMPLATE =
       """
       import java.net.HttpURLConnection;
       import java.net.InetSocketAddress;
@@ -47,20 +52,14 @@ class DefaultStackJvmProxyRouteTest {
           }
         }
       }
-      """
-          .formatted(TARGET);
+      """;
 
   @Test
   @EnabledOnOs(OS.MAC)
   void defaultStackJvmIsRefusedItsConnectToWardensProxyOnMacOs(@TempDir Path scratch) throws IOException {
     String start = ServiceRoutes.logStart();
     ServiceRouteOutcome outcome = runTheProbe(scratch.toRealPath());
-    String proxyPort = proxyPort(outcome);
-    List<SandboxReport> denials = ServiceRoutes.sandboxReports(start)
-        .stream()
-        .filter(outcome::ranIn)
-        .filter(report -> !report.allowed())
-        .toList();
+    String refusal = "network-outbound remote:*:" + proxyPort(outcome);
 
     assertThat(outcome.output()
         .lines())
@@ -69,10 +68,8 @@ class DefaultStackJvmProxyRouteTest {
         .contains("https=error SocketException: Operation not permitted");
     assertThat(outcome.proxyLines())
         .noneMatch(line -> line.startsWith("CONNECT "));
-    assertThat(denials)
-        .anyMatch(report -> report.operation()
-            .equals("network-outbound") && report.target()
-            .equals("remote:*:" + proxyPort));
+    assertThat(deniedUntilReported(start, outcome, refusal))
+        .contains(refusal);
   }
 
   @Test
@@ -86,7 +83,7 @@ class DefaultStackJvmProxyRouteTest {
     assertThat(outcome.proxyLines())
         .contains("CONNECT " + TARGET + ":443 decision=DENY");
     assertThat(outcome.output())
-        .contains("https=error IOException: Unable to tunnel through proxy. Proxy returns \"HTTP/1.1 403 Forbidden\"");
+        .contains(REFUSED_TUNNEL);
   }
 
   @Test
@@ -100,16 +97,45 @@ class DefaultStackJvmProxyRouteTest {
     assertThat(outcome.proxyLines())
         .contains("CONNECT " + TARGET + ":443 decision=DENY");
     assertThat(outcome.output())
-        .contains("https=error IOException: Unable to tunnel through proxy. Proxy returns \"HTTP/1.1 403 Forbidden\"");
+        .contains(REFUSED_TUNNEL);
+  }
+
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void defaultStackJvmGetsTheReservedRefusalForaNameUnderInvalidOnLinux(@TempDir Path scratch) throws IOException {
+    ServiceRouteOutcome outcome = runTheProbe(scratch.toRealPath(), Map.of(), RESERVED_TARGET);
+
+    assertThat(outcome.proxyLines())
+        .contains(RESERVED_LINE)
+        .noneMatch(line -> line.startsWith("CONNECT " + RESERVED_TARGET + ":443 decision="));
+    assertThat(outcome.output())
+        .contains(REFUSED_TUNNEL);
+  }
+
+  @Test
+  @EnabledOnOs(OS.MAC)
+  void jvmPreferringIpv4GetsTheReservedRefusalForaNameUnderInvalidOnMacOs(@TempDir Path scratch) throws IOException {
+    ServiceRouteOutcome outcome = runTheProbe(scratch.toRealPath(), Map.of("JAVA_TOOL_OPTIONS", "-Djava.net.preferIPv4Stack=true"),
+        RESERVED_TARGET);
+
+    assertThat(outcome.proxyLines())
+        .contains(RESERVED_LINE)
+        .noneMatch(line -> line.startsWith("CONNECT " + RESERVED_TARGET + ":443 decision="));
+    assertThat(outcome.output())
+        .contains(REFUSED_TUNNEL);
   }
 
   private static ServiceRouteOutcome runTheProbe(Path scratch) throws IOException {
-    return runTheProbe(scratch, Map.of());
+    return runTheProbe(scratch, Map.of(), TARGET);
   }
 
   private static ServiceRouteOutcome runTheProbe(Path scratch, Map<String, String> environment) throws IOException {
+    return runTheProbe(scratch, environment, TARGET);
+  }
+
+  private static ServiceRouteOutcome runTheProbe(Path scratch, Map<String, String> environment, String target) throws IOException {
     Path workspace = Files.createDirectory(scratch.resolve("workspace"));
-    Files.writeString(workspace.resolve("Probe.java"), PROBE);
+    Files.writeString(workspace.resolve("Probe.java"), PROBE_TEMPLATE.formatted(target));
     String home = System.getProperty("java.home");
     List<FilesystemRule> rules = new ArrayList<>(ServiceRoutes.workspaceRules(workspace));
     rules.addAll(ServicePayloads.jdkGrants(home));
@@ -121,6 +147,25 @@ class DefaultStackJvmProxyRouteTest {
         List.of(home + "/bin/java", "-Xshare:auto", "Probe.java"));
     System.out.println("[jvm route] " + outcome);
     return outcome;
+  }
+
+  private static List<String> deniedUntilReported(String start, ServiceRouteOutcome outcome, String wanted) throws IOException {
+    long started = System.nanoTime();
+    List<String> denied = List.of();
+    int read = 0;
+    while (read < REPORT_READS && !denied.contains(wanted)) {
+      read++;
+      denied = ServiceRoutes.sandboxReports(start)
+          .stream()
+          .filter(outcome::ranIn)
+          .filter(report -> !report.allowed())
+          .map(report -> report.operation() + " " + report.target())
+          .distinct()
+          .toList();
+    }
+    System.out.println("[jvm route] " + (denied.contains(wanted) ? "reported" : "not reported") + " after " + read + " reads in "
+        + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms, denied " + denied);
+    return denied;
   }
 
   private static String proxyPort(ServiceRouteOutcome outcome) {

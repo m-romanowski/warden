@@ -35,6 +35,10 @@ final class ExchangeLines {
     write(line);
   }
 
+  void brokered(String subject) {
+    write(subject + " brokered");
+  }
+
   void write(String line) {
     diagnostics.accept(DiagnosticsTarget.unseenEscaped(line));
   }

@@ -29,6 +29,7 @@ class WildcardPortHoldTest {
   private static final long IDLE_TIMEOUT_MILLIS = 30_000L;
   private static final InetAddress IPV6_LOOPBACK = InetAddress.ofLiteral("::1");
   private static final String UNBINDABLE_ANYWHERE = "refused 49";
+  private static final String IN_USE = "refused 48";
   private static final int LANDED_SECONDS = 3;
   private static final long STEPPING_BOUND_MILLIS = 60_000L;
 
@@ -107,10 +108,18 @@ class WildcardPortHoldTest {
     assertThat(whileHeld)
         .hasSize(20)
         .allSatisfy((bind, outcome) -> assertThat(outcome)
-            .startsWith("refused "));
+            .isEqualTo(unbindableAnywhere(bind) ? UNBINDABLE_ANYWHERE : IN_USE));
     assertThat(afterTheHold)
+        .hasSize(20)
         .allSatisfy((bind, outcome) -> assertThat(outcome)
-            .isEqualTo(bind.mapped() && bind.v6only() == 1 ? UNBINDABLE_ANYWHERE : ForeignSockets.BOUND));
+            .isEqualTo(unbindableAnywhere(bind) ? UNBINDABLE_ANYWHERE : ForeignSockets.BOUND));
+    assertThat(binds)
+        .filteredOn(bind -> !unbindableAnywhere(bind))
+        .hasSize(16);
+  }
+
+  private static boolean unbindableAnywhere(ForeignBind bind) {
+    return bind.mapped() && bind.v6only() == 1;
   }
 
   @ParameterizedTest
