@@ -1914,6 +1914,29 @@ response the hook gives after it lost is subscribed and cancelled, which ends it
 > `decidesOneOutcomeWhileAnUploadDemandIsPending`, `subscribesToaLateAnswersBodyAndCancelsIt`,
 > `cancelsTheSentFutureThroughAnsweringAfterTheAnswerTimeout`
 
+**warden subscribes to the body of each answer exactly once.** That holds for each answer that a hook's future completed
+with, also when nobody takes the answer any more. The first of completion, error and cancel ends the subscription. A
+cancel can still follow an error or a completion and means nothing then, so whoever releases something at the end does it
+once. This holds for a late answer, after the close, for a HEAD, a 204 and a 304, and when warden itself fails on the way.
+The exchange then ends like one whose hook failed, with 502 before the head and a cut after it. A throw between the
+decision of the head and its write, or while a refusal is written, ends the connection without an answer. A second
+subscription that the publisher gives is cancelled.
+
+Three things lie outside of it. An answer for a future that warden or the hook has cancelled never reaches warden.
+`BrokeredResponse.answering` cancels its body, and a hook that completes a future of its own looks at what `complete`
+returned. A publisher that gives no subscription has nothing to end. The end of a late answer, and a cancel whose
+subscription comes on a thread that is not warden's, need a thread of their own, so a JVM that can start none leaves them
+out.
+
+> `throwBeforeTheHeadAnswers502AndCancelsTheBodyInHandOnce`,
+> `throwBehindTheHeadsDecisionCutsTheAnswerAndSubscribesToTheBodyOnce`,
+> `throwAtTheWriteOfaTimeoutsAnswerEndsTheConnectionAndGivesTheLiveCallBack`,
+> `timerWhoseCancelThrowsKeepsNoBodyInHand`, `callbackThatThrowsGivesTheLiveCallBack`,
+> `answerThatComesAfterTheCloseHasItsBodySubscribedAndCancelledOnce`,
+> `secondSubscriptionThataPublisherGivesIsCancelledAndTheFirstOneStillAnswers`,
+> `subscribesToaLateAnswersBodyAndCancelsIt`, `writesNoBodyForHeadOr204Or304AndCancelsTheBodysSubscription`,
+> `discardsTheBodyOfAnAnswerThatArrivesWhileTheCancelIsOnItsWayToTheSentFuture`
+
 **The answer timeout bounds the hook up to its head, the gap timeout bounds its silence after it,
 and the connector idle timeout bounds the client.** A pending write to a client that stops reading,
 and a pending read from one that stops sending, fail at the fixed connector idle timeout whatever the

@@ -24,6 +24,7 @@ final class BatchPublisher implements Flow.Publisher<List<ByteBuffer>> {
   private long mostOutstanding;
   private boolean completed;
   private int subscriptions;
+  private int cancellations;
 
   private BatchPublisher(List<byte[]> batches, boolean ends) {
     this.batches = new ArrayDeque<>(batches);
@@ -79,6 +80,9 @@ final class BatchPublisher implements Flow.Publisher<List<ByteBuffer>> {
       @Override
       public void cancel() {
         threads.add(Thread.currentThread());
+        synchronized (BatchPublisher.this) {
+          cancellations++;
+        }
         cancelled.countDown();
       }
     };
@@ -131,6 +135,10 @@ final class BatchPublisher implements Flow.Publisher<List<ByteBuffer>> {
 
   synchronized int subscriptions() {
     return subscriptions;
+  }
+
+  synchronized int cancellations() {
+    return cancellations;
   }
 
   boolean cancelled() {

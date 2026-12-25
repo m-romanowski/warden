@@ -17,7 +17,9 @@ import java.util.function.Function;
  * unless {@link BrokeredUpstream#keepingResponseField} keeps one, never {@code Set-Cookie},
  * {@code Set-Cookie2}, {@code Authentication-Info} or {@code Proxy-Authentication-Info} in any case.
  * A HEAD request and a 204 or 304 status get no body, and their body's subscription is cancelled.
- * Its text names no field value.
+ * Its text names no field value. warden subscribes to the body exactly once for each call whose future completed with
+ * this answer, also when nobody takes it any more, unless the JVM can start no thread for that. The first of completion,
+ * error and cancel ends the subscription. A cancel can still follow and means nothing then, so release what it holds once.
  */
 public final class BrokeredResponse {
 

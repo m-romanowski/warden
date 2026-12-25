@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -214,9 +215,10 @@ class ControlPlaneRelayBoundTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void nextCallerIsServedOnlyOnceaFailedExchangeHasClosedItsBridgedConnection(boolean answeredAhead) throws Exception {
+    CountDownLatch refused = new CountDownLatch(1);
     CountDownLatch released = new CountDownLatch(1);
     try (ControlPlaneRelay relay = ControlPlaneRelay.start(bridge.getPath(), reported::add, LONG_DRAIN, LONG_PAIRING_WAIT, 1,
-        refusingBytesToTheFirstAndHoldingItsClose(released), SandboxThreads::namedDaemonThread);
+        refusingBytesToTheFirstAndHoldingItsClose(refused, released), SandboxThreads::namedDaemonThread);
         SocketChannel failed = SocketChannel.open(bridge)) {
       if (answeredAhead) {
         failed.write(ByteBuffer.allocate(1));
@@ -229,8 +231,12 @@ class ControlPlaneRelayBoundTest {
               .isEqualTo(1);
           failed.write(ByteBuffer.allocate(1));
         }
-        try (RelayCallers next = new RelayCallers(relay.port(), bridge, 1)) {
-          assertThat(next.servedOnceSettledAt(1))
+        refused.await();
+        try (SocketChannel sandboxSide = SocketChannel.open(bridge);
+            Socket next = new Socket(InetAddress.getLoopbackAddress(), relay.port())) {
+          next.getOutputStream()
+              .write('x');
+          assertThat(sandboxSide.read(ByteBuffer.allocate(1)))
               .isEqualTo(1);
           failed.configureBlocking(false);
           assertThat(failed.read(ByteBuffer.allocate(1)))
@@ -239,6 +245,28 @@ class ControlPlaneRelayBoundTest {
       }
     } finally {
       released.countDown();
+    }
+  }
+
+  @Test
+  void bridgedConnectionIsClosedBeforeItsPermitIsGivenBack() throws Exception {
+    AtomicBoolean openWhenGivenBack = new AtomicBoolean(true);
+    try (SocketChannel bridged = SocketChannel.open()) {
+      ControlPlanePermit permit = new ControlPlanePermit(new Semaphore(1) {
+        @Override
+        public void release() {
+          openWhenGivenBack.set(bridged.isOpen());
+          super.release();
+        }
+      });
+      assertThat(permit.takenWithin(0))
+          .isTrue();
+
+      ControlPlaneBridged taken = new ControlPlaneBridged(bridged, ByteBuffer.allocate(1), permit);
+      taken.release();
+
+      assertThat(openWhenGivenBack)
+          .isFalse();
     }
   }
 
@@ -301,17 +329,18 @@ class ControlPlaneRelayBoundTest {
   @Test
   void closeWhileCallersWaitForaConnectionLeavesNoThreadBehind() throws Exception {
     ControlPlaneRelay relay = started(DRAIN, LONG_PAIRING_WAIT);
-    try (RelayCallers holding = new RelayCallers(relay.port(), bridge, CONNECTIONS);
-        Socket waiting = new Socket(InetAddress.getLoopbackAddress(), relay.port())) {
+    try (RelayCallers holding = new RelayCallers(relay.port(), bridge, CONNECTIONS)) {
       assertThat(holding.servedOnceSettledAt(CONNECTIONS))
           .isEqualTo(CONNECTIONS);
-      waiting.setSoTimeout(READ_TIMEOUT_MILLIS);
+      try (Socket waiting = new Socket(InetAddress.getLoopbackAddress(), relay.port())) {
+        waiting.setSoTimeout(READ_TIMEOUT_MILLIS);
 
-      relay.close();
+        relay.close();
 
-      assertThat(waiting.getInputStream()
-          .read())
-          .isEqualTo(-1);
+        assertThat(waiting.getInputStream()
+            .read())
+            .isEqualTo(-1);
+      }
       assertThat(settledAtMost(ControlPlaneRelayBoundTest::relayThreads, 0))
           .isZero();
     } finally {
@@ -385,7 +414,8 @@ class ControlPlaneRelayBoundTest {
     };
   }
 
-  private static ServerSocket refusingBytesToTheFirstAndHoldingItsClose(CountDownLatch released) throws IOException {
+  private static ServerSocket refusingBytesToTheFirstAndHoldingItsClose(CountDownLatch refused, CountDownLatch released)
+      throws IOException {
     AtomicBoolean accepted = new AtomicBoolean();
     return new ServerSocket(0, 50, InetAddress.getLoopbackAddress()) {
       @Override
@@ -396,7 +426,7 @@ class ControlPlaneRelayBoundTest {
         Socket refusing = new Socket() {
           @Override
           public OutputStream getOutputStream() {
-            return refusingEveryByte();
+            return refusingEveryByte(refused);
           }
 
           @Override
@@ -411,10 +441,11 @@ class ControlPlaneRelayBoundTest {
     };
   }
 
-  private static OutputStream refusingEveryByte() {
+  private static OutputStream refusingEveryByte(CountDownLatch refused) {
     return new OutputStream() {
       @Override
       public void write(int each) throws IOException {
+        refused.countDown();
         throw new IOException("this caller takes no byte");
       }
     };

@@ -41,9 +41,10 @@ refuses to start exists as `OutboxSeams.drainers`.
 3. Give the act on a lost keeper back when its thread did not start, or run it on the watching thread.
 4. End the privileged process when one of its two threads cannot be started. The drain starts first, so a load has got none of
    its text by then. The `Error` itself comes out for a load and an unload: a failed unload keeps the session for a later sweep already.
-5. Read the other thread starts in `warden-core` for the same order, first a process or a mark, then the thread. Two are known:
+5. Read the other thread starts in `warden-core` for the same order, first a process or a mark, then the thread. Known are:
    `PortKeeperWatch.arm` sets `events` first, so no later keeper is watched, and `SandboxProxyServer.stopWithinItsBound`
-   needs a new thread to stop the proxy.
+   needs a new thread to stop the proxy. `BrokeredExchanges.startCounted` and `BrokeredExchange.startUpload` count a live call
+   before its thread starts, so the count stays when it does not.
 
 ## Done when
 

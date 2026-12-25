@@ -141,8 +141,17 @@ final class BrokeredExchange {
           finish();
         }
       }
+    } catch (Throwable unexpected) {
+      LaunchCleanup.releaseOnto(unexpected, this::hookFailed, this::finishOnce);
+      throw unexpected;
     } finally {
       partEnded();
+    }
+  }
+
+  private void finishOnce() {
+    if (!finished) {
+      finish();
     }
   }
 
@@ -220,7 +229,17 @@ final class BrokeredExchange {
     }
     jetty.unlock();
     if (due != null) {
-      endsOn.execute(due);
+      Runnable decided = due;
+      completingJettyOnaThrow(() -> endsOn.execute(() -> completingJettyOnaThrow(decided)));
+    }
+  }
+
+  private void completingJettyOnaThrow(Runnable written) {
+    try {
+      written.run();
+    } catch (Throwable unexpected) {
+      LaunchCleanup.releaseOnto(unexpected, () -> completeJetty(callback -> callback.failed(new LineWrittenException(null))));
+      throw unexpected;
     }
   }
 
@@ -557,9 +576,12 @@ final class BrokeredExchange {
     if (!completed.compareAndSet(false, true)) {
       return;
     }
-    completion.accept(jettyCallback);
-    events.add(WOKEN);
-    partEnded();
+    try {
+      completion.accept(jettyCallback);
+    } finally {
+      events.add(WOKEN);
+      partEnded();
+    }
   }
 
   private void finish() {
@@ -568,16 +590,30 @@ final class BrokeredExchange {
     }
     Thread.interrupted();
     finished = true;
-    cancel(answerTimer);
-    cancel(gapTimer);
-    cancel(silenceTimer);
+    LaunchCleanup.runEach(
+        this::abandonAnUntakenAnswer,
+        this::discardTheHeldBody,
+        this::cancelTheGivenSubscription,
+        () -> cancel(answerTimer),
+        () -> cancel(gapTimer),
+        () -> cancel(silenceTimer)
+    );
+  }
+
+  private void abandonAnUntakenAnswer() {
     if (future != null && !responseTaken) {
       abandon();
     }
+  }
+
+  private void discardTheHeldBody() {
     if (heldBody != null) {
       discardBody(heldBody);
       heldBody = null;
     }
+  }
+
+  private void cancelTheGivenSubscription() {
     Flow.Subscription offered = given.getAndSet(FINISHED);
     if (offered != null && outcome.get()
         .state() != BrokeredState.DONE) {

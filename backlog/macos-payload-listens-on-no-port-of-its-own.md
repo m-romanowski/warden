@@ -2,10 +2,10 @@
 title: on macOS a payload cannot listen on a loopback port of its own and connect to it
 area: macos
 kind: limit
-target: later
+target: next
 breaking: no
 size: L
-needs: []
+needs: [macos-what-build-tools-need-on-loopback]
 checked: v5.0.0
 ---
 
@@ -29,7 +29,7 @@ works for a program that can use one.
 
 ## Task
 
-1. Collect what the programs need: port 0 or a fixed port, one or several, IPv4 or IPv6.
+1. Take what the programs need from the table of the task before: port 0 or a fixed port, one or several, IPv4 or IPv6, UDP.
 2. Design it with this condition: the payload reaches only listeners of its own session, for the whole life of the
    session, also after its listener ended and another program took the port. Seatbelt names ports and not their owners.
 3. Measure the design in the macOS guest against a program outside that takes the port at the worst moment. **The maintainer
