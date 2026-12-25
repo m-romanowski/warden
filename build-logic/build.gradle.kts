@@ -86,6 +86,12 @@ tasks.named<Test>("test") {
   )
   jvmArgumentProviders.add(
       objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.release.notes.script")
+        libraries.from(layout.projectDirectory.file("../scripts/release-notes.sh"))
+      },
+  )
+  jvmArgumentProviders.add(
+      objects.newInstance<FixtureLibraries>().apply {
         property.set("fixture.checkstyle.config")
         libraries.from(layout.projectDirectory.file("../checkstyle/checkstyle.xml"))
       },
@@ -97,6 +103,18 @@ tasks.named<Test>("test") {
             layout.projectDirectory.file("../README.md"),
             fileTree(layout.projectDirectory.dir("../docs")) { include("**/*.md") },
         )
+      },
+  )
+  jvmArgumentProviders.add(
+      objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.documentation.catalogue")
+        libraries.from(layout.projectDirectory.file("../gradle/libs.versions.toml"))
+      },
+  )
+  jvmArgumentProviders.add(
+      objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.release.script")
+        libraries.from(layout.projectDirectory.file("../scripts/release.sh"))
       },
   )
   jvmArgumentProviders.add(

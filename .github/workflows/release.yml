@@ -72,6 +72,13 @@ jobs:
           version="$(./scripts/release.sh "${{ inputs.bump-type }}")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Write the release notes
+        run: |
+          tag="v${{ steps.bump.outputs.version }}"
+          before="$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' "$tag^")"
+          ./scripts/release-notes.sh "$before" "$tag" > "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
+
       - name: Push release commit and tag
         run: git push --atomic origin HEAD "v${{ steps.bump.outputs.version }}"
 
@@ -84,6 +91,6 @@ jobs:
         run: |
           gh release create "v${{ steps.bump.outputs.version }}" \
             --title "v${{ steps.bump.outputs.version }}" \
-            --generate-notes \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             warden-api/build/libs/*.jar \
             warden-core/build/libs/*.jar

@@ -10,6 +10,7 @@ class DocumentedRowsTest {
   private val quotationBlock = Regex("""(?m)(?:^>.*\n?)+""")
   private val inBackticks = Regex("""`([^`\n]+)`""")
   private val rowOrTestClass = Regex("""(?:([A-Z]\w*)[.#])?([a-z]\w*[A-Z]\w*)|([A-Z]\w*Test)""")
+  private val commitHash = Regex("""(?<![\w-])(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{7,40}(?![\w-])""")
   private val declaredRow = Regex("""\b(?:void|fun)\s+(\w+)\s*\(""")
 
   private fun rowsByClassIn(sources: List<File>): Map<String, Set<String>> =
@@ -38,6 +39,9 @@ class DocumentedRowsTest {
       else -> !owner.endsWith("Test")
     }
   }
+
+  private fun commitsNamedIn(page: File): List<String> =
+      commitHash.findAll(page.readText()).map { hash -> "${page.name}: ${hash.value}" }.toList()
 
   private fun filesOf(property: String): List<File> =
       System.getProperty(property)
@@ -79,5 +83,27 @@ class DocumentedRowsTest {
             "page.md: GoneTest.holdsTheFirst",
             "page.md: GoneTest",
         )
+  }
+
+  @Test
+  fun `no page names a commit, because the history of a release is squashed`() {
+    val pages = filesOf("fixture.documentation.pages")
+
+    assertThat(pages.map { page -> page.name })
+        .contains("README.md", "macos-terminal-verification.md")
+    assertThat(pages.flatMap { page -> commitsNamedIn(page) })
+        .isEmpty()
+  }
+
+  @Test
+  fun `reads a hash of 7 to 40 digits as a commit, and no sha256, uuid, number or word`(@TempDir directory: File) {
+    val page = directory.resolve("page.md")
+    page.writeText(
+        "on `5ba6f7c` and 0f0b006, ${"a1".repeat(20)}\n" +
+            "${"a1".repeat(32)} 123e4567-e89b-12d3-a456-426614174000 4026531836 defaced 0x5ba6f7c abc123 ma-5ba6f7c5ba\n"
+    )
+
+    assertThat(commitsNamedIn(page))
+        .containsExactly("page.md: 5ba6f7c", "page.md: 0f0b006", "page.md: ${"a1".repeat(20)}")
   }
 }
