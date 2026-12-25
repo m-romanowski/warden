@@ -144,7 +144,7 @@ class OsSandboxedProcessDeliveryTest {
   @Test
   void destroyForciblyDuringTheClosesWorkReturnsAndItsLinesArriveInOrderLater() throws Exception {
     List<String> delivered = new CopyOnWriteArrayList<>();
-    SessionOutbox outbox = SessionOutbox.handedOver(delivered::add, QUICK);
+    SessionOutbox outbox = TestOutboxes.handedOver(delivered::add, QUICK);
     Consumer<String> events = outbox.sink(LineClass.EVENT);
     CountDownLatch closeHeld = new CountDownLatch(1);
     CountDownLatch closeMayGoOn = new CountDownLatch(1);

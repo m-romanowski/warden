@@ -17,6 +17,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
@@ -84,7 +85,7 @@ class SandboxControlPlaneBindGuardRealQueryTest {
     holder = holding(HOLD_IT_ONLY_IN_A_MESSAGE, String.valueOf(port));
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(holder, port, holder::destroyForcibly, reported::add,
+    try (SessionBindGuard guard = SessionBindGuard.start(holder, port, holder::destroyForcibly, reported::add,
         TestHostTools.netstat(DEFAULTS),
         DEFAULTS)) {
       assertThat(holder.waitFor(10, TimeUnit.SECONDS))
@@ -98,7 +99,7 @@ class SandboxControlPlaneBindGuardRealQueryTest {
     holder = holding(HOLD_IT_BEHIND_MANY_DESCRIPTORS, String.valueOf(port), "0.0.0.0");
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(holder, port, holder::destroyForcibly, reported::add,
+    try (SessionBindGuard guard = SessionBindGuard.start(holder, port, holder::destroyForcibly, reported::add,
         TestHostTools.netstat(DEFAULTS),
         DEFAULTS)) {
       assertThat(holder.waitFor(10, TimeUnit.SECONDS))
@@ -112,7 +113,7 @@ class SandboxControlPlaneBindGuardRealQueryTest {
     holder = holding(HOLD_IT_BEHIND_MANY_DESCRIPTORS, String.valueOf(port), "127.0.0.1");
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(holder, port, holder::destroyForcibly, reported::add,
+    try (SessionBindGuard guard = SessionBindGuard.start(holder, port, holder::destroyForcibly, reported::add,
         TestHostTools.netstat(DEFAULTS),
         DEFAULTS)) {
       assertThat(holder.waitFor(8, TimeUnit.SECONDS))
@@ -124,12 +125,13 @@ class SandboxControlPlaneBindGuardRealQueryTest {
   }
 
   @Test
-  void consumerBlockedOnTheFirstFailureReportNeitherEndsTheBoundNorBlindsTheGuard() throws Exception {
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void consumerBlockedOnTheFirstFailureReportHoldsTheSessionsCloseWhileTheGuardStillDestroysAtItsBlindLimit() throws Exception {
     int port = freePort();
     holder = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch release = new CountDownLatch(1);
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(holder, port, holder::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(holder, port, holder::destroyForcibly, message -> {
       try {
         release.await();
       } catch (InterruptedException _) {
@@ -138,11 +140,23 @@ class SandboxControlPlaneBindGuardRealQueryTest {
       }
     }, askedPort -> {
       throw new IOException("no query can run");
-    }, Duration.ofMillis(50), Duration.ofMillis(500))) {
+    }, Duration.ofMillis(50), Duration.ofMillis(500));
+    try {
       assertThat(holder.waitFor(10, TimeUnit.SECONDS))
+          .isTrue();
+      Thread close = Thread.ofPlatform()
+          .daemon()
+          .start(guard::close);
+
+      assertThat(close.join(Duration.ofMillis(500)))
+          .isFalse();
+
+      release.countDown();
+      assertThat(close.join(Duration.ofSeconds(5)))
           .isTrue();
     } finally {
       release.countDown();
+      guard.close();
     }
   }
 

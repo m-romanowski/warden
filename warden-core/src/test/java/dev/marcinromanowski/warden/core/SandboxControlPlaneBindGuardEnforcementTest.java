@@ -31,6 +31,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -321,9 +322,9 @@ class SandboxControlPlaneBindGuardEnforcementTest {
   }
 
   @Test
-  void closeWithConsumerBlockedThroughTheActEndsWithinTheDeliveryAllowanceOfItsHandOver(@TempDir Path scratch) throws Exception {
+  @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void guardsOwnCloseWithConsumerBlockedThroughTheActEndsAfterItsThirdQueryAndWithinTheCloseWait(@TempDir Path scratch) throws Exception {
     SandboxTimeouts timeouts = SandboxTimeouts.defaults();
-    long allowanceMillis = SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.toMillis();
     long marginMillis = LateWake.TIMER_MARGIN.toMillis();
     long closeWaitMillis = timeouts.effectiveBindGuardCloseWait()
         .toMillis();
@@ -338,9 +339,11 @@ class SandboxControlPlaneBindGuardEnforcementTest {
       CountDownLatch release = new CountDownLatch(1);
       AtomicBoolean consumerReturned = new AtomicBoolean();
       AtomicLong destroyed = new AtomicLong();
+      AtomicLong verdictsAtTheDestroy = new AtomicLong();
       QueryExits queries = QueryExits.around(TestHostTools.NETSTAT, scratch.resolve("run-" + run));
-      SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, () -> {
+      SessionBindGuard guard = SessionBindGuard.start(payload, port, () -> {
         destroyed.compareAndSet(0, System.nanoTime());
+        verdictsAtTheDestroy.set(queries.verdictsEnded());
         payload.destroyForcibly();
       }, message -> {
         blocked.countDown();
@@ -356,21 +359,20 @@ class SandboxControlPlaneBindGuardEnforcementTest {
         assertThat(blocked.await(10, TimeUnit.SECONDS))
             .isTrue();
         long closing = System.nanoTime();
-        guard.close();
+        guard.closeTheGuardAlone();
         long returned = System.nanoTime();
         boolean stillBlocked = !consumerReturned.get();
-        long handOver = queries.lastExitBefore(returned);
-        String row = "run " + run + " closeToDestroyMs=" + millis(destroyed.get() - closing) + " closeToHandOverMs="
-            + millis(handOver - closing) + " handOverToReturnMs=" + millis(returned - handOver) + " closeMs="
-            + millis(returned - closing) + " consumerStillBlocked=" + stillBlocked + " queryExits=" + queries.exits();
+        long verdictsSinceTheDestroy = queries.verdictsEnded() - verdictsAtTheDestroy.get();
+        String row = "run " + run + " closeToDestroyMs=" + millis(destroyed.get() - closing) + " closeMs=" + millis(returned - closing)
+            + " consumerStillBlocked=" + stillBlocked + " verdictsSinceTheDestroy=" + verdictsSinceTheDestroy;
         runs.add(row);
-        if (!stillBlocked || handOver - closing <= 0 || millis(returned - handOver) > allowanceMillis + marginMillis
+        if (!stillBlocked || destroyed.get() == 0 || verdictsSinceTheDestroy != 1
             || millis(returned - closing) > closeWaitMillis + marginMillis) {
           outside.add(row);
         }
       } finally {
-        queries.stop();
         release.countDown();
+        guard.close();
         payload.destroyForcibly();
       }
     }

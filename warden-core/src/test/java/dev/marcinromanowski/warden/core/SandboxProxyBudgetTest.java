@@ -339,7 +339,7 @@ class SandboxProxyBudgetTest {
       }
     };
     try (CapOrigin origin = CapOrigin.answering(); Held clients = new Held()) {
-      SessionOutbox outbox = SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults());
+      SessionOutbox outbox = TestOutboxes.handedOver(NoOp::ignore, SandboxTimeouts.defaults());
       MacOsSessionTeardown session = TestSessions.prepared(TestLaunchServices.stubbed(), TestReservations.unbudgeted(), outbox,
           SandboxTimeouts.defaults());
       long base = jvm.getOpenFileDescriptorCount();
@@ -405,7 +405,7 @@ class SandboxProxyBudgetTest {
             .withProxyConnections(SMALL_BOUND));
     return TestSessions.open(TestProcesses.start(WAITS),
         new ReservedProxy(proxy, reservation), Files.createTempFile(directory, "profile", ".sb"), controlPlane,
-        SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
+        TestOutboxes.handedOver(NoOp::ignore, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
         TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 

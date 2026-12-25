@@ -26,7 +26,7 @@ class OsSandboxedProcessWaitForTest {
     try {
       OsSandboxedProcess process = TestSessions.open(outer,
           TestReservations.unbudgeted(proxy), scratch.resolve("profile.sb"), Optional.empty(),
-          SessionOutbox.handedOver(message -> {}, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
+          TestOutboxes.handedOver(message -> {}, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
           TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
       boolean[] waited = {false};
 

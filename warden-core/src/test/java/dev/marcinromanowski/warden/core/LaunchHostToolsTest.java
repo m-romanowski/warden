@@ -21,6 +21,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -455,10 +456,10 @@ class LaunchHostToolsTest {
     List<List<String>> starts = new CopyOnWriteArrayList<>();
 
     Throwable refused = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> TestHostTools.trustedMacOsLauncher(_ -> {},
-        temporaryAt(refusedTemporary, refusedStarts))
+        temporaryAt(refusedTemporary, refusedStarts::add))
         .launch(request())));
     withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> TestHostTools.trustedMacOsLauncher(_ -> {}, temporaryAt(
-        UserTemporaryDirectories.ofThisUser(), starts))
+        UserTemporaryDirectories.ofThisUser(), starts::add))
         .launch(request())));
 
     assertThat(refused)
@@ -484,7 +485,7 @@ class LaunchHostToolsTest {
         .resolve("T");
     Files.createSymbolicLink(hop, place.getParent());
     List<List<String>> starts = new CopyOnWriteArrayList<>();
-    SeatbeltLaunchHost host = learntAt(temporary, starts, new SeatbeltFilePlaces(SeatbeltFilePlace::learnt));
+    SeatbeltLaunchHost host = learntAt(temporary, starts::add, new SeatbeltFilePlaces(SeatbeltFilePlace::learnt));
 
     Throwable learning = launchedThrough(host, request());
     Throwable overBudgetBefore = launchedThrough(host, OsSandboxedProcessLauncherReleaseTest.requestTooLargeForTheProfileAsText(root));
@@ -512,11 +513,11 @@ class LaunchHostToolsTest {
         .getParent()
         .toRealPath();
     Path dangling = place.resolve("missing-temporary-" + System.nanoTime());
-    final Set<String> before = namesIn(place);
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmIn(place);
     List<List<String>> starts = new CopyOnWriteArrayList<>();
 
     Throwable failed = withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> TestHostTools.trustedMacOsLauncher(_ -> {},
-        temporaryAt(dangling, starts))
+        temporaryAt(dangling, starts::add))
         .launch(request())));
 
     assertThat(failed)
@@ -524,8 +525,10 @@ class LaunchHostToolsTest {
         .hasMessage("started");
     assertThat(starts)
         .hasSize(1);
-    assertThat(namesIn(place))
+    assertThat(SeatbeltProfileFiles.ofThisJvmIn(place))
         .isEqualTo(before);
+    assertThat(dangling)
+        .doesNotExist();
   }
 
   @Test
@@ -552,22 +555,28 @@ class LaunchHostToolsTest {
   void profileTooLargeToGoAsTextGoesToOwnerOnlyFileBesideTheUsersTemporaryDirectoryWhichIsLeftAsItWas() throws IOException {
     List<List<String>> commands = new CopyOnWriteArrayList<>();
     List<String> modesAtTheStart = new CopyOnWriteArrayList<>();
-    OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, new RecordingSeatbeltHost(command -> {
-      commands.add(command);
-      modesAtTheStart.add(modeOf(Path.of(SeatbeltArgv.profile(command))));
-    }));
-    Path temporary = UserTemporaryDirectories.ofThisUser();
-    final Set<String> before = namesIn(temporary);
-
-    withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(OsSandboxedProcessLauncherReleaseTest
-        .requestTooLargeForTheProfileAsText(scratch))));
+    Path place = UserTemporaryDirectories.ofThisUser()
+        .getParent()
+        .toRealPath();
+    Path temporary = Files.createTempDirectory(place, "warden-row-temporary-");
+    Set<String> left;
+    try {
+      OsSandboxedProcessLauncher launcher = TestHostTools.trustedMacOsLauncher(_ -> {}, temporaryAt(temporary, command -> {
+        commands.add(command);
+        modesAtTheStart.add(modeOf(Path.of(SeatbeltArgv.profile(command))));
+      }));
+      withPlatform("Mac OS X", "aarch64", () -> catchThrowable(() -> launcher.launch(OsSandboxedProcessLauncherReleaseTest
+          .requestTooLargeForTheProfileAsText(scratch))));
+      left = namesIn(temporary);
+    } finally {
+      removeTree(temporary);
+    }
     Path profile = Path.of(SeatbeltArgv.profile(commands.getFirst()));
 
     assertThat(SeatbeltArgv.flag(commands.getFirst()))
         .isEqualTo("-f");
     assertThat(profile.getParent())
-        .isEqualTo(temporary.getParent()
-            .toRealPath());
+        .isEqualTo(place);
     assertThat(profile.getFileName()
         .toString())
         .matches("\\.warden-seatbelt-profile-" + uid() + "-" + ProcessHandle.current()
@@ -576,8 +585,8 @@ class LaunchHostToolsTest {
         .containsExactly("rw-------");
     assertThat(profile)
         .doesNotExist();
-    assertThat(namesIn(temporary))
-        .isEqualTo(before);
+    assertThat(left)
+        .isEmpty();
   }
 
   @Test
@@ -593,7 +602,7 @@ class LaunchHostToolsTest {
       }
     }, recording);
     Path temporary = UserTemporaryDirectories.ofThisUser();
-    final Set<String> before = namesIn(temporary.getParent());
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmIn(temporary.getParent());
     Throwable[] refused = new Throwable[1];
 
     boolean keptInterrupt;
@@ -611,7 +620,7 @@ class LaunchHostToolsTest {
         .isEmpty();
     assertThat(keptInterrupt)
         .isTrue();
-    assertThat(namesIn(temporary.getParent()))
+    assertThat(SeatbeltProfileFiles.ofThisJvmIn(temporary.getParent()))
         .isEqualTo(before);
   }
 
@@ -661,6 +670,15 @@ class LaunchHostToolsTest {
   private int uid() throws IOException {
     return (int) Files.getAttribute(Files.createFile(scratch.resolve("owned-" + System.nanoTime())), "unix:uid",
         LinkOption.NOFOLLOW_LINKS);
+  }
+
+  private static void removeTree(Path directory) throws IOException {
+    try (Stream<Path> entries = Files.walk(directory)) {
+      for (Path entry : entries.sorted(Comparator.reverseOrder())
+          .toList()) {
+        Files.delete(entry);
+      }
+    }
   }
 
   private static Set<String> namesIn(Path directory) throws IOException {
@@ -734,12 +752,12 @@ class LaunchHostToolsTest {
         .file(DarwinUserTemporaryDirectory.GETCONF.toString(), 0, ScriptedHostToolFacts.ROOT_PROGRAM, machO);
   }
 
-  private static SeatbeltLaunchHost temporaryAt(Path temporary, List<List<String>> commands) {
-    return learntAt(temporary, commands, SeatbeltFilePlaces.OF_THIS_JVM);
+  private static SeatbeltLaunchHost temporaryAt(Path temporary, Consumer<List<String>> started) {
+    return learntAt(temporary, started, SeatbeltFilePlaces.OF_THIS_JVM);
   }
 
-  private static SeatbeltLaunchHost learntAt(Path temporary, List<List<String>> commands, SeatbeltFilePlaces places) {
-    RecordingSeatbeltHost recording = new RecordingSeatbeltHost(commands::add);
+  private static SeatbeltLaunchHost learntAt(Path temporary, Consumer<List<String>> started, SeatbeltFilePlaces places) {
+    RecordingSeatbeltHost recording = new RecordingSeatbeltHost(started);
     return new SeatbeltLaunchHost() {
       @Override
       public void refuseWhereForbidden(Path sandboxExec) {

@@ -187,7 +187,10 @@ names, one after the other, or make them with a umask of 0022.
 A launch on a host that is not set up now throws `SandboxHostNotReadyException`, which extends
 `SandboxEstablishmentException`, so an existing catch goes on working. Its `reason()` is a `SandboxHostNotReadyReason`:
 `NOT_INSTALLED`, `INSTALLED_FOR_ANOTHER_USER`, `OTHER_CONTRACT` with `installedContract()` and `requiredContract()`,
-`INSTALLATION_ALTERED`, `SUDO_GRANT_MISSING`, `HOST_TOOL_MISSING` or `HOST_TOOL_REFUSED`. macOS throws the last two only.
+`INSTALLATION_ALTERED`, `SUDO_GRANT_MISSING`, `HOST_TOOL_MISSING`, `HOST_TOOL_CHANGED` or `HOST_TOOL_REFUSED`. macOS throws
+the last three only. `HOST_TOOL_REFUSED` says that the way to a program is open to others, and `chmod go-w` can be the answer.
+`HOST_TOOL_CHANGED` says that the program is not the one that was meant, and neither chmod nor its new sha256 is the answer: a
+program of an earlier session may have written it.
 A missing policy helper now names the install step, where it was reported as a host tool that does not exist. The refusal of
 a copied tool with another sha256 no longer prints the one it found.
 
@@ -282,7 +285,9 @@ hand-over. `close` delivers after its work. `destroyForcibly` and `destroy` deli
 the thread delivering before them is between two of its lines, and up to `diagnosticsStall` for a line of their own
 that another thread took over when their consumer call stalled. When the next line waits on a consumer call, on another
 call still at its work or on a launch's unfilled started line, they leave the rest, in order, to that call or the
-delivery thread.
+delivery thread. A consumer call still running on an earlier line now holds a `close` that has lines to deliver, for up
+to `diagnosticsStall`, where 4.0.0 called the consumer from several threads at once. A consumer that never returns holds
+`close` for good, as it did in 4.0.0, so a consumer hands its lines on and returns.
 That delivery thread is a virtual thread, so an open session holds no platform thread for it. A consumer call that
 pins its carrier, for example by blocking inside a native frame, holds one carrier thread while it runs.
 No warden worker thread calls it. A consumer failure on a line of a call is thrown by that call, with two exceptions.

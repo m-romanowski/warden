@@ -178,20 +178,20 @@ final class HostToolCheck {
   private void requireContent(String tool, Path given, Path target, HostToolContent content) {
     HostToolEntry entry = entryOf(tool, given, target);
     if (content == HostToolContent.DIRECTORY && entry.kind() != HostToolKind.DIRECTORY) {
-      throw notOf(tool, given, target, content);
+      throw refused(tool, given, target, notOf(target, content));
     }
     if (content == HostToolContent.DIRECTORY) {
       return;
     }
     if (entry.kind() != HostToolKind.FILE) {
-      throw refused(tool, given, target, "resolves to " + target + ", which is not a regular file");
+      throw changed(tool, given, target, "resolves to " + target + ", which is not a regular file");
     }
     if ((entry.mode() & ANY_EXECUTE) == 0) {
-      throw refused(tool, given, target, "resolves to " + target + ", which is not executable");
+      throw changed(tool, given, target, "resolves to " + target + ", which is not executable");
     }
     boolean setuidRoot = entry.owner() == 0 && (entry.mode() & SET_USER_ID) != 0;
     if (content == HostToolContent.SETUID_ROOT_FILE && !setuidRoot) {
-      throw notOf(tool, given, target, content);
+      throw changed(tool, given, target, notOf(target, content));
     }
     if (content == HostToolContent.SETUID_ROOT_FILE) {
       return;
@@ -203,12 +203,12 @@ final class HostToolCheck {
       throw unreadable(tool, given, target, "resolves to " + target + ", which cannot be read: " + unreadable, unreadable);
     }
     if (!content.startsLikeOneOfItsMagics(magic)) {
-      throw notOf(tool, given, target, content);
+      throw changed(tool, given, target, notOf(target, content));
     }
   }
 
-  private static SandboxHostNotReadyException notOf(String tool, Path given, Path target, HostToolContent content) {
-    return refused(tool, given, target, "resolves to " + target + ", which is not " + content.description());
+  private static String notOf(Path target, HostToolContent content) {
+    return "resolves to " + target + ", which is not " + content.description();
   }
 
   private HostToolEntry entryOf(String tool, Path given, Path path) {
@@ -232,6 +232,10 @@ final class HostToolCheck {
 
   static SandboxHostNotReadyException refused(String tool, Path given, Path atFault, String why) {
     return notReady(SandboxHostNotReadyReason.HOST_TOOL_REFUSED, tool, given, atFault, why);
+  }
+
+  private static SandboxHostNotReadyException changed(String tool, Path given, Path atFault, String why) {
+    return notReady(SandboxHostNotReadyReason.HOST_TOOL_CHANGED, tool, given, atFault, why);
   }
 
   private static SandboxHostNotReadyException notReady(SandboxHostNotReadyReason reason, String tool, Path given, Path atFault,

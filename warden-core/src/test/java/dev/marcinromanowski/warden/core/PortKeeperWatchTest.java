@@ -17,7 +17,7 @@ class PortKeeperWatchTest {
 
   private final ScriptedPortKeeperKernel kernel = new ScriptedPortKeeperKernel();
   private final PortKeeperWatch watch = new PortKeeperWatch(kernel);
-  private final SessionOutbox outbox = SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults()
+  private final SessionOutbox outbox = TestOutboxes.handedOver(NoOp::ignore, SandboxTimeouts.defaults()
       .withGracefulShutdown(Duration.ofMillis(10)));
 
   @Test

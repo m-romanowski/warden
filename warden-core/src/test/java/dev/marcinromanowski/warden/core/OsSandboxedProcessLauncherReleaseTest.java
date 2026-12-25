@@ -618,7 +618,7 @@ class OsSandboxedProcessLauncherReleaseTest {
   }
 
   private static Set<String> profiles() throws IOException {
-    return SeatbeltProfileFiles.ofThisUser();
+    return SeatbeltProfileFiles.ofThisJvm();
   }
 
   private static Process sleeping() {
@@ -848,7 +848,7 @@ class OsSandboxedProcessLauncherReleaseTest {
         .payloadEnds(end -> new HeldStop(end, stopping, released));
     Path profile = Files.createFile(scratchParameter.toRealPath()
         .resolve("profile-" + System.nanoTime() + ".sb"));
-    SessionOutbox outbox = SessionOutbox.handedOver(_ -> {}, SandboxTimeouts.defaults());
+    SessionOutbox outbox = TestOutboxes.handedOver(_ -> {}, SandboxTimeouts.defaults());
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
     OsSandboxedProcess process = TestSessions.open(services, direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(),
@@ -1024,7 +1024,7 @@ class OsSandboxedProcessLauncherReleaseTest {
     }
 
     assertThat(ofTheSession)
-        .contains("warden-session-diagnostics");
+        .contains(OutboxSeams.DELIVERY_THREAD);
     assertThat(left)
         .isEmpty();
   }
@@ -1055,7 +1055,7 @@ class OsSandboxedProcessLauncherReleaseTest {
     assertThat(unfinished)
         .isInstanceOf(SandboxEndUnconfirmedException.class);
     assertThat(afterTheUnfinishedClose)
-        .containsOnlyOnce("warden-session-diagnostics");
+        .containsOnlyOnce(OutboxSeams.DELIVERY_THREAD);
     assertThat(delivered.subList(linesBeforeTheRerun, delivered.size()))
         .anyMatch(line -> line.startsWith("macOS session cleanup scans="));
     assertThat(left)
@@ -1106,8 +1106,9 @@ class OsSandboxedProcessLauncherReleaseTest {
         }, TestHostTools::netstat, TestLaunchServices.stubbed()));
 
     try (SandboxedProcess launched = launcher.launch(request(scratchParameter.toRealPath()))) {
-      int started = IntStream.range(0, delivered.size())
-          .filter(index -> delivered.get(index)
+      List<String> seen = onceItHolds("192.0.2.1", delivered);
+      int started = IntStream.range(0, seen.size())
+          .filter(index -> seen.get(index)
               .startsWith("sandboxed process started pid="))
           .findFirst()
           .orElse(-1);
@@ -1118,13 +1119,23 @@ class OsSandboxedProcessLauncherReleaseTest {
           .startsWith("HTTP/1.1 403");
       assertThat(started)
           .isNotNegative()
-          .isLessThan(delivered.indexOf("macOS session monitor: a notice the payload caused"));
-      assertThat(delivered)
+          .isLessThan(seen.indexOf("macOS session monitor: a notice the payload caused"));
+      assertThat(seen)
           .filteredOn(line -> line.contains("192.0.2.1"))
           .isNotEmpty()
-          .allSatisfy(line -> assertThat(delivered.indexOf(line))
+          .allSatisfy(line -> assertThat(seen.indexOf(line))
               .isGreaterThan(started));
     }
+  }
+
+  private static List<String> onceItHolds(String part, List<String> delivered) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(10)
+        .toNanos();
+    while (delivered.stream()
+        .noneMatch(line -> line.contains(part)) && System.nanoTime() - deadline < 0) {
+      SandboxedPayloadRows.pause(Duration.ofMillis(5));
+    }
+    return List.copyOf(delivered);
   }
 
   private static String forwardedThrough(URI proxy) {
@@ -1178,7 +1189,7 @@ class OsSandboxedProcessLauncherReleaseTest {
       throws IOException {
     Path profile = Files.createFile(scratchParameter.toRealPath()
         .resolve("profile-" + System.nanoTime() + ".sb"));
-    SessionOutbox outbox = SessionOutbox.handedOver(diagnostics, SandboxTimeouts.defaults());
+    SessionOutbox outbox = TestOutboxes.handedOver(diagnostics, SandboxTimeouts.defaults());
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(InetAddress.getLoopbackAddress(), List.of(), Optional.empty(),
         "test", outbox.proxySinks(), ProxyAssembly.of(new SandboxSocketAddressResolver(), SandboxProxyServer.newServer()));
     return TestSessions.open(direct, TestReservations.unbudgeted(proxy), profile, Optional.empty(), outbox,

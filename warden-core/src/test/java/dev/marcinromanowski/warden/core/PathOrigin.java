@@ -19,8 +19,8 @@ final class PathOrigin implements AutoCloseable {
   private static final int READ_BYTES = 65_536;
   private static final int SLOW_READ_BYTES = 8192;
   private static final long SLOW_READ_PAUSE_MILLIS = 10;
-  private static final int CHUNKS = 128;
-  private static final int CHUNK_BYTES = 8192;
+  static final int CHUNKS = 128;
+  static final int CHUNK_BYTES = 8192;
   private static final int BIG_BYTES = 4 * 1024 * 1024;
 
   private final ServerSocket http;

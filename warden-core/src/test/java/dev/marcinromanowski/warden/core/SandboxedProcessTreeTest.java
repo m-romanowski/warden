@@ -2210,7 +2210,7 @@ class SandboxedProcessTreeTest {
       Path profile = Files.createFile(root.resolve("profile-" + System.nanoTime() + ".sb"));
       return TestSessions.open(direct,
           TestReservations.unbudgeted(proxy), profile, Optional.empty(),
-          SessionOutbox.handedOver(delivered::add, timeouts), timeouts,
+          TestOutboxes.handedOver(delivered::add, timeouts), timeouts,
           TestHostTools.netstatQueries(timeouts));
     }
     boolean scripted = direct instanceof ScriptedProcess || direct instanceof OrderedProcess;

@@ -49,6 +49,7 @@ class MacOsPortKeeperTest {
   private final List<String> consumerThreads = new CopyOnWriteArrayList<>();
   private final List<Throwable> defects = new CopyOnWriteArrayList<>();
   private SessionOutbox outbox;
+  private Thread drainer;
   private PortKeeperWatch watch;
   private MacOsPortKeeper keeper;
   private SessionSocketDirectory directory;
@@ -761,10 +762,13 @@ class MacOsPortKeeperTest {
       consumerThreads.add(Thread.currentThread()
           .getName());
       consumer.accept(line);
-    }, TIMEOUTS.diagnosticsStall(), new OutboxSeams(OutboxClock.SYSTEM, drain -> Thread.ofVirtual()
-        .name("drainer")
-        .uncaughtExceptionHandler((_, failure) -> unattended.accept(failure))
-        .unstarted(drain), failures -> Thread.ofVirtual()
+    }, TIMEOUTS.diagnosticsStall(), new OutboxSeams(OutboxClock.SYSTEM, drain -> {
+      drainer = Thread.ofVirtual()
+          .name("drainer")
+          .uncaughtExceptionHandler((_, failure) -> unattended.accept(failure))
+          .unstarted(drain);
+      return drainer;
+    }, failures -> Thread.ofVirtual()
         .name("failure")
         .unstarted(() -> {
           try {
@@ -779,7 +783,7 @@ class MacOsPortKeeperTest {
 
   private List<String> delivered() throws InterruptedException {
     outbox.torndown();
-    assertThat(outbox.awaitDrained(Duration.ofSeconds(WATCH_END_SECONDS)))
+    assertThat(drainer.join(Duration.ofSeconds(WATCH_END_SECONDS)))
         .isTrue();
     return lines;
   }

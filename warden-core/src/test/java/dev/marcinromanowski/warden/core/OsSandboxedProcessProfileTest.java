@@ -69,7 +69,7 @@ class OsSandboxedProcessProfileTest {
         new ProxyBudgetLedger(() -> new HostCeilings(Long.MAX_VALUE, OptionalLong.empty())), 0, 0, 0);
     return TestSessions.open(TestProcesses.start(WAITS),
         new ReservedProxy(proxy, reservation), profile, Optional.empty(),
-        SessionOutbox.handedOver(NoOp::ignore, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
+        TestOutboxes.handedOver(NoOp::ignore, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
         TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
   }
 }

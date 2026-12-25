@@ -10,6 +10,8 @@ import java.util.concurrent.Executor;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.client.Result;
 import org.eclipse.jetty.http.HttpHeader;
+import org.eclipse.jetty.http.HttpHeaderValue;
+import org.eclipse.jetty.http.HttpMethod;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.HttpURI;
 import org.eclipse.jetty.io.EndPoint;
@@ -263,6 +265,11 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
           clientToProxyRequest.setAttribute(ANSWER_HEAD, response.getStatus());
         }
         super.onHeaders(response);
+        if (canHaveaBody(clientToProxyRequest, response.getStatus()) && !proxyToClientResponse.getHeaders()
+            .contains(HttpHeader.CONTENT_LENGTH)) {
+          proxyToClientResponse.getHeaders()
+              .put(HttpHeader.TRANSFER_ENCODING, HttpHeaderValue.CHUNKED);
+        }
       }
 
       @Override
@@ -273,6 +280,11 @@ final class SandboxForwardProxyHandler extends ProxyHandler.Forward {
         super.onComplete(result);
       }
     };
+  }
+
+  private static boolean canHaveaBody(Request clientToProxyRequest, int status) {
+    return !HttpMethod.HEAD.is(clientToProxyRequest.getMethod()) && !HttpStatus.isInformational(status)
+        && status != HttpStatus.NO_CONTENT_204 && status != HttpStatus.NOT_MODIFIED_304;
   }
 
   private void endUnanswered(Request request, Callback callback) {

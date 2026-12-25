@@ -537,8 +537,12 @@ opened descriptor into the session, hashing them as they are written, and refuse
 their sha256 differs, so the hash is of the copy that runs and not of a second read. A sha256 given
 for a tool in root's tree is checked the same way, by copying. A sha256 that no longer fits is a warning and not a value to
 take over: the check sees the grants of this request alone, so a payload of an earlier session that could write there may
-have written the file, and warden would run it outside the sandbox. The refusal says so and does not print the sha256 it
-found. `sudo` and the helper come from root's tree only, because they run as root.
+have written the file, and warden would run it outside the sandbox. The refusal is `HOST_TOOL_CHANGED`, says so and
+does not print the sha256 it found. A file that is no program of the kind warden needs is `HOST_TOOL_CHANGED` too, because
+the answer is the same, to install it again and not to repair it. A way that others can write is `HOST_TOOL_REFUSED`.
+`sudo` and the helper come from root's tree only, because they run as root.
+
+> `copyWithAnotherSha256IsToolThatChanged`, `programThatOthersCanWriteIsRefusedAndTheSameOneWithOtherContentChanged`
 
 socat and sleep are bound read-only onto empty files warden creates in the bridge directory, and the
 bridge script runs them there. The bridge directory is a mount point inside the namespace, so the

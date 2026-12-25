@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -150,7 +151,7 @@ class LaunchingUserTest {
     Path temporary = UserTemporaryDirectories.ofThisUser();
     Path place = temporary.getParent()
         .toRealPath();
-    final List<String> before = namesIn(place);
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmIn(place);
 
     SeatbeltFilePlace learnt = new SeatbeltFilePlaces(SeatbeltFilePlace::learnt)
         .of(temporary);
@@ -160,9 +161,8 @@ class LaunchingUserTest {
         .isEqualTo(idPrints());
     assertThat(learnt.directory())
         .isEqualTo(place);
-    assertThat(namesIn(place))
-        .filteredOn(name -> name.startsWith(LaunchingUser.PROBE_PREFIX))
-        .isSubsetOf(before);
+    assertThat(SeatbeltProfileFiles.ofThisJvmIn(place))
+        .isEqualTo(before);
   }
 
   @Test
@@ -215,7 +215,7 @@ class LaunchingUserTest {
     Path temporary = UserTemporaryDirectories.ofThisUser();
     Path place = temporary.getParent()
         .toRealPath();
-    final List<String> before = namesIn(place);
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmIn(place);
     final UserPrincipal placeOwner = Files.getOwner(place, LinkOption.NOFOLLOW_LINKS);
     final UserPrincipal otherOwner = Files.getOwner(ANOTHER_UIDS_FILE, LinkOption.NOFOLLOW_LINKS);
     final Object otherUid = Files.getAttribute(ANOTHER_UIDS_FILE, "unix:uid", LinkOption.NOFOLLOW_LINKS);
@@ -233,7 +233,7 @@ class LaunchingUserTest {
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessage("warden writes no file in the parent of DARWIN_USER_TEMP_DIR, because " + place + " is owned by " + placeOwner
             + ", not by " + otherOwner + " (uid " + otherUid + ") that warden runs as. Nothing was started");
-    assertThat(namesIn(place))
+    assertThat(SeatbeltProfileFiles.ofThisJvmIn(place))
         .isEqualTo(before);
   }
 

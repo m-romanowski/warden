@@ -321,7 +321,7 @@ class MacOsReleaseScanPremiseEnforcementTest {
         .isGreaterThan(2);
     assertThat(binding.bindAddress(hold, LOOPBACK, 0))
         .isZero();
-    keeper = MacOsPortKeeper.onThisHost(TIMEOUTS, SessionOutbox.handedOver(lines::add, TIMEOUTS));
+    keeper = MacOsPortKeeper.onThisHost(TIMEOUTS, TestOutboxes.handedOver(lines::add, TIMEOUTS));
     target = TestSessionTarget.passing(owner, binding, hold);
     token = keeper.spawn(target);
   }

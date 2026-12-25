@@ -1606,8 +1606,11 @@ report of a violation or of a destroy is not among those 16 and is not dropped f
 no later report, and nothing thrown inside a poll cancels the schedule.
 
 `close` ends the guard: once it returns no query of the guard runs, its processes reaped, and the guard makes no
-further report. What it reported before that and a blocked consumer has not taken yet is not dropped, it is delivered
-after `close` returned. A second `close`, at the same time or later, returns only
+further report. That is the guard's own `close`, one step of the session's. It waits for no consumer and drops no
+report it made. The session's `close` delivers what still waits once its own work is done, so a consumer that blocked
+before it holds the session's `close`. After `SandboxTimeouts.diagnosticsStall` the closing thread takes the delivery
+over and calls the consumer itself, so a consumer that never returns holds the session's `close` for good. Every bound
+below is one of the guard's own work and none of the consumer's. A second `close`, at the same time or later, returns only
 once the first has finished, the destroy it owes included, however short the close wait. The decision to act and `close` take one lock. A violation judged before `close` takes it
 is acted on, and `close` waits for its reports, the third query's included. One judged after is not acted on, since
 the close stops that tree anyway. warden chose to finish the act over abandoning it because the third report is what
@@ -1615,8 +1618,8 @@ the operator has for a listener that left the tree, and the destroy costs nothin
 for 10 processes, 14 ms for 500, up to 36 ms for 1000, and 3 ms for a chain 200 deep, measured on the host. A `close`
 that comes while the act still waits for the `-anv` query stops that query and does the destroy itself at once, so no
 destroy lands after `close` returns whatever the close wait, and the report then says the last users were not read.
-With nothing acted on, `close` waits at most 200 ms for reports already offered, and never longer than the close wait. A
-destroy that `close` does itself and that fails is thrown from `close`, and an interrupt of any caller of `close`, the
+With nothing acted on, the guard's `close` waits at most 200 ms for a query still ending, and never longer than the
+close wait. A destroy that `close` does itself and that fails is thrown from `close`, and an interrupt of any caller of `close`, the
 second included, is kept.
 A close wait the caller sets bounds `close`: at most that wait, plus 250 ms of the machine's timer lateness, plus the
 time of a destroy it owes. That destroy, done by `close` itself or joined while the guard's thread does it, is the one
@@ -1626,8 +1629,8 @@ wait, so only the last one that runs to its end can pass it, and it passes by ho
 wait of 20 ms to 3.6 s woke 0 to 14 ms late on the host and 0 to 159 ms late on a tart macOS guest, whatever its
 length. warden states the margin rather than ending its waits early, which would shorten every close's wait for
 reports on a machine whose timers are on time. With the close wait left derived, a consumer blocked through the act
-does not hold `close`: it returns once the act has handed its last report over, plus the 200 ms delivery allowance and
-the timer lateness.
+does not hold the guard's `close`: it returns once the act has made its last report and the guard's threads have ended,
+at most 200 ms and the timer lateness later.
 
 Every number above is a `SandboxTimeouts` field with its default:
 
@@ -1638,13 +1641,13 @@ Every number above is a `SandboxTimeouts` field with its default:
 | `SandboxTimeouts.bindGuardBlindLimit` | 15 s | how long the guard goes without an answer before its next failed query destroys the tree |
 | `SandboxTimeouts.bindGuardLastUserWait` | 250 ms | how long the destroy waits for the `-anv` query |
 | `SandboxTimeouts.bindGuardStillListeningWait` | 300 ms | the pause after the destroy before the third query |
-| `SandboxTimeouts.bindGuardCloseWait` | derived, 3.5 s from the destroy | left derived, it caps no close that has an act, which waits for the act's hand-over instead, and it caps the 200 ms wait of a close with none. Set by the caller, it is how long `close` waits for the reports of a destroy |
+| `SandboxTimeouts.bindGuardCloseWait` | derived, 3.5 s from the destroy | left derived, it caps no close that has an act, which waits for the act's hand-over instead, and it caps the 200 ms wait of a close with none. Set by the caller, it is how long the guard's `close` waits for the reports of a destroy |
 
 Left unset, the close wait is counted from the instant the destroy ran. That instant fixes the third query's own
 deadline once, the still-listening wait plus the query timeout after the destroy, before the still-listening sleep
 and before netstat starts. The query ends at that deadline however late it was asked. The close does not sleep to a
-deadline of its own: it waits until the act has handed its last report over, which after that deadline is only a
-thread being scheduled, and then gives the consumer at most 200 ms. It waits for the act's `-anv` query to the later
+deadline of its own: it waits until the act has made its last report, which after that deadline is only a thread being
+scheduled, and then gives the guard's threads at most 200 ms to end. It waits for the act's `-anv` query to the later
 of the third query's deadline and the hand-over, plus those 200 ms. So a machine that wakes threads late makes the
 close later, never shorter of the report. A close that counted its own sum of waits from its start would drop the
 third report whenever the destroy is slow, and one that allowed a fixed margin past the shared deadline would drop it
@@ -1701,13 +1704,13 @@ a `long` inside the launch rather than where it was set.
 > `reportsWaitingWhenCloseReturnsAreDeliveredAfterItAndNoneIsProducedAfterIt`, `noQueryRunsAndNoReportArrivesAfterCloseReturned`,
 > `thirdQueryRunsTheStatedWaitAfterTheDestroy`, `closeRightAfterTheDestroyWaitsForTheThirdReportNoLongerThanItsStatedBound`,
 > `queryWhoseChildHoldsStderrPastTheExitEndsInsideItsTimeout`,
-> `reportOfferedBeforeTheCloseReachesSlowConsumerBeforeTheCloseReturns`,
-> `closeWithConsumerBlockedWaitsTheStatedDeliveryTimeAndNoLonger`,
-> `closeWithConsumerBlockedThroughTheActReturnsWithinTheCloseWaitPlusTheTimerMargin`,
+> `sessionsCloseIsHeldByConsumerBlockedBeforeItAndThenDeliversEveryWaitingReportBeforeItReturns`,
+> `guardsOwnCloseThatActedOnNothingDoesNotWaitForBlockedConsumer`,
+> `guardsOwnCloseWithConsumerBlockedThroughTheActEndsWithTheThirdReport`,
 > `secondCloseReturnsOnlyOnceTheOwedDestroyOfTheFirstHasHappened`,
 > `closeThatDoesTheOwedDestroyItselfWaitsForAllOfItAndAtMostTheCloseWaitPlusTheTimerMarginBesides`,
 > `closeDuringTheGuardsOwnDestroyWaitsForAllOfItAndAtMostTheCloseWaitPlusTheTimerMarginBesides`,
-> `closeThatActedOnNothingNeverWaitsPastShortCloseWaitForBlockedConsumer`, `closeThrowsTheFailureOfTheDestroyItDidItself`,
+> `closeThatActedOnNothingNeverWaitsPastShortCloseWait`, `closeThrowsTheFailureOfTheDestroyItDidItself`,
 > `secondCloseKeepsAnInterruptOfItsCaller`,
 > `closeWaitShorterThanTheThirdQueryDropsItsReportSaysSoAndNothingArrivesAfter`,
 > `closeWaitShorterThanTheLastUserWaitStillLeavesOneLineForTheAct`,
@@ -1719,7 +1722,7 @@ a `long` inside the launch rather than where it was set.
 > `closeAtTheVerdictWhoseDestroyIsSlowCountsItsWaitFromTheDestroyAndKeepsTheThirdReport`,
 > `queryAskedUnderFixedDeadlineEndsAtThatDeadlineWhateverItsTimeout`,
 > `closeAtTheVerdictKeepsTheThirdReportWhoseThreadIsHeldPastTheQuerysDeadline`,
-> `closeWithConsumerBlockedOnTheThirdReportEndsWithinTheDeliveryAllowanceOfItsHandOver`,
+> `guardsOwnCloseWithConsumerBlockedOnTheThirdReportEndsWithinTheAllowanceOfItsHandOver`,
 > `blindActCutShortByTheCloseWaitIsNeverReportedAsPortBoundOutsideLoopback`,
 > `lineSayingTheReportAfterTheDestroyDidNotArriveComesOnlyAfterTheViolationReport`,
 > `interruptArrivingWhileCloseWaitsForTheDestroysReportsIsKept`, `configuredQueryTimeoutReachesTheRealQuery`,
@@ -1731,13 +1734,13 @@ a `long` inside the launch rather than where it was set.
 > `reportQueryThatNeverAnswersHoldsTheDestroyNoLongerThanItsShortWait`.
 > `SandboxControlPlaneBindGuardRealQueryTest`: `wildcardListenerHeldOnlyInUnixSocketMessageCostsTheProcess`,
 > `wildcardListenerBehindManyDescriptorsCostsTheProcessWithinPolls`, `loopbackListenerBehindManyDescriptorsRunsOn`,
-> `consumerBlockedOnTheFirstFailureReportNeitherEndsTheBoundNorBlindsTheGuard`,
+> `consumerBlockedOnTheFirstFailureReportHoldsTheSessionsCloseWhileTheGuardStillDestroysAtItsBlindLimit`,
 > `queryOverThousandsOfSocketsAnswersInsideItsTimeoutAndStillSeesTheListener`.
 > `GuardReportsTest`: `reportsArriveInOrderAndFinishingLeavesWhatIsAppended`,
 > `whileTheConsumerIsBlockedRepeatingReportsBeyondTheBoundAreCountedInOnePlaceholder`,
 > `consumerThatThrowsLeavesLaterReportsDeliveredByTheDrainer`, `statedNumberIsWhatTheRepeatingClassKeeps`.
 > `SandboxControlPlaneBindGuardEnforcementTest`: `listenerOnTheWildcardFromInsideTheSandboxCostsTheProcess`,
-> `closeWithConsumerBlockedThroughTheActEndsWithinTheDeliveryAllowanceOfItsHandOver`,
+> `guardsOwnCloseWithConsumerBlockedThroughTheActEndsAfterItsThirdQueryAndWithinTheCloseWait`,
 > `listenerOnLoopbackFromInsideTheSandboxRunsOn`, `childListeningOnTheWildcardFromInsideTheSandboxCostsTheWholeTree`,
 > `secondListenerOnTheWildcardFromInsideTheSandboxCostsTheProcess`,
 > `listenerThatLeftTheTreeFromInsideTheSandboxIsNamedAndTheTreeIsDestroyed`,

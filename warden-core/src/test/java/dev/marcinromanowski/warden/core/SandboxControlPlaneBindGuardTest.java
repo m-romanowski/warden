@@ -37,6 +37,7 @@ import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -83,7 +84,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = listening("0.0.0.0", port);
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS.withBindGuardLastUserWait(Duration.ofSeconds(10))
             .withBindGuardQueryTimeout(Duration.ofSeconds(10))), DEFAULTS.withBindGuardLastUserWait(Duration.ofSeconds(10))
             .withBindGuardQueryTimeout(Duration.ofSeconds(10)))) {
@@ -108,7 +109,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = listening("127.0.0.1", port);
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       boolean exited = listener.waitFor(3, TimeUnit.SECONDS);
 
@@ -124,7 +125,7 @@ class SandboxControlPlaneBindGuardTest {
     int port = freePort();
     listener = listening("0.0.0.0", port);
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         message -> {
           throw new IllegalStateException("diagnostics refused");
         }, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
@@ -141,7 +142,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = listeningOnEach(port, "127.0.0.1", "0.0.0.0");
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       boolean exited = listener.waitFor(10, TimeUnit.SECONDS);
 
@@ -163,7 +164,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> reported = new CopyOnWriteArrayList<>();
     Runnable tree = () -> ProcessTree.destroyTreeForcibly(listener);
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, tree, reported::add,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, tree, reported::add,
         TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       boolean exited = listener.waitFor(10, TimeUnit.SECONDS);
 
@@ -199,7 +200,7 @@ class SandboxControlPlaneBindGuardTest {
         .contains(1L);
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       boolean exited = listener.waitFor(10, TimeUnit.SECONDS);
 
@@ -228,7 +229,7 @@ class SandboxControlPlaneBindGuardTest {
         .isTrue();
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       awaitReports(reported, 2);
     }
@@ -244,7 +245,7 @@ class SandboxControlPlaneBindGuardTest {
     Process payload = TestProcesses.start(List.of("/bin/sleep", "30"));
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, payload::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(payload, port, payload::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       boolean exited = payload.waitFor(10, TimeUnit.SECONDS);
 
@@ -270,7 +271,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = payload;
     Path netstat = fakeNetstat(scratch, HEADER + "echo 'tcp4 0 0 *." + port + " *.* LISTEN'\n");
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, payload::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(payload, port, payload::destroyForcibly,
         message -> {}, new NetstatPortListeners(netstat, SHORT_QUERY.multipliedBy(10)), SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(payload.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
@@ -284,7 +285,7 @@ class SandboxControlPlaneBindGuardTest {
     Path netstat = fakeNetstat(scratch, HEADER + "echo 'tcp4 0 0 192.168.0.103." + port + " 192.168.0.9.51000 ESTABLISHED'\n");
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(netstat, SHORT_QUERY.multipliedBy(10)), SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(1, TimeUnit.SECONDS))
           .isFalse();
@@ -300,7 +301,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = listening("0.0.0.0", port);
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {}, reported::add,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {}, reported::add,
         TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       awaitReports(reported, 2);
       Thread.sleep(DEFAULTS.bindGuardPollInterval()
@@ -313,12 +314,13 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void consumerThatBlocksOnTheViolationReportDoesNotDelayTheDestroy() throws Exception {
     int port = freePort();
     listener = listening("0.0.0.0", port);
     CountDownLatch release = new CountDownLatch(1);
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         message -> {
           try {
             release.await();
@@ -326,22 +328,25 @@ class SandboxControlPlaneBindGuardTest {
             Thread.currentThread()
                 .interrupt();
           }
-        }, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
+        }, TestHostTools.netstat(DEFAULTS), DEFAULTS);
+    try {
       assertThat(listener.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
     } finally {
       release.countDown();
+      guard.close();
     }
   }
 
   @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void consumerThatBlocksDoesNotBlindTheGuardToWildcardAskedAfterIt() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch release = new CountDownLatch(1);
     AtomicInteger asked = new AtomicInteger();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       try {
         release.await();
       } catch (InterruptedException _) {
@@ -353,11 +358,13 @@ class SandboxControlPlaneBindGuardTest {
         throw new IOException("the first query failed");
       }
       return List.of(new PortListener("*"));
-    }, SHORT_POLL, Duration.ofSeconds(30))) {
+    }, SHORT_POLL, Duration.ofSeconds(30));
+    try {
       assertThat(listener.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
     } finally {
       release.countDown();
+      guard.close();
     }
   }
 
@@ -380,7 +387,7 @@ class SandboxControlPlaneBindGuardTest {
       }
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, stuckOnTheReport, SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(5, TimeUnit.SECONDS))
           .isTrue();
@@ -410,7 +417,7 @@ class SandboxControlPlaneBindGuardTest {
       }
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, failingOnTheReport, SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(5, TimeUnit.SECONDS))
           .isTrue();
@@ -431,7 +438,7 @@ class SandboxControlPlaneBindGuardTest {
         ? List.of(new PortListener("*"))
         : List.of(new PortListener("127.0.0.1"));
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, wildcardThenLoopback, SHORT_POLL, Duration.ofSeconds(30))) {
       awaitReports(reported, 2);
     }
@@ -449,7 +456,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> reported = new CopyOnWriteArrayList<>();
     AtomicInteger actions = new AtomicInteger();
 
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, actions::incrementAndGet, reported::add,
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, actions::incrementAndGet, reported::add,
         askedPort -> {
           asking.countDown();
           boolean interrupted = false;
@@ -485,7 +492,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> reported = new CopyOnWriteArrayList<>();
     long started = System.nanoTime();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(scratch.resolve("no-such-netstat"), DEFAULTS.bindGuardQueryTimeout()),
         DEFAULTS)) {
       assertThat(listener.waitFor(30, TimeUnit.SECONDS))
@@ -513,7 +520,7 @@ class SandboxControlPlaneBindGuardTest {
         .children()
         .collect(Collectors.toSet());
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(netstat, SHORT_QUERY), SHORT_POLL, Duration.ofSeconds(2))) {
       while (listener.isAlive()) {
         ProcessHandle.current()
@@ -541,7 +548,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> reported = new CopyOnWriteArrayList<>();
     long started = System.nanoTime();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(netstat, DEFAULTS.bindGuardQueryTimeout()),
         DEFAULTS)) {
       assertThat(listener.waitFor(30, TimeUnit.SECONDS))
@@ -559,24 +566,24 @@ class SandboxControlPlaneBindGuardTest {
     final List<LiveThread> before = WardenThreads.live();
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {},
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {},
         _ -> List.of(), SHORT_POLL, Duration.ofSeconds(30));
     List<String> deliverers = WardenThreads.since(before)
         .stream()
-        .filter("warden-session-diagnostics"::equals)
+        .filter(OutboxSeams.DELIVERY_THREAD::equals)
         .toList();
 
     guard.close();
 
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (WardenThreads.since(before)
-        .contains("warden-session-diagnostics") && System.nanoTime() < deadline) {
+        .contains(OutboxSeams.DELIVERY_THREAD) && System.nanoTime() < deadline) {
       Thread.sleep(20);
     }
     assertThat(deliverers)
         .isNotEmpty();
     assertThat(WardenThreads.since(before))
-        .doesNotContain("warden-session-diagnostics");
+        .doesNotContain(OutboxSeams.DELIVERY_THREAD);
   }
 
   @Test
@@ -602,7 +609,7 @@ class SandboxControlPlaneBindGuardTest {
           return List.of();
         }
       };
-      SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, 9, actions::incrementAndGet, reported::add,
+      SessionBindGuard guard = SessionBindGuard.start(payload, 9, actions::incrementAndGet, reported::add,
           heldOnTheReport, Duration.ofMillis(20), Duration.ofSeconds(30));
       assertThat(asked.await(5, TimeUnit.SECONDS))
           .isTrue();
@@ -646,7 +653,7 @@ class SandboxControlPlaneBindGuardTest {
           return List.of(1L);
         }
       };
-      SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, 9, actions::incrementAndGet, reported::add,
+      SessionBindGuard guard = SessionBindGuard.start(payload, 9, actions::incrementAndGet, reported::add,
           realisticReport, Duration.ofMillis(20), Duration.ofSeconds(30));
       assertThat(answered.await(5, TimeUnit.SECONDS))
           .isTrue();
@@ -668,6 +675,7 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void reportsWaitingWhenCloseReturnsAreDeliveredAfterItAndNoneIsProducedAfterIt() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
@@ -688,7 +696,7 @@ class SandboxControlPlaneBindGuardTest {
       guardThreads.add(thread);
       return thread;
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       deliveredAt.add(System.nanoTime());
       blocked.countDown();
       awaitQuietly(release);
@@ -699,7 +707,7 @@ class SandboxControlPlaneBindGuardTest {
         .isTrue();
     awaitAtLeast(asked, 3);
 
-    guard.close();
+    guard.closeTheGuardAlone();
     closedAt.set(System.nanoTime());
     final int askedByTheClose = asked.get();
     release.countDown();
@@ -707,6 +715,8 @@ class SandboxControlPlaneBindGuardTest {
     for (Thread thread : guardThreads) {
       thread.join(Duration.ofSeconds(10));
     }
+
+    guard.close();
 
     assertThat(guardThreads)
         .isNotEmpty()
@@ -733,7 +743,7 @@ class SandboxControlPlaneBindGuardTest {
       askedAt.add(System.nanoTime());
       return List.of(new PortListener("*"));
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, message -> {
@@ -770,7 +780,7 @@ class SandboxControlPlaneBindGuardTest {
       return List.of(new PortListener("*"));
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       destroyedAt.set(System.nanoTime());
       listener.destroyForcibly();
     }, message -> {}, wildcard, SHORT_POLL, Duration.ofSeconds(30))) {
@@ -799,7 +809,7 @@ class SandboxControlPlaneBindGuardTest {
         + "( exec 1>&-; exec /bin/sleep 8 ) &\nexit 0\n");
     List<String> reported = new CopyOnWriteArrayList<>();
     CountDownLatch destroyed = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, reported::add, new NetstatPortListeners(netstat, DEFAULTS.bindGuardQueryTimeout()), SHORT_POLL,
@@ -849,36 +859,57 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void reportOfferedBeforeTheCloseReachesSlowConsumerBeforeTheCloseReturns() throws Exception {
-    int port = freePort();
-    listener = TestProcesses.start(List.of("/bin/sleep", "60"));
-    CountDownLatch askedAgainAfterTheReport = new CountDownLatch(2);
-    List<String> delivered = new CopyOnWriteArrayList<>();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
-      SandboxedPayloadRows.pause(Duration.ofMillis(100));
-      delivered.add(message);
-    }, askedPort -> {
-      askedAgainAfterTheReport.countDown();
-      throw new IOException("the query failed");
-    }, SHORT_POLL, Duration.ofSeconds(30));
-    assertThat(askedAgainAfterTheReport.await(5, TimeUnit.SECONDS))
-        .isTrue();
-
-    guard.close();
-
-    assertThat(delivered)
-        .singleElement()
-        .asString()
-        .contains("has no answer from netstat");
-  }
-
-  @Test
-  void closeWithConsumerBlockedWaitsTheStatedDeliveryTimeAndNoLonger() throws Exception {
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void sessionsCloseIsHeldByConsumerBlockedBeforeItAndThenDeliversEveryWaitingReportBeforeItReturns() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch blocked = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    List<String> delivered = new CopyOnWriteArrayList<>();
+    AtomicInteger asked = new AtomicInteger();
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+      delivered.add(message);
+      blocked.countDown();
+      awaitQuietly(release);
+    }, askedPort -> {
+      if (asked.incrementAndGet() % 2 == 1) {
+        throw new IOException("the query failed for now");
+      }
+      return List.of();
+    }, SHORT_POLL, Duration.ofSeconds(30));
+    assertThat(blocked.await(5, TimeUnit.SECONDS))
+        .isTrue();
+    awaitAtLeast(asked, 3);
+    AtomicInteger deliveredByTheReturn = new AtomicInteger();
+
+    Thread close = Thread.ofPlatform()
+        .daemon()
+        .start(() -> {
+          guard.close();
+          deliveredByTheReturn.set(delivered.size());
+        });
+    boolean returnedWhileBlocked = close.join(Duration.ofMillis(500));
+    final int deliveredWhileBlocked = delivered.size();
+    release.countDown();
+
+    assertThat(close.join(Duration.ofSeconds(5)))
+        .isTrue();
+    assertThat(returnedWhileBlocked)
+        .isFalse();
+    assertThat(deliveredWhileBlocked)
+        .isOne();
+    assertThat(deliveredByTheReturn)
+        .hasValue(asked.get());
+  }
+
+  @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void guardsOwnCloseThatActedOnNothingDoesNotWaitForBlockedConsumer() throws Exception {
+    int port = freePort();
+    listener = TestProcesses.start(List.of("/bin/sleep", "60"));
+    CountDownLatch blocked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       blocked.countDown();
       awaitQuietly(release);
     }, askedPort -> {
@@ -888,19 +919,18 @@ class SandboxControlPlaneBindGuardTest {
         .isTrue();
     long closing = System.nanoTime();
 
-    try {
-      guard.close();
-    } finally {
-      release.countDown();
-    }
+    guard.closeTheGuardAlone();
+    Duration took = Duration.ofNanos(System.nanoTime() - closing);
+    release.countDown();
+    guard.close();
 
-    assertThat(Duration.ofNanos(System.nanoTime() - closing))
-        .isGreaterThanOrEqualTo(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE)
-        .isLessThan(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.plusMillis(400));
+    assertThat(took)
+        .isLessThan(Duration.ofSeconds(2));
   }
 
   @Test
-  void closeWithConsumerBlockedThroughTheActReturnsWithinTheCloseWaitPlusTheTimerMargin(@TempDir Path scratch) throws Exception {
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void guardsOwnCloseWithConsumerBlockedThroughTheActEndsWithTheThirdReport(@TempDir Path scratch) throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     Path answered = scratch.resolve("answered");
@@ -908,10 +938,12 @@ class SandboxControlPlaneBindGuardTest {
         + "if [ ! -e " + answered + " ]; then : > " + answered + "; " + HEADER.strip() + "; echo 'tcp4 0 0 *." + port
         + " *.* LISTEN'; exit 0; fi\n" + HEADER.strip() + "\nexit 0\n");
     SandboxTimeouts timeouts = DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
-        .withBindGuardCloseWait(Duration.ofSeconds(1));
+        .withBindGuardCloseWait(Duration.ofSeconds(5));
+    List<String> reported = new CopyOnWriteArrayList<>();
     CountDownLatch blocked = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+      reported.add(message);
       blocked.countDown();
       awaitQuietly(release);
     }, new NetstatPortListeners(netstat, timeouts.bindGuardQueryTimeout()), timeouts);
@@ -919,14 +951,17 @@ class SandboxControlPlaneBindGuardTest {
         .isTrue();
     long closing = System.nanoTime();
 
-    try {
-      guard.close();
-    } finally {
-      release.countDown();
-    }
+    guard.closeTheGuardAlone();
+    Duration took = Duration.ofNanos(System.nanoTime() - closing);
+    release.countDown();
+    guard.close();
 
-    assertThat(LateWake.ofTheDeliveryWait(closing, timeouts.effectiveBindGuardCloseWait()))
-        .matches(LateWake::withinTheTimerMargin);
+    assertThat(took)
+        .isLessThan(Duration.ofSeconds(3));
+    assertThat(reported)
+        .last()
+        .asString()
+        .contains("after the destroy");
   }
 
   @Test
@@ -935,7 +970,7 @@ class SandboxControlPlaneBindGuardTest {
     CountDownLatch judged = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     AtomicLong destroyedAt = new AtomicLong();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       spin(Duration.ofMillis(150));
       destroyedAt.set(System.nanoTime());
       listener.destroyForcibly();
@@ -966,7 +1001,7 @@ class SandboxControlPlaneBindGuardTest {
     AtomicLong destroyedAt = new AtomicLong();
     Duration destroyTakes = Duration.ofMillis(600);
     Duration closeWait = Duration.ofMillis(50);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       spin(destroyTakes);
       destroyedAt.set(System.nanoTime());
       listener.destroyForcibly();
@@ -997,7 +1032,7 @@ class SandboxControlPlaneBindGuardTest {
     AtomicLong destroyedAt = new AtomicLong();
     Duration destroyTakes = Duration.ofMillis(600);
     Duration closeWait = Duration.ofMillis(50);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       destroying.countDown();
       spin(destroyTakes);
       destroyedAt.set(System.nanoTime());
@@ -1021,7 +1056,8 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void closeThatActedOnNothingNeverWaitsPastShortCloseWaitForBlockedConsumer() throws Exception {
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void closeThatActedOnNothingNeverWaitsPastShortCloseWait() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch blocked = new CountDownLatch(1);
@@ -1040,7 +1076,7 @@ class SandboxControlPlaneBindGuardTest {
         return Duration.ZERO;
       }
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       blocked.countDown();
       awaitQuietly(release);
     }, askedPort -> {
@@ -1050,11 +1086,9 @@ class SandboxControlPlaneBindGuardTest {
     assertThat(blocked.await(5, TimeUnit.SECONDS))
         .isTrue();
 
-    try {
-      guard.close();
-    } finally {
-      release.countDown();
-    }
+    guard.closeTheGuardAlone();
+    release.countDown();
+    guard.close();
 
     assertThat(waitedPastFrozenNanos)
         .isNotEmpty()
@@ -1068,7 +1102,7 @@ class SandboxControlPlaneBindGuardTest {
     CountDownLatch judged = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     IllegalStateException failure = new IllegalStateException("the destroy failed");
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       throw failure;
     }, message -> {}, heldOnTheLastUsers(judged, release), DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
         .withBindGuardLastUserWait(Duration.ofSeconds(5)));
@@ -1083,13 +1117,14 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void callerSetCloseWaitIsTimedFromTheClosesStart() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch judged = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch consumerMayReturn = new CountDownLatch(1);
     Duration closeWait = Duration.ofSeconds(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> spin(Duration.ofMillis(600)),
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> spin(Duration.ofMillis(600)),
         message -> awaitQuietly(consumerMayReturn), heldOnTheLastUsers(judged, release), DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
             .withBindGuardLastUserWait(Duration.ofSeconds(5))
             .withBindGuardCloseWait(closeWait));
@@ -1097,15 +1132,14 @@ class SandboxControlPlaneBindGuardTest {
         .isTrue();
     long closing = System.nanoTime();
 
-    try {
-      guard.close();
-    } finally {
-      release.countDown();
-      consumerMayReturn.countDown();
-    }
+    guard.closeTheGuardAlone();
+    final Duration took = Duration.ofNanos(System.nanoTime() - closing);
+    release.countDown();
+    consumerMayReturn.countDown();
+    guard.close();
 
-    assertThat(Duration.ofNanos(System.nanoTime() - closing))
-        .isGreaterThanOrEqualTo(closeWait.minus(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE))
+    assertThat(took)
+        .isGreaterThanOrEqualTo(closeWait.minus(SandboxTimeouts.BIND_GUARD_END_ALLOWANCE))
         .isLessThan(closeWait.plus(LateWake.TIMER_MARGIN));
   }
 
@@ -1139,7 +1173,7 @@ class SandboxControlPlaneBindGuardTest {
       }
       return System.nanoTime();
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> destroying.set(Thread.currentThread()),
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> destroying.set(Thread.currentThread()),
         message -> {}, recording, DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
             .withBindGuardLastUserWait(Duration.ofSeconds(5)), new GuardSeams(holdingTheDestroysReading, GuardActs.SYSTEM));
     assertThat(judged.await(5, TimeUnit.SECONDS))
@@ -1172,7 +1206,7 @@ class SandboxControlPlaneBindGuardTest {
         throw new IllegalStateException("no thread for the last-user query");
       }
     } : GuardActs.SYSTEM.thread(name, body);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, listener::destroyForcibly, message -> {},
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, listener::destroyForcibly, message -> {},
         askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(SHORT_POLL),
         new GuardSeams(GuardClock.SYSTEM, refusingTheQueryThread));
     try {
@@ -1204,7 +1238,7 @@ class SandboxControlPlaneBindGuardTest {
         throw new IllegalStateException("no thread for the report after the destroy");
       }
     } : GuardActs.SYSTEM.thread(name, body);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, listener::destroyForcibly, message -> {},
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, listener::destroyForcibly, message -> {},
         askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(SHORT_POLL),
         new GuardSeams(GuardClock.SYSTEM, refusingTheReportThread));
     assertThat(refused.await(5, TimeUnit.SECONDS))
@@ -1247,7 +1281,7 @@ class SandboxControlPlaneBindGuardTest {
     AtomicInteger destroys = new AtomicInteger();
     AtomicInteger asks = new AtomicInteger();
     List<String> reported = new CopyOnWriteArrayList<>();
-    final SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    final SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       destroyedAt.compareAndSet(0, System.nanoTime());
       destroys.incrementAndGet();
     }, reported::add, askedPort -> {
@@ -1299,7 +1333,7 @@ class SandboxControlPlaneBindGuardTest {
         super.start();
       }
     } : GuardActs.SYSTEM.thread(name, body);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroyed::countDown, reported::add,
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, destroyed::countDown, reported::add,
         askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(SHORT_POLL),
         new GuardSeams(GuardClock.SYSTEM, refusingTheFirst));
     try {
@@ -1324,7 +1358,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> afterTheClose = new CopyOnWriteArrayList<>();
     List<String> all = new CopyOnWriteArrayList<>();
     CountDownLatch destroyed = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroyed::countDown, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, destroyed::countDown, message -> {
       all.add(message);
       if (closeReturned.get()) {
         afterTheClose.add(message);
@@ -1364,7 +1398,7 @@ class SandboxControlPlaneBindGuardTest {
     Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.add(failure));
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroyed::countDown, message -> {},
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, 9, destroyed::countDown, message -> {},
         askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(SHORT_POLL),
         new GuardSeams(GuardClock.SYSTEM, refusingTheLastUserQuery(refusal, false, new CountDownLatch(1), new AtomicLong())))) {
       assertThat(destroyed.await(3, TimeUnit.SECONDS))
@@ -1397,7 +1431,7 @@ class SandboxControlPlaneBindGuardTest {
         awaitQuietly(destroyCalled, Duration.ofSeconds(3));
       }
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroyCalled::countDown, reported::add,
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, destroyCalled::countDown, reported::add,
         askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(SHORT_POLL),
         new GuardSeams(GuardClock.SYSTEM, heldUntilTheDestroy));
     try {
@@ -1432,7 +1466,7 @@ class SandboxControlPlaneBindGuardTest {
       }
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroyed::countDown, message -> {},
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, 9, destroyed::countDown, message -> {},
         askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(SHORT_POLL),
         new GuardSeams(GuardClock.SYSTEM, throwingOnce))) {
       assertThat(destroyed.await(3, TimeUnit.SECONDS))
@@ -1479,7 +1513,7 @@ class SandboxControlPlaneBindGuardTest {
         throw new IllegalStateException("every act fails before its destroy");
       }
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, destroys::incrementAndGet, message -> {},
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, destroys::incrementAndGet, message -> {},
         listeners, timeouts, new GuardSeams(GuardClock.SYSTEM, alwaysThrowing));
     long deadline = System.nanoTime() + Duration.ofSeconds(3)
         .toNanos();
@@ -1493,31 +1527,23 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void guardWhoseExecutorCannotStartItsThreadFailsItsStartAndEndsItsDrainer() throws Exception {
+  void guardWhoseExecutorCannotStartItsThreadFailsItsStartWithThatFailure() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     IllegalStateException refusal = new IllegalStateException("no thread for the guard's polls");
-    final List<LiveThread> before = WardenThreads.live();
     GuardActs refusingTheExecutor = (name, body) -> {
       if (name.equals("warden-sandbox-control-plane-bind-guard")) {
         throw refusal;
       }
       return GuardActs.SYSTEM.thread(name, body);
     };
-    AtomicReference<SandboxControlPlaneBindGuard> started = new AtomicReference<>();
+    AtomicReference<SessionBindGuard> started = new AtomicReference<>();
 
-    Throwable thrown = catchThrowable(() -> started.set(SandboxControlPlaneBindGuard.start(listener, 9, () -> {}, message -> {},
+    Throwable thrown = catchThrowable(() -> started.set(SessionBindGuard.start(listener, 9, () -> {}, message -> {},
         askedPort -> List.of(), DEFAULTS.withBindGuardPollInterval(SHORT_POLL), new GuardSeams(GuardClock.SYSTEM, refusingTheExecutor))));
 
     try {
       assertThat(thrown)
           .isSameAs(refusal);
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-      while (WardenThreads.since(before)
-          .contains("warden-session-diagnostics") && System.nanoTime() < deadline) {
-        Thread.sleep(20);
-      }
-      assertThat(WardenThreads.since(before))
-          .doesNotContain("warden-session-diagnostics");
     } finally {
       if (started.get() != null) {
         started.get()
@@ -1559,7 +1585,7 @@ class SandboxControlPlaneBindGuardTest {
     }
   }
 
-  private static void closeWithin(SandboxControlPlaneBindGuard guard) throws InterruptedException {
+  private static void closeWithin(SessionBindGuard guard) throws InterruptedException {
     Thread.ofPlatform()
         .daemon()
         .start(() -> catchThrowable(guard::close))
@@ -1592,7 +1618,7 @@ class SandboxControlPlaneBindGuardTest {
   void blindActWhoseDestroyThrowsStillLeavesTheCloseItsHandOver() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch destroyed = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       destroyed.countDown();
       throw new IllegalStateException("the destroy failed");
     }, message -> {}, askedPort -> {
@@ -1663,7 +1689,7 @@ class SandboxControlPlaneBindGuardTest {
       }
       return System.nanoTime();
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, 9, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, 9, () -> {
       destroying.set(Thread.currentThread());
       destroyCalled.countDown();
     }, message -> {}, listeners, timeouts, new GuardSeams(holdingTheClose, waitingForTheClose));
@@ -1687,7 +1713,7 @@ class SandboxControlPlaneBindGuardTest {
   @Test
   void secondCloseKeepsAnInterruptOfItsCaller() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, freePort(), listener::destroyForcibly, message -> {},
+    SessionBindGuard guard = SessionBindGuard.start(listener, freePort(), listener::destroyForcibly, message -> {},
         askedPort -> List.of(), DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
     guard.close();
     Thread.currentThread()
@@ -1720,7 +1746,7 @@ class SandboxControlPlaneBindGuardTest {
     };
     SandboxTimeouts shortClose = DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
         .withBindGuardCloseWait(Duration.ofMillis(600));
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, reported::add, slowAfterTheDestroy, shortClose);
@@ -1773,7 +1799,7 @@ class SandboxControlPlaneBindGuardTest {
     CountDownLatch closed = new CountDownLatch(1);
     Thread closing = Thread.currentThread();
     Process heldOnceDestroyed = heldOffTheClosingThreadOnceDestroyed(listener, destroyedAt, closing, closed);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(heldOnceDestroyed, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(heldOnceDestroyed, port, () -> {
       destroyedAt.set(System.nanoTime());
       listener.destroyForcibly();
     }, reported::add,
@@ -1855,10 +1881,10 @@ class SandboxControlPlaneBindGuardTest {
   void consumerClosingTheGuardFromItsOwnReportDoesNotWaitOnItself() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
-    AtomicReference<SandboxControlPlaneBindGuard> started = new AtomicReference<>();
+    AtomicReference<SessionBindGuard> started = new AtomicReference<>();
     CountDownLatch closed = new CountDownLatch(1);
     AtomicLong closeTook = new AtomicLong();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       if (message.contains("non-loopback")) {
         long closing = System.nanoTime();
         started.get()
@@ -1882,7 +1908,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     AtomicInteger asked = new AtomicInteger();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {},
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {},
         askedPort -> {
           asked.incrementAndGet();
           return List.of();
@@ -1901,7 +1927,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> reported = new CopyOnWriteArrayList<>();
     CountDownLatch asked = new CountDownLatch(1);
     CountDownLatch fail = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, reported::add,
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, reported::add,
         askedPort -> {
           asked.countDown();
           awaitThroughInterrupts(fail);
@@ -1926,7 +1952,7 @@ class SandboxControlPlaneBindGuardTest {
     AtomicInteger asked = new AtomicInteger();
     CountDownLatch blind = new CountDownLatch(1);
     CountDownLatch fail = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, actions::incrementAndGet, message -> {},
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, actions::incrementAndGet, message -> {},
         askedPort -> {
           if (asked.incrementAndGet() > 1) {
             blind.countDown();
@@ -1946,6 +1972,7 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void reportOfferedAfterTheCloseReachesNoConsumerThatWasBlockedThroughIt() throws Exception {
     int port = freePort();
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
@@ -1955,7 +1982,7 @@ class SandboxControlPlaneBindGuardTest {
     CountDownLatch askedAgain = new CountDownLatch(1);
     CountDownLatch answer = new CountDownLatch(1);
     AtomicInteger asked = new AtomicInteger();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, message -> {
       delivered.add(message);
       consumerBlocked.countDown();
       awaitQuietly(releaseConsumer);
@@ -2015,7 +2042,7 @@ class SandboxControlPlaneBindGuardTest {
         return List.of();
       }
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, message -> {}, slowReportQuery, DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
@@ -2039,7 +2066,7 @@ class SandboxControlPlaneBindGuardTest {
         + "if [ ! -e " + answered + " ]; then : > " + answered + "; " + HEADER.strip() + "; echo 'tcp4 0 0 *." + port
         + " *.* LISTEN'; exit 0; fi\n" + HEADER + "exit 0\n");
     CountDownLatch destroyed = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, message -> {}, new NetstatPortListeners(netstat, DEFAULTS.bindGuardQueryTimeout()), DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
@@ -2083,7 +2110,7 @@ class SandboxControlPlaneBindGuardTest {
       Thread.sleep(400);
       return List.of();
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, message -> deliveredAt.add(System.nanoTime()), slowThirdQuery, DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
@@ -2123,7 +2150,7 @@ class SandboxControlPlaneBindGuardTest {
         return List.of();
       }
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100);
       while (System.nanoTime() < until) {
         Thread.onSpinWait();
@@ -2166,7 +2193,7 @@ class SandboxControlPlaneBindGuardTest {
         return List.of();
       }
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       destroyedAt.set(System.nanoTime());
       listener.destroyForcibly();
     }, reported::add, heldReport, DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
@@ -2214,7 +2241,7 @@ class SandboxControlPlaneBindGuardTest {
         }
       };
       List<String> reported = new CopyOnWriteArrayList<>();
-      SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, payload::destroyForcibly, reported::add,
+      SessionBindGuard guard = SessionBindGuard.start(payload, port, payload::destroyForcibly, reported::add,
           closedAtTheVerdict, DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
       try {
         assertThat(judged.await(10, TimeUnit.SECONDS))
@@ -2256,7 +2283,7 @@ class SandboxControlPlaneBindGuardTest {
       }
     };
     List<String> reported = new CopyOnWriteArrayList<>();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(payload, port, () -> {
       spin(Duration.ofMillis(600));
       payload.destroyForcibly();
     }, reported::add, closedAtTheVerdict, DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
@@ -2281,7 +2308,7 @@ class SandboxControlPlaneBindGuardTest {
     CountDownLatch verdict = new CountDownLatch(1);
     List<String> reported = new CopyOnWriteArrayList<>();
     AtomicLong handedOver = new AtomicLong();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, payload::destroyForcibly, reported::add,
+    SessionBindGuard guard = SessionBindGuard.start(payload, port, payload::destroyForcibly, reported::add,
         heldPastTheThirdQuerysDeadline(scratch, port, verdict, handedOver), DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
     try {
       assertThat(verdict.await(10, TimeUnit.SECONDS))
@@ -2300,13 +2327,14 @@ class SandboxControlPlaneBindGuardTest {
   }
 
   @Test
-  void closeWithConsumerBlockedOnTheThirdReportEndsWithinTheDeliveryAllowanceOfItsHandOver(@TempDir Path scratch) throws Exception {
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void guardsOwnCloseWithConsumerBlockedOnTheThirdReportEndsWithinTheAllowanceOfItsHandOver(@TempDir Path scratch) throws Exception {
     Process payload = TestProcesses.start(List.of("/bin/sleep", "60"));
     int port = freePort();
     CountDownLatch verdict = new CountDownLatch(1);
     AtomicLong handedOver = new AtomicLong();
     CountDownLatch release = new CountDownLatch(1);
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, port, payload::destroyForcibly, message -> {
+    SessionBindGuard guard = SessionBindGuard.start(payload, port, payload::destroyForcibly, message -> {
       if (message.contains("after the destroy")) {
         awaitQuietly(release);
       }
@@ -2315,16 +2343,16 @@ class SandboxControlPlaneBindGuardTest {
     try {
       assertThat(verdict.await(10, TimeUnit.SECONDS))
           .isTrue();
-      guard.close();
+      guard.closeTheGuardAlone();
       returned = System.nanoTime();
     } finally {
       release.countDown();
       payload.destroyForcibly();
     }
+    guard.close();
 
     assertThat(Duration.ofNanos(returned - handedOver.get()))
-        .isGreaterThanOrEqualTo(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE)
-        .isLessThan(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.plus(LateWake.TIMER_MARGIN));
+        .isLessThan(SandboxTimeouts.BIND_GUARD_END_ALLOWANCE.plus(LateWake.TIMER_MARGIN));
   }
 
   private static PortListeners heldPastTheThirdQuerysDeadline(Path scratch, int port, CountDownLatch verdict, AtomicLong handedOver)
@@ -2362,7 +2390,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     CountDownLatch acting = new CountDownLatch(1);
     List<String> reported = new CopyOnWriteArrayList<>();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       acting.countDown();
       SandboxedPayloadRows.pause(Duration.ofMillis(400));
       listener.destroyForcibly();
@@ -2390,7 +2418,7 @@ class SandboxControlPlaneBindGuardTest {
       Process payload = TestProcesses.start(List.of("/bin/sleep", "60"));
       CountDownLatch destroyed = new CountDownLatch(1);
       List<String> reported = new CopyOnWriteArrayList<>();
-      SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(payload, 9, () -> {
+      SessionBindGuard guard = SessionBindGuard.start(payload, 9, () -> {
         payload.destroyForcibly();
         destroyed.countDown();
       }, reported::add, askedPort -> List.of(new PortListener("*")), DEFAULTS.withBindGuardPollInterval(Duration.ofMillis(5))
@@ -2427,7 +2455,7 @@ class SandboxControlPlaneBindGuardTest {
       Thread.sleep(600);
       return List.of();
     };
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       listener.destroyForcibly();
       destroyed.countDown();
     }, message -> {}, slowThirdQuery, DEFAULTS.withBindGuardPollInterval(SHORT_POLL));
@@ -2454,7 +2482,7 @@ class SandboxControlPlaneBindGuardTest {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, TestHostTools.netstat(DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
             .withBindGuardQueryTimeout(Duration.ofNanos(1))),
         DEFAULTS.withBindGuardPollInterval(SHORT_POLL)
@@ -2477,7 +2505,7 @@ class SandboxControlPlaneBindGuardTest {
     long begun = System.nanoTime();
     Duration tookToTheReport;
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly, reported::add,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly, reported::add,
         new NetstatPortListeners(netstat, timeouts.bindGuardQueryTimeout()), timeouts)) {
       awaitReports(reported, 1);
       tookToTheReport = Duration.ofNanos(System.nanoTime() - begun);
@@ -2502,7 +2530,7 @@ class SandboxControlPlaneBindGuardTest {
         .isEqualTo(Duration.ofMillis(250));
     assertThat(DEFAULTS.bindGuardStillListeningWait())
         .isEqualTo(Duration.ofMillis(300));
-    assertThat(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE)
+    assertThat(SandboxTimeouts.BIND_GUARD_END_ALLOWANCE)
         .isEqualTo(Duration.ofMillis(200));
     assertThat(DEFAULTS.effectiveBindGuardCloseWait())
         .isEqualTo(Duration.ofMillis(3500));
@@ -2521,7 +2549,7 @@ class SandboxControlPlaneBindGuardTest {
       return List.of();
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, flapping, Duration.ofMillis(100), Duration.ofSeconds(2))) {
       assertThat(listener.waitFor(4, TimeUnit.SECONDS))
           .isFalse();
@@ -2542,7 +2570,7 @@ class SandboxControlPlaneBindGuardTest {
     Path netstat = fakeNetstat(scratch, "/bin/sleep 1\nexec /usr/sbin/netstat \"$@\"\n");
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(netstat, Duration.ofSeconds(5)), Duration.ofMillis(100), Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
@@ -2567,7 +2595,7 @@ class SandboxControlPlaneBindGuardTest {
       return real.listeningOn(askedPort);
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, failingOnce, Duration.ofMillis(100), Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
@@ -2598,7 +2626,7 @@ class SandboxControlPlaneBindGuardTest {
       throw new IllegalStateException("diagnostics refused");
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         refusing, failingEachWay, SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
@@ -2615,7 +2643,7 @@ class SandboxControlPlaneBindGuardTest {
     Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.add(failure));
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       throw refusal;
     }, reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       awaitReports(reported, 3);
@@ -2643,7 +2671,7 @@ class SandboxControlPlaneBindGuardTest {
       throw new IllegalStateException("handler refused");
     });
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         message -> {
           throw new IllegalStateException("diagnostics refused");
         }, askedPort -> {
@@ -2667,7 +2695,7 @@ class SandboxControlPlaneBindGuardTest {
     Path netstat = fakeNetstat(scratch, "echo $$ > " + pid + ".tmp\n/bin/mv " + pid + ".tmp " + pid + "\nexec /bin/sleep 60\n");
     List<String> reported = new CopyOnWriteArrayList<>();
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(netstat, Duration.ofSeconds(60)), SHORT_POLL, Duration.ofSeconds(120))) {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
       while (!Files.exists(pid) && System.nanoTime() < deadline) {
@@ -2751,7 +2779,7 @@ class SandboxControlPlaneBindGuardTest {
         + "if [ \"$1\" = -anv ]; then echo 'tcp4 0 0 *." + port + " *.* LISTEN 0 0 0 0 spoof:1 00100 00000006 0'; "
         + "else echo 'tcp4 0 0 127.0.0.1." + port + " *.* LISTEN'; fi\n");
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         message -> {}, new NetstatPortListeners(netstat, Duration.ofSeconds(10)), SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(1, TimeUnit.SECONDS))
           .isFalse();
@@ -2770,7 +2798,7 @@ class SandboxControlPlaneBindGuardTest {
         + "if [ \"$1\" = -anv ]; then echo 'tcp4 0 0 127.0.0.1." + port + " *.* LISTEN 0 0 0 0 spoof 127.0.0.1:77 00100 00000006 0'; "
         + "else echo 'tcp4 0 0 *." + port + " *.* LISTEN'; fi\n");
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, new NetstatPortListeners(netstat, Duration.ofSeconds(10)), SHORT_POLL, Duration.ofSeconds(30))) {
       assertThat(listener.waitFor(10, TimeUnit.SECONDS))
           .isTrue();
@@ -2881,7 +2909,7 @@ class SandboxControlPlaneBindGuardTest {
       }
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       destroyedAt.compareAndSet(0, System.nanoTime());
       listener.destroyForcibly();
     }, message -> {}, stuckOnTheReport, SHORT_POLL, Duration.ofSeconds(30))) {
@@ -2916,7 +2944,7 @@ class SandboxControlPlaneBindGuardTest {
     Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {});
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       throw new IllegalStateException("the tree could not be walked");
     }, reported::add, askedPort -> List.of(new PortListener("*")), SHORT_POLL, Duration.ofSeconds(30))) {
       awaitReports(reported, 3);
@@ -2979,7 +3007,7 @@ class SandboxControlPlaneBindGuardTest {
     Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {});
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, () -> {
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, () -> {
       throw new IllegalStateException("the tree could not be walked");
     }, reported::add, crowded, SHORT_POLL, Duration.ofSeconds(30))) {
       awaitReports(reported, 3);
@@ -3004,7 +3032,7 @@ class SandboxControlPlaneBindGuardTest {
       return List.of();
     };
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+    try (SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
         reported::add, failingAtFirst, SHORT_POLL, Duration.ofSeconds(30))) {
       awaitReports(reported, 2);
     }
@@ -3025,7 +3053,7 @@ class SandboxControlPlaneBindGuardTest {
     List<String> reported = new CopyOnWriteArrayList<>();
 
     try (Socket client = new Socket(InetAddress.getLoopbackAddress(), port);
-        SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, port, listener::destroyForcibly,
+        SessionBindGuard guard = SessionBindGuard.start(listener, port, listener::destroyForcibly,
             reported::add, TestHostTools.netstat(DEFAULTS), DEFAULTS)) {
       assertThat(listener.waitFor(DEFAULTS.bindGuardPollInterval()
           .multipliedBy(4)

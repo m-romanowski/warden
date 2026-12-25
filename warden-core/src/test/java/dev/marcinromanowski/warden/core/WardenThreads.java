@@ -56,6 +56,16 @@ final class WardenThreads {
         .toList();
   }
 
+  static boolean endedSince(List<LiveThread> before, String name, Duration limit) {
+    long deadline = System.nanoTime() + limit.toNanos();
+    List<String> live = since(before);
+    while (live.contains(name) && System.nanoTime() - deadline < 0) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      live = since(before);
+    }
+    return !live.contains(name);
+  }
+
   static List<String> leftSince(List<LiveThread> before, Duration limit) {
     long deadline = System.nanoTime() + limit.toNanos();
     List<String> left = since(before);

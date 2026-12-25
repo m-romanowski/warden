@@ -394,7 +394,7 @@ class MacOsPortKeeperEnforcementTest {
   }
 
   private SessionOutbox outbox() {
-    return SessionOutbox.handedOver(lines::add, TIMEOUTS);
+    return TestOutboxes.handedOver(lines::add, TIMEOUTS);
   }
 
   private String afterSignal(MacOsPortKeeperToken token, int signal) {

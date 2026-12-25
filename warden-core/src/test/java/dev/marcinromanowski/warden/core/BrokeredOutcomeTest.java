@@ -6,24 +6,32 @@ import dev.marcinromanowski.warden.api.BrokeredResponse;
 import dev.marcinromanowski.warden.api.BrokeredRoute;
 import dev.marcinromanowski.warden.api.BrokeredUpstream;
 import java.net.http.HttpHeaders;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Flow;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.HttpTester;
 import org.eclipse.jetty.server.LocalConnector;
+import org.eclipse.jetty.server.Server;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -31,6 +39,7 @@ class BrokeredOutcomeTest {
 
   private static final String SENTINEL = "model.broker.invalid";
   private static final int RUNS = 1000;
+  private static final int ORDERED_RUNS = 300;
   private static final long WAIT_SECONDS = 30;
 
   private final List<AutoCloseable> opened = new CopyOnWriteArrayList<>();
@@ -43,62 +52,79 @@ class BrokeredOutcomeTest {
     }
   }
 
-  @Test
-  void decidesOneOutcomeWhenTheHookAnswersAtTheAnswerTimersInstantAndCancelsEveryLosingBody() throws Exception {
-    assertEveryLosingBodyCancelled(body -> BatchPublisher.subscribedLater(10, body));
+  @ParameterizedTest
+  @EnumSource
+  void decidesOneOutcomeWhenTheHookAnswersAtTheAnswerTimersInstantAndCancelsEveryLosingBody(TimerFires fires) throws Exception {
+    assertTimerWinsAndEveryBodyIsCancelled(fires, body -> BatchPublisher.subscribedLater(1, body));
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  void cancelsEveryLosingBodyWhosePublisherSleepsInSubscribeEvenWhenTheExchangeThreadWasInterrupted(TimerFires fires) throws Exception {
+    assertTimerWinsAndEveryBodyIsCancelled(fires, BatchPublisher::sleepingInSubscribe);
   }
 
   @Test
-  void cancelsEveryLosingBodyWhosePublisherSleepsInSubscribeEvenWhenTheExchangeThreadWasInterrupted() throws Exception {
-    assertEveryLosingBodyCancelled(BatchPublisher::sleepingInSubscribe);
-  }
-
-  private void assertEveryLosingBodyCancelled(Function<byte[], BatchPublisher> bodies) throws Exception {
-    Map<Integer, BatchPublisher> built = new ConcurrentHashMap<>();
-    BrokeredUpstream upstream = BrokeredUpstream.sentinel(SENTINEL, request -> {
-      int run = Integer.parseInt(request.path()
-          .substring("/v1/run-".length()));
-      RecordingFuture answer = new RecordingFuture(false);
-      CompletableFuture.delayedExecutor(1000 + run % 7 - 3, TimeUnit.MILLISECONDS)
-          .execute(() -> {
-            BatchPublisher body = bodies.apply("answered".getBytes(StandardCharsets.UTF_8));
-            built.put(run, body);
-            answer.complete(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
-          });
-      return answer;
-    }, BrokeredRoute.prefix("POST", "/v1/"))
-        .withAnswerTimeout(Duration.ofSeconds(1))
-        .withLiveCallLimit(1024);
-    BrokeredChain chain = chain(BrokeredChainSettings.of(List.of(upstream))
-        .withDecisionPause(state -> {
-          if (state == BrokeredState.HEAD) {
-            pause();
-          }
-        }));
+  void answersWholeWhenTheAnswerTimerFiresBehindTheHead() throws Exception {
+    HeldAnswerTimers timers = new HeldAnswerTimers();
+    BlockingQueue<RecordingFuture> calls = new LinkedBlockingQueue<>();
+    BrokeredChain chain = heldChain(timers, calls, state -> {
+    });
 
     List<LocalConnector.LocalEndPoint> runs = new ArrayList<>();
-    for (int run = 0; run < RUNS; run++) {
+    for (int run = 0; run < ORDERED_RUNS; run++) {
       runs.add(chain.open(post(run, 0)));
+      PushedBody body = new PushedBody();
+      nextOf(calls)
+          .complete(ok(body));
+      assertThat(body.awaitDemand())
+          .isTrue();
+      timers.fire();
+      body.push("answered".getBytes(StandardCharsets.UTF_8));
+      body.complete();
     }
 
-    List<Integer> answered = assertOneOutcomeEach(chain, runs, List.of(200, 504));
-    long timedOut = answered.stream()
-        .filter(status -> status == HttpStatus.GATEWAY_TIMEOUT_504)
-        .count();
-    System.out.println("[outcome] 504 in " + timedOut + " of " + RUNS + " runs");
-    List<Integer> uncancelled = new ArrayList<>();
-    for (int run = 0; run < RUNS; run++) {
-      BatchPublisher body = built.get(run);
-      boolean lost = answered.get(run) != HttpStatus.OK_200;
-      if (lost && body != null && !body.cancellation()
-          .await(5, TimeUnit.SECONDS)) {
-        uncancelled.add(run);
+    assertOneOutcomeEach(chain, runs, List.of(200));
+  }
+
+  private void assertTimerWinsAndEveryBodyIsCancelled(TimerFires fires, Function<byte[], BatchPublisher> bodies) throws Exception {
+    HeldAnswerTimers timers = new HeldAnswerTimers();
+    BlockingQueue<RecordingFuture> calls = new LinkedBlockingQueue<>();
+    AtomicReference<Runnable> hookAnswers = new AtomicReference<>();
+    Semaphore atTheHead = new Semaphore(0);
+    BrokeredChain chain = heldChain(timers, calls, state -> {
+      if (state == BrokeredState.HEAD) {
+        atTheHead.release();
+        if (fires == TimerFires.WITH_THE_ANSWER_IN_HAND) {
+          joinThroughInterrupts(Thread.ofPlatform()
+              .start(timers::fire));
+        }
+      } else if (state == BrokeredState.TIMED_OUT && fires == TimerFires.AS_THE_HOOK_ANSWERS) {
+        hookAnswers.get()
+            .run();
+        atTheHead.acquireUninterruptibly();
       }
+    });
+
+    List<LocalConnector.LocalEndPoint> runs = new ArrayList<>();
+    for (int run = 0; run < ORDERED_RUNS; run++) {
+      runs.add(chain.open(post(run, 0)));
+      RecordingFuture call = nextOf(calls);
+      BatchPublisher body = bodies.apply("answered".getBytes(StandardCharsets.UTF_8));
+      hookAnswers.set(() -> call.complete(ok(body)));
+      if (fires != TimerFires.WITH_THE_ANSWER_IN_HAND) {
+        timers.fire();
+      }
+      if (fires != TimerFires.AS_THE_HOOK_ANSWERS) {
+        hookAnswers.get()
+            .run();
+      }
+      assertThat(body.cancellation()
+          .await(WAIT_SECONDS, TimeUnit.SECONDS))
+          .isTrue();
     }
-    assertThat(answered)
-        .contains(200, 504);
-    assertThat(uncancelled)
-        .isEmpty();
+
+    assertOneOutcomeEach(chain, runs, List.of(504));
   }
 
   @ParameterizedTest
@@ -222,10 +248,10 @@ class BrokeredOutcomeTest {
     int completed = (int) answered.stream()
         .filter(status -> status == HttpStatus.OK_200)
         .count();
-    List<String> lines = chain.awaitExchangeLines(2 * RUNS - completed);
+    List<String> lines = chain.awaitExchangeLines(2 * runs.size() - completed);
     assertThat(lines)
-        .hasSize(2 * RUNS - completed);
-    for (int run = 0; run < RUNS; run++) {
+        .hasSize(2 * runs.size() - completed);
+    for (int run = 0; run < runs.size(); run++) {
       String subject = "HTTP POST http://" + SENTINEL + "/v1/run-" + run + " ";
       assertThat(lines)
           .filteredOn(line -> line.startsWith(subject))
@@ -236,7 +262,7 @@ class BrokeredOutcomeTest {
     assertThat(chain.callbacks()
         .completions()
         .values())
-        .hasSize(RUNS)
+        .hasSize(runs.size())
         .containsOnly(1);
     assertThat(chain.callbacks()
         .thrown())
@@ -248,10 +274,48 @@ class BrokeredOutcomeTest {
     return answered;
   }
 
-  private BrokeredChain chain(BrokeredChainSettings settings) throws Exception {
-    BrokeredChain chain = BrokeredChain.start(settings);
+  private BrokeredChain heldChain(
+      HeldAnswerTimers timers,
+      BlockingQueue<RecordingFuture> calls,
+      Consumer<BrokeredState> beforeDecision
+  ) throws Exception {
+    BrokeredUpstream upstream = BrokeredUpstream.sentinel(SENTINEL, request -> {
+      RecordingFuture call = new RecordingFuture(false);
+      calls.add(call);
+      return call;
+    }, BrokeredRoute.prefix("POST", "/v1/"))
+        .withAnswerTimeout(HeldAnswerTimers.ANSWER_TIMEOUT);
+    BrokeredChain chain = BrokeredChain.start(BrokeredChainSettings.of(List.of(upstream))
+        .withServer(new Server(null, timers, null))
+        .withDecisionPause(beforeDecision));
     opened.add(chain);
     return chain;
+  }
+
+  private static RecordingFuture nextOf(BlockingQueue<RecordingFuture> calls) throws InterruptedException {
+    RecordingFuture call = calls.poll(WAIT_SECONDS, TimeUnit.SECONDS);
+    assertThat(call)
+        .isNotNull();
+    return call;
+  }
+
+  private static BrokeredResponse ok(Flow.Publisher<List<ByteBuffer>> body) {
+    return BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body);
+  }
+
+  private static void joinThroughInterrupts(Thread firing) {
+    boolean interrupted = false;
+    while (firing.isAlive()) {
+      try {
+        firing.join();
+      } catch (InterruptedException woken) {
+        interrupted = true;
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread()
+          .interrupt();
+    }
   }
 
   private static void pause() {

@@ -26,13 +26,17 @@ final class ChunkedUpstream implements AutoCloseable {
   }
 
   void acceptAndSendTheHead() throws IOException {
+    acceptAndWrite("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+  }
+
+  void acceptAndWrite(String raw) throws IOException {
     accepted = listener.accept();
     BufferedReader request = new BufferedReader(new InputStreamReader(accepted.getInputStream(), StandardCharsets.US_ASCII));
     String line = request.readLine();
     while (line != null && !line.isEmpty()) {
       line = request.readLine();
     }
-    write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    write(raw);
   }
 
   void send(String batch) throws IOException {
@@ -43,7 +47,16 @@ final class ChunkedUpstream implements AutoCloseable {
     write("0\r\n\r\n");
   }
 
-  private void write(String raw) throws IOException {
+  void hangUp() throws IOException {
+    accepted.close();
+  }
+
+  void reset() throws IOException {
+    accepted.setSoLinger(true, 0);
+    accepted.close();
+  }
+
+  void write(String raw) throws IOException {
     accepted.getOutputStream()
         .write(raw.getBytes(StandardCharsets.US_ASCII));
     accepted.getOutputStream()

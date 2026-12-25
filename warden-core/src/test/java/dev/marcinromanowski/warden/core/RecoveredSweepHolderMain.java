@@ -28,7 +28,7 @@ final class RecoveredSweepHolderMain {
         .getLocalPort();
     SessionHolds holds = hold.adopt();
     TestSessionTarget target = new TestSessionTarget(owner, holds, directory);
-    MacOsPortKeeper keeper = MacOsPortKeeper.onThisHost(timeouts, SessionOutbox.handedOver(System.out::println, timeouts));
+    MacOsPortKeeper keeper = MacOsPortKeeper.onThisHost(timeouts, TestOutboxes.handedOver(System.out::println, timeouts));
     MacOsPortKeeperToken started = keeper.spawn(target);
     try {
       Files.writeString(Path.of(args[1]), String.join(" ", "ready", directory.toString(), Integer.toString(port),

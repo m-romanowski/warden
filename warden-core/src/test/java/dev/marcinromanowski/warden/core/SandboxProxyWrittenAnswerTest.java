@@ -44,6 +44,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.eclipse.jetty.client.HttpClient;
+import org.eclipse.jetty.http.HttpTester;
 import org.eclipse.jetty.io.Connection;
 import org.eclipse.jetty.io.Content;
 import org.eclipse.jetty.io.EndPoint;
@@ -1398,6 +1399,34 @@ class SandboxProxyWrittenAnswerTest {
     }
   }
 
+  @Test
+  @Timeout(60)
+  void answersaChunkedAnswerWholeAndInChunksToaClientThatCloses() throws Exception {
+    byte[] received;
+    try (
+        PathOrigin origin = PathOrigin.start();
+        SandboxProxyServer proxy = ProxyConnector.TCP.start(null, rulesDenyingOneHost(), Optional.empty(), line -> {
+        }, origin.resolver());
+        Socket client = new Socket(InetAddress.getLoopbackAddress(), proxy.port())
+    ) {
+      client.setSoTimeout(CLIENT_READ_MILLIS);
+      client.getOutputStream()
+          .write("GET http://allowed.example/chunked HTTP/1.1\r\nHost: allowed.example\r\nConnection: close\r\n\r\n"
+              .getBytes(StandardCharsets.ISO_8859_1));
+      received = client.getInputStream()
+          .readAllBytes();
+    }
+    String text = new String(received, StandardCharsets.ISO_8859_1);
+    String chunk = new String(PathOrigin.pattern(PathOrigin.CHUNK_BYTES), StandardCharsets.ISO_8859_1);
+
+    assertThat(text)
+        .startsWith("HTTP/1.1 200 OK\r\n")
+        .endsWith("\r\n0\r\n\r\n");
+    assertThat(HttpTester.parseResponse(text)
+        .getContent())
+        .isEqualTo(chunk.repeat(PathOrigin.CHUNKS));
+  }
+
   @ParameterizedTest(name = "{0}")
   @MethodSource("exchangesWithTheBytesTheyAnswer")
   @Timeout(60)
@@ -1441,9 +1470,6 @@ class SandboxProxyWrittenAnswerTest {
     return Stream.of(
         Arguments.of("a small answer", List.of("GET http://allowed.example/small HTTP/1.1\r\nHost: allowed.example\r\n" + close),
             "dcb10cb1d725b0c2f9b8af08bea0b37dbf740212abf7d1223e51b4d59f63c0dc"
-        ),
-        Arguments.of("a chunked answer", List.of("GET http://allowed.example/chunked HTTP/1.1\r\nHost: allowed.example\r\n" + close),
-            "c6f3a06ce5af0d9c1c1c08c0dc62fb4dced9d074222655403483bedbd3139d9f"
         ),
         Arguments.of("a large answer", List.of("GET http://allowed.example/big HTTP/1.1\r\nHost: allowed.example\r\n" + close),
             "dcda66420eb3ecaa520bf7aa67e28e3b9b310fbd62945a35edcf0a315872d5df"

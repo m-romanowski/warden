@@ -84,7 +84,7 @@ class OsSandboxedProcessStopFailureTest {
     try {
       OsSandboxedProcess process = TestSessions.open(TestLaunchServices.stubbed()
               .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, descendant::isAlive)), child,
-          new ReservedProxy(proxy, reservation), null, Optional.empty(), SessionOutbox.handedOver(NoOp::ignore, QUICK), QUICK,
+          new ReservedProxy(proxy, reservation), null, Optional.empty(), TestOutboxes.handedOver(NoOp::ignore, QUICK), QUICK,
           TestHostTools.netstatQueries(QUICK));
 
       Throwable thrown = catchThrowable(process::close);
@@ -214,9 +214,6 @@ class OsSandboxedProcessStopFailureTest {
           .isEqualTo("held");
       assertThat(lease.ownerLock())
           .isEqualTo("free");
-      assertThat(session.outbox()
-          .awaitDrained(Duration.ofSeconds(10)))
-          .isTrue();
       assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
           .isEmpty();
     } finally {
@@ -277,9 +274,6 @@ class OsSandboxedProcessStopFailureTest {
           .isEqualTo("held");
       assertThat(lease.ownerLock())
           .isEqualTo("free");
-      assertThat(session.outbox()
-          .awaitDrained(Duration.ofSeconds(10)))
-          .isTrue();
       assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
           .isEmpty();
     } finally {
@@ -351,9 +345,6 @@ class OsSandboxedProcessStopFailureTest {
           .isEqualTo("held");
       assertThat(lease.ownerLock())
           .isEqualTo("free");
-      assertThat(session.outbox()
-          .awaitDrained(Duration.ofSeconds(10)))
-          .isTrue();
       assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
           .isEmpty();
     } finally {
@@ -420,9 +411,6 @@ class OsSandboxedProcessStopFailureTest {
           .isEqualTo(afterTheThirdClose);
       assertThat(lease.ownerLock())
           .isEqualTo("free");
-      assertThat(session.outbox()
-          .awaitDrained(Duration.ofSeconds(10)))
-          .isTrue();
       assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
           .isEmpty();
     } finally {
@@ -480,7 +468,7 @@ class OsSandboxedProcessStopFailureTest {
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, QUICK), QUICK,
+        TestOutboxes.handedOver(lines::add, QUICK), QUICK,
         () -> openedInTheStopWindowShownOnceTheCloseReturned);
     try {
       Throwable thrown = catchThrowable(process::close);
@@ -544,7 +532,7 @@ class OsSandboxedProcessStopFailureTest {
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, QUICK), QUICK, () -> shownOnceTheCloseReturned);
+        TestOutboxes.handedOver(lines::add, QUICK), QUICK, () -> shownOnceTheCloseReturned);
     try {
       Throwable thrown = catchThrowable(process::close);
       closeReturned.set(true);
@@ -577,7 +565,7 @@ class OsSandboxedProcessStopFailureTest {
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, LONG_GRACE), LONG_GRACE, () -> openedAtTheTerm);
+        TestOutboxes.handedOver(lines::add, LONG_GRACE), LONG_GRACE, () -> openedAtTheTerm);
     try {
       long closing = System.nanoTime();
       Throwable thrown = catchThrowable(process::close);
@@ -691,7 +679,7 @@ class OsSandboxedProcessStopFailureTest {
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, QUICK), QUICK, () -> offLoopbackUntilTheFirstKill);
+        TestOutboxes.handedOver(lines::add, QUICK), QUICK, () -> offLoopbackUntilTheFirstKill);
     try {
       final SandboxControlPlaneBindGuard first = process.controlPlaneBindGuard()
           .orElseThrow();
@@ -737,7 +725,7 @@ class OsSandboxedProcessStopFailureTest {
     final List<LiveThread> before = WardenThreads.live();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, reportLate), reportLate, () -> offLoopbackUntilTheFirstKill);
+        TestOutboxes.handedOver(lines::add, reportLate), reportLate, () -> offLoopbackUntilTheFirstKill);
     try {
       final boolean acted = awaitLines(lines, ACTED, 1);
       final boolean reportPendingBeforeTheClose = awaitThreadsNamed(before, AFTER_THE_DESTROY, 1);
@@ -826,7 +814,7 @@ class OsSandboxedProcessStopFailureTest {
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(services, payload, new ReservedProxy(proxy, reservation), null,
-        Optional.of(URI.create("http://127.0.0.1:9/")), SessionOutbox.handedOver(lines::add, QUICK), QUICK,
+        Optional.of(URI.create("http://127.0.0.1:9/")), TestOutboxes.handedOver(lines::add, QUICK), QUICK,
         () -> offLoopbackUntilTheForcedEnd);
     try {
       final SandboxControlPlaneBindGuard first = process.controlPlaneBindGuard()
@@ -861,7 +849,7 @@ class OsSandboxedProcessStopFailureTest {
     ProxyReservation reservation = reserve();
     OsSandboxedProcess process = TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), payload,
         new ReservedProxy(proxy, reservation), null, Optional.of(URI.create("http://127.0.0.1:9/")),
-        SessionOutbox.handedOver(lines::add, QUICK), QUICK, () -> {
+        TestOutboxes.handedOver(lines::add, QUICK), QUICK, () -> {
           if (starts.getAndIncrement() > 0) {
             throw new IllegalStateException("the successor cannot ask who listens");
           }
@@ -902,7 +890,7 @@ class OsSandboxedProcessStopFailureTest {
     PortListeners offLoopbackOnceTheMarkerCloses = listened -> listening.get() ? List.of(new PortListener("*")) : List.of();
     SandboxProxyServer proxy = startProxy();
     ProxyReservation reservation = reserve();
-    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, QUICK);
+    SessionOutbox outbox = TestOutboxes.handedOver(lines::add, QUICK);
     MacOsSessionTeardown teardown = TestSessions.prepared(TestLaunchServices.stubbed(), reservation, outbox, QUICK);
     teardown.marked(ControlPlaneMarker.hold(binding, port, held -> new SandboxEstablishmentException("held " + held)));
     OsSandboxedProcess process = TestSessions.openPrepared(teardown, payload, proxy, null,
@@ -1203,17 +1191,17 @@ class OsSandboxedProcessStopFailureTest {
       Supplier<PortListeners> portListeners) {
     return TestSessions.open(TestPayloadEnds.servicesUnconfirmedWhileRunning(), process,
         new ReservedProxy(proxy, reservation), null, controlPlane,
-        SessionOutbox.handedOver(NoOp::ignore, QUICK), QUICK,
+        TestOutboxes.handedOver(NoOp::ignore, QUICK), QUICK,
         portListeners);
   }
 
   private static TeardownTestSession guarded(MacOsLaunchServices services, Process payload, SandboxProxyServer proxy,
       ProxyReservation reservation, List<String> lines, AtomicInteger queries) {
-    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, QUICK);
+    SessionOutbox outbox = TestOutboxes.handedOver(lines::add, QUICK);
     MacOsSessionTeardown teardown = TestSessions.prepared(services, reservation, outbox, QUICK);
     OsSandboxedProcess process = TestSessions.openPrepared(teardown, payload, proxy, null,
         Optional.of(URI.create("http://127.0.0.1:9/")), outbox, QUICK, () -> counting(queries));
-    return new TeardownTestSession(process, teardown, teardown.directory(), outbox);
+    return new TeardownTestSession(process, teardown, teardown.directory());
   }
 
   private ProxyReservation reserve() {

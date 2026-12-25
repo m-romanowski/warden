@@ -1307,6 +1307,16 @@ neither.
 > `answersProxiedResponseWithNoServerOrDateTheUpstreamDidNotSend`,
 > `answersTheChildsRefusalWithNoServerOrDateHeader`, `grantsaRawUtf8SpellingOfTheHostItsAllowNames`
 
+**A download that breaks off looks broken to an HTTP/1.1 client.** warden names `Transfer-Encoding: chunked` on every
+forwarded answer that can have a body and has no `Content-Length`, also where the connection closes behind it. Without
+the field Jetty lets such a body end with its connection, and a break reads like the end. An answer with a length keeps
+it. A HEAD, a 204, a 304 and the answer to a CONNECT name no such field. What stays open is in
+[limits.md](limits.md#answers-whose-end-reads-like-a-break).
+
+> `wholeDownloadDiffersFromaBrokenOneForaClientThatCloses`, `realClientReadsaWholeDownloadAndFailsOnaBrokenOne`,
+> `downloadWithaLengthKeepsItsLength`, `upstreamsOwnChunksAndTrailersAreFramedOnce`,
+> `answerWithoutaBodyNamesNoTransferEncoding`, `answerToaTunnelNamesNoTransferEncoding`
+
 ## Resolve once, validate, then connect
 
 Both paths resolve a host once, refuse it if **any** resolved address is loopback, private,
@@ -1896,6 +1906,7 @@ response the hook gives after it lost is subscribed and cancelled, which ends it
 > `answers413ToaChunkedBodyPastTheLimitWhoseDecisionLandsBeforeTheHeadIsWritten`,
 > `countsaDiscardThreadStuckInHookCodeAgainstTheLiveCallLimit`,
 > `decidesOneOutcomeWhenTheHookAnswersAtTheAnswerTimersInstantAndCancelsEveryLosingBody`,
+> `answersWholeWhenTheAnswerTimerFiresBehindTheHead`,
 > `runsEveryHookCallbackOnTheAnswerPathOnaBrokeredVirtualThread`,
 > `runsTheCancelOfaHookFutureSubclassOnaBrokeredThreadOnTheCloseAndDeparturePaths`,
 > `answersEveryHookFailureBeforeTheHeadWith502AndKeepsItsTextOutOfEveryLine`,

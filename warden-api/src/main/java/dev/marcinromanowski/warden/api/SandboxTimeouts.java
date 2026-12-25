@@ -32,9 +32,10 @@ import java.util.Optional;
  * @param bindGuardStillListeningWait on macOS, how long after the destroy the bind guard asks what
  *     still listens
  * @param bindGuardCloseWait on macOS, the caller's setting for how long closing the bind guard
- *     waits, from the close's start, for the reports of a destroy it made, or for reports already
- *     offered, before it drops what has not come. Empty means derived from the destroy's own
- *     deadlines, see {@link #effectiveBindGuardCloseWait()}
+ *     waits, from the close's start, for the reports of a destroy it made. It gives up on a report the
+ *     guard has not made by {@link #BIND_GUARD_END_ALLOWANCE} before that and says so in one line.
+ *     A report the guard has made is never dropped here, whether the consumer took it yet or not. Empty
+ *     means derived from the destroy's own deadlines, see {@link #effectiveBindGuardCloseWait()}
  * @param payloadStart on Linux, how long a launch waits from the capture's start, right after bwrap starts, for
  *     bwrap's pid-namespace init to appear, and then how long that init may go without its CPU time changing before it
  *     has started bwrap's command process and waits on it, the point at which the init ends with bwrap. A launch that
@@ -185,8 +186,8 @@ public record SandboxTimeouts(
   public static final Duration MINIMUM_CONTROL_PLANE_PAIRING_WAIT = Duration.ofSeconds(1);
   /** The longest control-plane pairing wait a caller may set. */
   public static final Duration MAXIMUM_CONTROL_PLANE_PAIRING_WAIT = Duration.ofMinutes(10);
-  /** How long a close waits for the diagnostics consumer once the bind guard's reports are handed over. */
-  public static final Duration BIND_GUARD_DELIVERY_ALLOWANCE = Duration.ofMillis(200);
+  /** How long closing the bind guard waits for its own threads to end once its last report is made. It waits for no consumer. */
+  public static final Duration BIND_GUARD_END_ALLOWANCE = Duration.ofMillis(200);
   /**
    * The longest any timeout may be. The derived bind guard close wait adds two timeouts, and a timeout is held in
    * nanoseconds, as a deadline that is a reading of {@link System#nanoTime()} plus the timeout or as a bound that counted
@@ -228,15 +229,15 @@ public record SandboxTimeouts(
 
   /**
    * The bind guard close wait in use: the one the caller set, counted from the close's start, after
-   * which a close drops what has not come. Or else the derived one, counted from the instant the
-   * destroy ran: the still-listening wait and the query timeout, which end at the third query's own
-   * deadline, then the delivery allowance. A derived close waits for the destroy's last report to be
-   * handed over, however late the machine wakes the thread that hands it, and only then for at most
-   * the delivery allowance for the consumer.
+   * which a close waits for no report the guard has not made. Or else the derived one, counted from the
+   * instant the destroy ran: the still-listening wait and the query timeout, which end at the third
+   * query's own deadline, then {@link #BIND_GUARD_END_ALLOWANCE}. A derived close waits for the
+   * guard to make the destroy's last report, however late the machine wakes the thread that makes it,
+   * and only then for at most that allowance for the guard's threads to end.
    */
   public Duration effectiveBindGuardCloseWait() {
     return bindGuardCloseWait.orElseGet(() -> bindGuardStillListeningWait.plus(bindGuardQueryTimeout)
-        .plus(BIND_GUARD_DELIVERY_ALLOWANCE));
+        .plus(BIND_GUARD_END_ALLOWANCE));
   }
 
   /** The defaults every launch uses unless the caller overrides them. */

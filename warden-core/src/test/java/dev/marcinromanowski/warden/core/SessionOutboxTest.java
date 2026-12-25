@@ -902,7 +902,7 @@ class SessionOutboxTest {
     List<String> handled = new CopyOnWriteArrayList<>();
     CountDownLatch reached = new CountDownLatch(1);
     final List<LiveThread> threadsBefore = WardenThreads.live();
-    SessionOutbox system = SessionOutbox.handedOver(line -> {
+    SessionOutbox system = TestOutboxes.handedOver(line -> {
       if (line.equals("backlog")) {
         inBacklog.countDown();
         OutboxRig.await(backlogMayReturn);
@@ -943,11 +943,11 @@ class SessionOutboxTest {
     }
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (WardenThreads.since(threadsBefore)
-        .contains("warden-session-diagnostics") && System.nanoTime() < deadline) {
+        .contains(OutboxSeams.DELIVERY_THREAD) && System.nanoTime() < deadline) {
       Thread.sleep(20);
     }
     assertThat(WardenThreads.since(threadsBefore))
-        .doesNotContain("warden-session-diagnostics");
+        .doesNotContain(OutboxSeams.DELIVERY_THREAD);
   }
 
   @Test
@@ -1123,9 +1123,10 @@ class SessionOutboxTest {
     int sessions = 1000;
     ThreadMXBean threads = ManagementFactory.getThreadMXBean();
     final int before = threads.getThreadCount();
+    final List<LiveThread> liveBefore = WardenThreads.live();
     CountDownLatch delivered = new CountDownLatch(sessions);
     List<SessionOutbox> open = IntStream.range(0, sessions)
-        .mapToObj(_ -> SessionOutbox.handedOver(_ -> delivered.countDown(), SandboxTimeouts.defaults()))
+        .mapToObj(_ -> TestOutboxes.handedOver(_ -> delivered.countDown(), SandboxTimeouts.defaults()))
         .toList();
     open.forEach(session -> session.append(LineClass.PAYLOAD, "line"));
     assertThat(delivered.await(OutboxRig.DEADLOCK.toMillis(), TimeUnit.MILLISECONDS))
@@ -1133,15 +1134,11 @@ class SessionOutboxTest {
 
     int whileOpen = threads.getThreadCount();
     open.forEach(SessionOutbox::torndown);
-    List<Boolean> drained = new ArrayList<>();
-    for (SessionOutbox session : open) {
-      drained.add(session.awaitDrained(OutboxRig.DEADLOCK));
-    }
 
     assertThat(whileOpen - before)
         .isLessThan(64);
-    assertThat(drained)
-        .containsOnly(true);
+    assertThat(WardenThreads.endedSince(liveBefore, OutboxSeams.DELIVERY_THREAD, OutboxRig.DEADLOCK))
+        .isTrue();
   }
 
 }

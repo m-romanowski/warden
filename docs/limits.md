@@ -54,13 +54,22 @@ paths that a process outside the sandbox trusts exactly, and **as the machine re
 - **One link, on macOS.** The payload can remove it and put nothing in its place, so the path ends empty. On
   Linux the link stays.
 
+**On macOS the payload can change how a held name is spelled,** `config` to `Config` or one Unicode form to the other,
+for the denied path and for a directory above it, where the volume takes both for one name. A profile that refuses every
+write operation on the name does not stop that rename. The content stays refused and the place cannot be moved away under
+either spelling, in the next launch too. A process that lists the directory and compares names byte by byte no longer
+finds the name it knows, so let it open the path instead. On a volume that tells the two apart the rename is refused, as
+an embedding application measured.
+
 > `payloadPutsItsOwnContentAtPathWhereTheNameOfTheDirectoryWasFree`,
 > `payloadPutsItsOwnContentAtFreeNameInsideTheNamedDirectory`,
 > `writeDeniedFileTakesNoWriteAfterRename`, `payloadSwapsTwoPlacesThatTheSamePatternCovers`,
 > `hostNeverReadsWhatThePayloadWroteAtTheDeniedPath` for what stays closed,
 > `exactPathBesidePatternWhoseDirectoriesMayMoveHoldsTheFileItsPlaceAndEveryDirectoryAbove`,
 > `payloadReplacesTheSecondOfTwoLinksInFrontOfAnExactPathThatNamesTheFirst`,
-> `linkInFrontOfAnExactPathIsNeverReplacedAndOnMacOsCanBeRemoved`
+> `linkInFrontOfAnExactPathIsNeverReplacedAndOnMacOsCanBeRemoved`,
+> `payloadChangesTheSpellingTheHostListsAndNeitherTheContentNorThePlace`,
+> `anotherSpellingIsAnotherNameAndTheRenameToItIsRefused`
 
 ## The directories above an exception
 
@@ -241,6 +250,16 @@ The remedy is a placeholder the hook compares, see
 so a body without a length ends with its connection, whether the hook finished it or failed.
 
 > `clientOfTheOldVersionCannotTellaBrokenAnswer`
+
+## Answers whose end reads like a break
+
+An upstream that sends no length and no chunks marks the end by closing its connection. When that connection breaks in
+the middle, by a clean close or by a reset, warden passes a whole answer on. A clean close cannot be told from the end,
+and Jetty's client reads a reset as the end too. A client that speaks HTTP/1.0 gets no chunks, so it cannot tell a break
+of any answer without a length.
+
+> `answerThatEndsWithItsConnectionReadsWholeAfteraCleanCloseAndAfteraReset`,
+> `clientOfTheOldVersionGetsTheBareBody`
 
 ## Forced differences between the platforms
 

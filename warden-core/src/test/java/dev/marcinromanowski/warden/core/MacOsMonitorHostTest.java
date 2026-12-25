@@ -298,7 +298,7 @@ class MacOsMonitorHostTest {
     SandboxProxyServer proxy = SessionSocketTestSupport.proxy(temporary.toString(), _ -> {});
     SandboxTimeouts timeouts = SandboxTimeouts.defaults()
         .withGracefulShutdown(Duration.ofMillis(20));
-    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, timeouts);
+    SessionOutbox outbox = TestOutboxes.handedOver(lines::add, timeouts);
     OsSandboxedProcess sandbox = TestSessions.inDirectory(directory.path(), process, TestReservations.unbudgeted(proxy), profile,
         outbox, timeouts, TestHostTools.netstatQueries(timeouts));
     RecordFlockProbe lease = null;
@@ -335,8 +335,6 @@ class MacOsMonitorHostTest {
           .isEqualTo("held");
       assertThat(lease.ownerLock())
           .isEqualTo("free");
-      assertThat(outbox.awaitDrained(Duration.ofSeconds(10)))
-          .isTrue();
       assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
           .isEmpty();
     } finally {

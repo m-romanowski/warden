@@ -222,7 +222,7 @@ class SeatbeltProfileFileTest {
     Path elsewhere = learnt.directory()
         .resolveSibling(learnt.directory()
             .getFileName() + "-learnt-elsewhere");
-    final Set<String> before = SeatbeltProfileFiles.beside(temporary);
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmBeside(temporary);
 
     Throwable refused = catchThrowable(() -> new SeatbeltProfileFile(temporary, new SeatbeltFilePlace(elsewhere, learnt.user()))
         .write(PROFILE, WRITER));
@@ -231,7 +231,7 @@ class SeatbeltProfileFileTest {
         .isInstanceOf(SandboxEstablishmentException.class)
         .hasMessage("warden writes no file in the parent of DARWIN_USER_TEMP_DIR, because " + learnt.directory() + " is not "
             + elsewhere + ", the directory the profile's deny names. Nothing was started");
-    assertThat(SeatbeltProfileFiles.beside(temporary))
+    assertThat(SeatbeltProfileFiles.ofThisJvmBeside(temporary))
         .isEqualTo(before);
     assertWritten(temporary);
   }
@@ -536,7 +536,7 @@ class SeatbeltProfileFileTest {
   @Test
   void jvmWhoseStartCannotBeReadWritesNoProfileWhereOneWithItsStartDoes() throws IOException {
     Path temporary = UserTemporaryDirectories.ofThisUser();
-    final Set<String> before = SeatbeltProfileFiles.beside(temporary);
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmBeside(temporary);
 
     Throwable refused = catchThrowable(() -> new SeatbeltProfileFile(temporary, UserTemporaryDirectories.filePlace(), () -> NO_RANDOM,
         Optional.empty())
@@ -554,14 +554,14 @@ class SeatbeltProfileFileTest {
     assertThat(name)
         .isEqualTo(SeatbeltProfileFiles.prefix() + ProcessHandle.current()
             .pid() + "-1-" + NO_RANDOM + ".sb");
-    assertThat(SeatbeltProfileFiles.beside(temporary))
+    assertThat(SeatbeltProfileFiles.ofThisJvmBeside(temporary))
         .isEqualTo(before);
   }
 
   @Test
   void interruptArrivingDuringTheWriteFailsTheWriteAndLeavesNoFile() throws IOException {
     Path temporary = UserTemporaryDirectories.ofThisUser();
-    final Set<String> before = SeatbeltProfileFiles.beside(temporary);
+    final Set<String> before = SeatbeltProfileFiles.ofThisJvmBeside(temporary);
     SeatbeltLaunchHost interrupting = new SeatbeltLaunchHost() {
       @Override
       public void refuseWhereForbidden(Path sandboxExec) {
@@ -602,7 +602,7 @@ class SeatbeltProfileFileTest {
         .hasRootCauseInstanceOf(ClosedByInterruptException.class);
     assertThat(interrupted)
         .isTrue();
-    assertThat(SeatbeltProfileFiles.beside(temporary))
+    assertThat(SeatbeltProfileFiles.ofThisJvmBeside(temporary))
         .isEqualTo(before);
   }
 

@@ -234,7 +234,7 @@ class InterruptedReleaseTest {
           .resolve("profile-" + System.nanoTime() + ".sb"));
       return TestSessions.open(direct,
           TestReservations.unbudgeted(proxy), profile, Optional.empty(),
-          SessionOutbox.handedOver(reported::add, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
+          TestOutboxes.handedOver(reported::add, SandboxTimeouts.defaults()), SandboxTimeouts.defaults(),
           TestHostTools.netstatQueries(SandboxTimeouts.defaults()));
     }
     return TestHostTools.trustedLauncher(reported::add,

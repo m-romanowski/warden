@@ -196,7 +196,7 @@ class SeatbeltHostToolsEnforcementTest {
 
   private static Set<String> profileFiles() {
     try {
-      return SeatbeltProfileFiles.ofThisUser();
+      return SeatbeltProfileFiles.ofThisJvm();
     } catch (IOException unreadable) {
       throw new UncheckedIOException(unreadable);
     }

@@ -43,7 +43,7 @@ class ControlPlanePortHolderTest {
   void createBothSessions() {
     own = owner();
     other = owner();
-    keeper = new MacOsPortKeeper(kernel, new PortKeeperWatch(kernel), TIMEOUTS, SessionOutbox.handedOver(_ -> {}, TIMEOUTS));
+    keeper = new MacOsPortKeeper(kernel, new PortKeeperWatch(kernel), TIMEOUTS, TestOutboxes.handedOver(_ -> {}, TIMEOUTS));
   }
 
   @AfterEach

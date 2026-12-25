@@ -12,7 +12,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 final class SandboxControlPlaneBindGuard implements AutoCloseable {
@@ -40,13 +39,12 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   private final CompletableFuture<Optional<Throwable>> destroyed = new CompletableFuture<>();
   private volatile long lastReportDue;
   private final CountDownLatch guardStopped = new CountDownLatch(1);
-  private final Optional<SessionOutbox> ownOutbox;
 
   private SandboxControlPlaneBindGuard(
       LongSupplier treeRoot,
       int port,
       Runnable onViolation,
-      GuardOutlet outlet,
+      GuardSinks sinks,
       PortListeners listeners,
       SandboxTimeouts timeouts,
       GuardSeams seams
@@ -56,105 +54,10 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     this.treeRoot = treeRoot;
     this.port = port;
     this.onViolation = onViolation;
-    this.reports = new GuardReports(outlet.sinks());
-    this.ownOutbox = outlet.owned();
+    this.reports = new GuardReports(sinks);
     this.listeners = listeners;
     this.timeouts = timeouts;
     this.executor = Executors.newSingleThreadScheduledExecutor(polls -> acts.thread("warden-sandbox-control-plane-bind-guard", polls));
-  }
-
-  static SandboxControlPlaneBindGuard start(
-      Process process,
-      int expectedPort,
-      Runnable onViolation,
-      Consumer<String> diagnostics,
-      PortListeners listeners,
-      Duration pollInterval,
-      Duration blindLimit
-  ) {
-    return start(process, expectedPort, onViolation, diagnostics, listeners, SandboxTimeouts.defaults()
-        .withBindGuardPollInterval(pollInterval)
-        .withBindGuardBlindLimit(blindLimit));
-  }
-
-  static SandboxControlPlaneBindGuard start(
-      Process process,
-      int expectedPort,
-      Runnable onViolation,
-      Consumer<String> diagnostics,
-      PortListeners listeners,
-      SandboxTimeouts timeouts
-  ) {
-    return start(process, expectedPort, onViolation, diagnostics, listeners, timeouts, GuardSeams.SYSTEM);
-  }
-
-  static SandboxControlPlaneBindGuard start(
-      Process process,
-      int expectedPort,
-      Runnable onViolation,
-      Consumer<String> diagnostics,
-      PortListeners listeners,
-      SandboxTimeouts timeouts,
-      GuardSeams seams
-  ) {
-    SessionOutbox outbox = SessionOutbox.handedOver(Preconditions.nonNull(diagnostics, "diagnostics"),
-        Preconditions.nonNull(timeouts, "timeouts"));
-    return start(pidOf(process), expectedPort, onViolation, new GuardOutlet(outbox.guardSinks(), Optional.of(outbox)), listeners,
-        timeouts, seams);
-  }
-
-  static SandboxControlPlaneBindGuard start(
-      Process process,
-      int expectedPort,
-      Runnable onViolation,
-      GuardSinks sinks,
-      PortListeners listeners,
-      SandboxTimeouts timeouts
-  ) {
-    return start(process, expectedPort, onViolation, sinks, listeners, timeouts, GuardSeams.SYSTEM);
-  }
-
-  static SandboxControlPlaneBindGuard start(
-      Process process,
-      int expectedPort,
-      Runnable onViolation,
-      GuardSinks sinks,
-      PortListeners listeners,
-      SandboxTimeouts timeouts,
-      GuardSeams seams
-  ) {
-    return start(pidOf(process), expectedPort, onViolation, new GuardOutlet(Preconditions.nonNull(sinks, "sinks"), Optional.empty()),
-        listeners, timeouts, seams);
-  }
-
-  private static SandboxControlPlaneBindGuard start(
-      LongSupplier treeRoot,
-      int expectedPort,
-      Runnable onViolation,
-      GuardOutlet outlet,
-      PortListeners listeners,
-      SandboxTimeouts timeouts,
-      GuardSeams seams
-  ) {
-    SandboxControlPlaneBindGuard guard = new SandboxControlPlaneBindGuard(
-        Preconditions.nonNull(treeRoot, "treeRoot"),
-        expectedPort,
-        Preconditions.nonNull(onViolation, "onViolation"),
-        outlet,
-        Preconditions.nonNull(listeners, "listeners"),
-        Preconditions.nonNull(timeouts, "timeouts"),
-        Preconditions.nonNull(seams, "seams")
-    );
-    long interval = timeouts.bindGuardPollInterval()
-        .toNanos();
-    try {
-      guard.executor.scheduleWithFixedDelay(guard::poll, interval, interval, TimeUnit.NANOSECONDS);
-    } catch (Throwable startFailure) {
-      LaunchCleanup.releaseOnto(startFailure, guard.executor::shutdownNow, guard.reports::end,
-          () -> guard.ownOutbox.ifPresent(SessionOutbox::torndown));
-      throw startFailure;
-    }
-    return guard;
   }
 
   static SandboxControlPlaneBindGuard guarding(
@@ -165,12 +68,36 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
       PortListeners listeners,
       SandboxTimeouts timeouts
   ) {
-    return start(treeRoot, expectedPort, onViolation, new GuardOutlet(Preconditions.nonNull(sinks, "sinks"), Optional.empty()),
-        listeners, timeouts, GuardSeams.SYSTEM);
+    return guarding(treeRoot, expectedPort, onViolation, sinks, listeners, timeouts, GuardSeams.SYSTEM);
   }
 
-  private static LongSupplier pidOf(Process process) {
-    return Preconditions.nonNull(process, "process")::pid;
+  static SandboxControlPlaneBindGuard guarding(
+      LongSupplier treeRoot,
+      int expectedPort,
+      Runnable onViolation,
+      GuardSinks sinks,
+      PortListeners listeners,
+      SandboxTimeouts timeouts,
+      GuardSeams seams
+  ) {
+    SandboxControlPlaneBindGuard guard = new SandboxControlPlaneBindGuard(
+        Preconditions.nonNull(treeRoot, "treeRoot"),
+        expectedPort,
+        Preconditions.nonNull(onViolation, "onViolation"),
+        Preconditions.nonNull(sinks, "sinks"),
+        Preconditions.nonNull(listeners, "listeners"),
+        Preconditions.nonNull(timeouts, "timeouts"),
+        Preconditions.nonNull(seams, "seams")
+    );
+    long interval = timeouts.bindGuardPollInterval()
+        .toNanos();
+    try {
+      guard.executor.scheduleWithFixedDelay(guard::poll, interval, interval, TimeUnit.NANOSECONDS);
+    } catch (Throwable startFailure) {
+      LaunchCleanup.releaseOnto(startFailure, guard.executor::shutdownNow, guard.reports::end);
+      throw startFailure;
+    }
+    return guard;
   }
 
   @Override
@@ -209,7 +136,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
           return true;
         });
         long handedOver = clock.nanoTime();
-        long delivery = SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.toNanos();
+        long delivery = SandboxTimeouts.BIND_GUARD_END_ALLOWANCE.toNanos();
         long closeBy = setByTheCaller ? setBy : handedOver + delivery;
         long queryBy = setByTheCaller ? setBy : (lastReportDue - handedOver > 0 ? lastReportDue : handedOver) + delivery;
         interrupted |= query != null && waitThrough(() -> query.join(left(queryBy)));
@@ -218,11 +145,9 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
         stopAsking();
         reports.finish();
         stopBy = Math.min(closeStart + timeouts.effectiveBindGuardCloseWait()
-            .toNanos(), clock.nanoTime() + SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.toNanos());
+            .toNanos(), clock.nanoTime() + SandboxTimeouts.BIND_GUARD_END_ALLOWANCE.toNanos());
       }
       interrupted |= stopWhatStillRuns(stopBy);
-      interrupted |= ownOutbox.isPresent() && waitThrough(() -> ownOutbox.get()
-          .awaitDrained(left(stopBy)));
     } finally {
       guardStopped.countDown();
     }
@@ -292,7 +217,7 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
   }
 
   private boolean awaitTheDestroysReports(long closeBy) {
-    long reportsBy = closeBy - Math.min(SandboxTimeouts.BIND_GUARD_DELIVERY_ALLOWANCE.toNanos(), timeouts.effectiveBindGuardCloseWait()
+    long reportsBy = closeBy - Math.min(SandboxTimeouts.BIND_GUARD_END_ALLOWANCE.toNanos(), timeouts.effectiveBindGuardCloseWait()
         .toNanos());
     boolean[] came = {false};
     boolean interrupted = waitThrough(() -> came[0] = reports.awaitFinishing(reportsBy));
@@ -347,7 +272,6 @@ final class SandboxControlPlaneBindGuard implements AutoCloseable {
     interrupted |= waitThrough(() -> executor.awaitTermination(left(stopBy)
         .toNanos(), TimeUnit.NANOSECONDS));
     reports.end();
-    ownOutbox.ifPresent(SessionOutbox::torndown);
     return interrupted;
   }
 

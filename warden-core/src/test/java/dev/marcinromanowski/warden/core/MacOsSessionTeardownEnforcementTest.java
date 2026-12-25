@@ -352,7 +352,7 @@ class MacOsSessionTeardownEnforcementTest {
     ProxyBudgetLedger ledger = new ProxyBudgetLedger(() -> new HostCeilings(100_000, OptionalLong.of(10_000)));
     SandboxProxyServer proxy = SandboxProxyServer.startOnLoopback(LOOPBACK, List.of(), Optional.empty(), "holder states",
         NoOp::ignore, new SandboxSocketAddressResolver(), new Server());
-    SessionOutbox outbox = SessionOutbox.handedOver(lines::add, TIMEOUTS);
+    SessionOutbox outbox = TestOutboxes.handedOver(lines::add, TIMEOUTS);
     Map<String, List<String>> answers = new LinkedHashMap<>();
     List<Thread> started = new ArrayList<>();
     OsSandboxedProcess process = null;

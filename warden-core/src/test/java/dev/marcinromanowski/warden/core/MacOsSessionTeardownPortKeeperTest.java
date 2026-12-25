@@ -46,7 +46,8 @@ class MacOsSessionTeardownPortKeeperTest {
   private final List<String> lines = new CopyOnWriteArrayList<>();
   private final AtomicInteger forceEnds = new AtomicInteger();
   private final CountDownLatch forced = new CountDownLatch(1);
-  private final SessionOutbox outbox = SessionOutbox.handedOver(lines::add, QUICK);
+  private final List<LiveThread> before = WardenThreads.live();
+  private final SessionOutbox outbox = TestOutboxes.handedOver(lines::add, QUICK);
 
   @Test
   void refusedStartWithAnUnreapedIntermediateKeepsTheDirectoryAndListsTheIntermediate() {
@@ -231,7 +232,7 @@ class MacOsSessionTeardownPortKeeperTest {
     for (int round = 0; round < RACE_ROUNDS; round++) {
       forceEnds.set(0);
       MacOsSessionTeardown teardown = TestSessions.prepared(services()
-          .payloadEnds(this::counting), TestReservations.unbudgeted(), SessionOutbox.handedOver(NoOp::ignore, QUICK), QUICK);
+          .payloadEnds(this::counting), TestReservations.unbudgeted(), TestOutboxes.handedOver(NoOp::ignore, QUICK), QUICK);
       AtomicInteger arrived = new AtomicInteger();
       Process payload = payload();
       long stagger = STAGGER_STEP_NANOS * (round % STAGGER_STEPS);
@@ -527,7 +528,7 @@ class MacOsSessionTeardownPortKeeperTest {
   private List<String> delivered(MacOsSessionTeardown teardown) throws InterruptedException {
     assertThat(teardown.directory())
         .doesNotExist();
-    assertThat(outbox.awaitDrained(Duration.ofSeconds(WAIT_SECONDS)))
+    assertThat(WardenThreads.endedSince(before, OutboxSeams.DELIVERY_THREAD, Duration.ofSeconds(WAIT_SECONDS)))
         .isTrue();
     return lines;
   }

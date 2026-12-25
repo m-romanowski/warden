@@ -34,10 +34,10 @@ class SandboxControlPlaneBindGuardOrderTest {
   void decisionPrecedesEveryLineTheDestroyCauses() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     List<String> delivered = new CopyOnWriteArrayList<>();
-    SessionOutbox outbox = SessionOutbox.handedOver(delivered::add, TIMEOUTS);
+    SessionOutbox outbox = TestOutboxes.handedOver(delivered::add, TIMEOUTS);
     Consumer<String> events = outbox.sink(LineClass.EVENT);
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, PORT, () -> {
+    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.guarding(listener::pid, PORT, () -> {
       events.accept("cleanup");
       listener.destroyForcibly();
     }, outbox.guardSinks(), askedPort -> List.of(new PortListener("*")), TIMEOUTS)) {
@@ -58,12 +58,12 @@ class SandboxControlPlaneBindGuardOrderTest {
   void decisionPrecedesTheClosesOwnDestroy() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     List<String> delivered = new CopyOnWriteArrayList<>();
-    SessionOutbox outbox = SessionOutbox.handedOver(delivered::add, TIMEOUTS);
+    SessionOutbox outbox = TestOutboxes.handedOver(delivered::add, TIMEOUTS);
     Consumer<String> events = outbox.sink(LineClass.EVENT);
     CountDownLatch acted = new CountDownLatch(1);
     CountDownLatch released = new CountDownLatch(1);
     List<String> destroyedOn = new CopyOnWriteArrayList<>();
-    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, PORT, () -> {
+    SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.guarding(listener::pid, PORT, () -> {
       destroyedOn.add(Thread.currentThread()
           .getName());
       events.accept("cleanup");
@@ -94,7 +94,7 @@ class SandboxControlPlaneBindGuardOrderTest {
   void outcomeNamesFinishedDestroyWhenTheSinkRefusesTheCleanupLine() throws Exception {
     listener = TestProcesses.start(List.of("/bin/sleep", "60"));
     List<String> delivered = new CopyOnWriteArrayList<>();
-    SessionOutbox outbox = SessionOutbox.handedOver(line -> {
+    SessionOutbox outbox = TestOutboxes.handedOver(line -> {
       if (line.equals("cleanup")) {
         throw new IllegalStateException("the sink refused the cleanup line");
       }
@@ -104,7 +104,7 @@ class SandboxControlPlaneBindGuardOrderTest {
     Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {});
 
-    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.start(listener, PORT, () -> {
+    try (SandboxControlPlaneBindGuard guard = SandboxControlPlaneBindGuard.guarding(listener::pid, PORT, () -> {
       events.accept("cleanup");
       listener.destroyForcibly();
     }, outbox.guardSinks(), askedPort -> List.of(new PortListener("*")), TIMEOUTS)) {

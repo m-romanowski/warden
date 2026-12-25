@@ -89,7 +89,7 @@ class OsSandboxedProcessSignalRaceTest {
       });
       OsSandboxedProcess process = TestSessions.open(direct,
           TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"), Optional.of(URI.create("http://127.0.0.1:4444")),
-          SessionOutbox.handedOver(message -> {}, timeouts), timeouts,
+          TestOutboxes.handedOver(message -> {}, timeouts), timeouts,
           () -> boundOutsideLoopback);
       assertThat(acting.await(5, TimeUnit.SECONDS))
           .isTrue();
@@ -181,7 +181,7 @@ class OsSandboxedProcessSignalRaceTest {
         .withGracefulShutdown(Duration.ofMillis(200));
     return TestSessions.open(direct,
         TestReservations.unbudgeted(proxy), scratch.resolve("absent.sb"), Optional.empty(),
-        SessionOutbox.handedOver(message -> {}, timeouts), timeouts,
+        TestOutboxes.handedOver(message -> {}, timeouts), timeouts,
         TestHostTools.netstatQueries(timeouts));
   }
 

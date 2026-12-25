@@ -444,7 +444,7 @@ final class MacOsLaunchHolderMain {
     ProxyPortHold hold = ProxyPortHold.open(SandboxProxyServer.newServer(), InetAddress.getLoopbackAddress(),
         SandboxProxyServer.connectionFactory(), IDLE_TIMEOUT_MILLIS);
     TestSessionTarget target = new TestSessionTarget(owner, hold.adopt(), directory);
-    MacOsPortKeeper.onThisHost(timeouts, SessionOutbox.handedOver(System.out::println, timeouts))
+    MacOsPortKeeper.onThisHost(timeouts, TestOutboxes.handedOver(System.out::println, timeouts))
         .spawn(target);
     MacOsSessionOwner.retire(TestEndProofs.confirmed(target));
     return directory;

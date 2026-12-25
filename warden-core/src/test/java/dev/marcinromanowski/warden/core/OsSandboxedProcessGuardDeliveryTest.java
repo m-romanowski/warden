@@ -40,7 +40,7 @@ class OsSandboxedProcessGuardDeliveryTest {
   @Test
   void afterTheDestroyPrecedesProxyStopped() throws Exception {
     List<String> delivered = new CopyOnWriteArrayList<>();
-    SessionOutbox outbox = SessionOutbox.handedOver(delivered::add, TIMEOUTS);
+    SessionOutbox outbox = TestOutboxes.handedOver(delivered::add, TIMEOUTS);
     CountDownLatch afterHeld = new CountDownLatch(1);
     CountDownLatch afterReleased = new CountDownLatch(1);
     AtomicInteger asked = new AtomicInteger();
@@ -72,7 +72,7 @@ class OsSandboxedProcessGuardDeliveryTest {
     AtomicReference<OsSandboxedProcess> self = new AtomicReference<>();
     List<Throwable> fromTheSink = new CopyOnWriteArrayList<>();
     CountDownLatch sinkReturned = new CountDownLatch(1);
-    SessionOutbox outbox = SessionOutbox.handedOver(line -> {
+    SessionOutbox outbox = TestOutboxes.handedOver(line -> {
       if (line.equals("cleanup")) {
         fromTheSink.add(catchThrowable(self.get()::close));
         fromTheSink.add(catchThrowable(self.get()::destroyForcibly));

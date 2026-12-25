@@ -11,7 +11,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -46,12 +45,6 @@ final class SessionOutbox {
 
   static SessionOutbox over(Consumer<String> consumer, SandboxTimeouts timeouts) {
     return new SessionOutbox(consumer, timeouts.diagnosticsStall(), OutboxSeams.SYSTEM);
-  }
-
-  static SessionOutbox handedOver(Consumer<String> consumer, SandboxTimeouts timeouts) {
-    SessionOutbox outbox = over(consumer, timeouts);
-    outbox.handOver();
-    return outbox;
   }
 
   Consumer<String> sink(LineClass lineClass) {
@@ -269,34 +262,8 @@ final class SessionOutbox {
     queue.addLast(new OutboxLine(next++, lineClass, line, attended, OutboxLineKind.TEXT));
   }
 
-  synchronized void endedWithoutDrainer() {
-    if (drainer == null) {
-      torndown = true;
-      ended = true;
-      notifyAll();
-    }
-  }
-
-  boolean awaitDrained(Duration limit) throws InterruptedException {
-    long deadline = System.nanoTime() + limit.toNanos();
-    synchronized (this) {
-      while (!ended) {
-        long left = deadline - System.nanoTime();
-        if (left <= 0) {
-          return false;
-        }
-        TimeUnit.NANOSECONDS.timedWait(this, left);
-      }
-      return true;
-    }
-  }
-
   synchronized void nudge() {
     notifyAll();
-  }
-
-  synchronized boolean drained() {
-    return ended;
   }
 
   private CallScope workingScopeOfThisThread() {

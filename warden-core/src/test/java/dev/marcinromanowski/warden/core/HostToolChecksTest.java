@@ -256,9 +256,39 @@ class HostToolChecksTest {
 
     assertNotReady(() -> check(floorTools(), remote, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED,
         Path.of("/usr/lib/cargo"));
-    assertNotReady(() -> check(floorTools(), noProgram, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED,
+    assertNotReady(() -> check(floorTools(), noProgram, request()), SandboxHostNotReadyReason.HOST_TOOL_CHANGED,
         Path.of("/usr/bin/socat1"));
     assertNotReady(() -> check(floorTools(), dangling, request()), SandboxHostNotReadyReason.HOST_TOOL_MISSING, Path.of("/opt/gone"));
+  }
+
+  @Test
+  void programThatOthersCanWriteIsRefusedAndTheSameOneWithOtherContentChanged() {
+    Path tool = Path.of("/home/u/tools/bwrap");
+    LinuxHostTools tools = TestHostTools.with(floorTools(), "bwrap", tool, SHA);
+    ScriptedHostToolFacts open = userTree()
+        .program(tool.toString(), UID, 0b111_111_101);
+    ScriptedHostToolFacts script = userTree()
+        .file(tool.toString(), UID, ScriptedHostToolFacts.ROOT_PROGRAM, "#!/bin/sh\n".getBytes(StandardCharsets.US_ASCII));
+    ScriptedHostToolFacts notExecutable = userTree()
+        .program(tool.toString(), UID, 0b110_100_100);
+    ScriptedHostToolFacts directory = userTree()
+        .directory(tool.toString(), UID, ScriptedHostToolFacts.ROOT_DIRECTORY);
+
+    assertNotReady(() -> check(tools, open, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED, tool);
+    assertThat(List.of(script, notExecutable, directory))
+        .allSatisfy(facts -> assertNotReady(() -> check(tools, facts, request()), SandboxHostNotReadyReason.HOST_TOOL_CHANGED, tool));
+  }
+
+  @Test
+  void sudoWithoutItsSetuidBitChangedAndFileInThePlaceOfDirectoryOfTheHelpersPathIsRefused() {
+    Path sudo = Path.of("/usr/lib/cargo/bin/sudo");
+    ScriptedHostToolFacts plain = ScriptedHostToolFacts.linuxFloor()
+        .program(sudo.toString(), 0, ScriptedHostToolFacts.ROOT_PROGRAM);
+    ScriptedHostToolFacts fileInTheWay = ScriptedHostToolFacts.linuxFloor()
+        .program("/usr/sbin", 0, ScriptedHostToolFacts.ROOT_PROGRAM);
+
+    assertNotReady(() -> check(floorTools(), plain, request()), SandboxHostNotReadyReason.HOST_TOOL_CHANGED, sudo);
+    assertNotReady(() -> check(floorTools(), fileInTheWay, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED, Path.of("/usr/sbin"));
   }
 
   @Test
@@ -326,11 +356,11 @@ class HostToolChecksTest {
   }
 
   @Test
-  void copyWithAnotherSha256IsToolThatIsRefused() throws IOException {
+  void copyWithAnotherSha256IsToolThatChanged() throws IOException {
     Path source = Files.writeString(scratch.resolve("source"), "tool");
 
     assertNotReady(() -> CopiedHostTool.copy("socat", source, scratch.resolve("copy"), SHA),
-        SandboxHostNotReadyReason.HOST_TOOL_REFUSED, source);
+        SandboxHostNotReadyReason.HOST_TOOL_CHANGED, source);
   }
 
   @Test

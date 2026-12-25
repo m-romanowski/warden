@@ -49,6 +49,7 @@ class MacOsSessionTeardownTest {
 
   @Test
   void servingStopFailureDeletesTheDirectoryKeepsTheReservationAndTheOutboxAndaLaterCloseReleasesThem() throws InterruptedException {
+    final List<LiveThread> before = WardenThreads.live();
     AtomicBoolean failing = new AtomicBoolean(true);
     TeardownTestSession session = session(TestLaunchServices.stubbed(), new ForcedStubProcess(Optional.empty(), true), stopping(failing),
         lines::add);
@@ -62,8 +63,7 @@ class MacOsSessionTeardownTest {
         .doesNotExist();
     assertThat(ledger.reservedDescriptors())
         .isPositive();
-    assertThat(session.outbox()
-        .awaitDrained(Duration.ofMillis(300)))
+    assertThat(WardenThreads.endedSince(before, OutboxSeams.DELIVERY_THREAD, Duration.ofMillis(300)))
         .isFalse();
 
     failing.set(false);
@@ -72,8 +72,7 @@ class MacOsSessionTeardownTest {
 
     assertThat(ledger.reservedDescriptors())
         .isZero();
-    assertThat(session.outbox()
-        .awaitDrained(Duration.ofSeconds(10)))
+    assertThat(WardenThreads.endedSince(before, OutboxSeams.DELIVERY_THREAD, Duration.ofSeconds(10)))
         .isTrue();
   }
 
@@ -262,9 +261,6 @@ class MacOsSessionTeardownTest {
           .isEqualTo("held");
       assertThat(lease.ownerLock())
           .isEqualTo("free");
-      assertThat(session.outbox()
-          .awaitDrained(Duration.ofSeconds(10)))
-          .isTrue();
       assertThat(WardenThreads.leftSince(before, Duration.ofSeconds(10)))
           .isEmpty();
     } finally {
@@ -418,7 +414,7 @@ class MacOsSessionTeardownTest {
     MacOsLaunchServices services = TestLaunchServices.stubbed()
         .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> proofs.incrementAndGet() < 0));
     ProxyReservation reservation = ledger.reserve(1, 1, ProxyFixedShare.MAC_OS, 0);
-    MacOsSessionTeardown teardown = TestSessions.prepared(services, reservation, SessionOutbox.handedOver(lines::add, QUICK), QUICK);
+    MacOsSessionTeardown teardown = TestSessions.prepared(services, reservation, TestOutboxes.handedOver(lines::add, QUICK), QUICK);
 
     teardown.destroyForcibly();
     final int afterTheDestroy = proofs.get();
@@ -439,12 +435,12 @@ class MacOsSessionTeardownTest {
         "teardown", NoOp::ignore, new SandboxSocketAddressResolver(), server);
     proxies.add(proxy);
     ProxyReservation reservation = ledger.reserve(1, 1, ProxyFixedShare.MAC_OS, 0);
-    SessionOutbox outbox = SessionOutbox.handedOver(diagnostics, QUICK);
+    SessionOutbox outbox = TestOutboxes.handedOver(diagnostics, QUICK);
     MacOsSessionTeardown teardown = TestSessions.prepared(services, reservation, outbox, QUICK);
     Path directory = teardown.directory();
     OsSandboxedProcess process = TestSessions.openPrepared(teardown, payload, proxy, null, Optional.empty(), outbox, QUICK,
         TestHostTools.netstatQueries(QUICK));
-    return new TeardownTestSession(process, teardown, directory, outbox);
+    return new TeardownTestSession(process, teardown, directory);
   }
 
   private MacOsSessionTeardown recoveredOver(StubMacOsProcessAccess kernel) throws IOException {

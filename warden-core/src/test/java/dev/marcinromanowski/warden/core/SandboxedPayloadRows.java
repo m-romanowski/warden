@@ -56,7 +56,7 @@ final class SandboxedPayloadRows {
   }
 
   static List<String> profiles() throws IOException {
-    return SeatbeltProfileFiles.ofThisUser()
+    return SeatbeltProfileFiles.ofThisJvm()
         .stream()
         .sorted()
         .toList();

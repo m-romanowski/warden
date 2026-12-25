@@ -18,7 +18,7 @@ final class MacOsPortKeeperHolderMain {
     Path directory = TestSessionRoots.newSession(Path.of(args[0]), acl)
         .path();
     SandboxTimeouts timeouts = SandboxTimeouts.defaults();
-    SessionOutbox outbox = SessionOutbox.handedOver(System.out::println, timeouts);
+    SessionOutbox outbox = TestOutboxes.handedOver(System.out::println, timeouts);
     MacOsSessionOwner owner = TestOwners.create(directory, acl, MacOsNativeProcessAccess::open, timeouts,
         System.out::println);
     FfmHoldSocketBinding binding = FfmHoldSocketBinding.link();

@@ -62,7 +62,7 @@ class SessionSocketProcessTeardownEnforcementTest {
         .withGracefulShutdown(grace);
     SessionSocketDirectory directory = SessionSocketTestSupport.directory(temporary);
     SandboxProxyServer proxy = SessionSocketTestSupport.proxy(temporary.toString(), _ -> {});
-    SessionOutbox outbox = SessionOutbox.handedOver(_ -> {}, timeouts);
+    SessionOutbox outbox = TestOutboxes.handedOver(_ -> {}, timeouts);
     MacOsSessionTeardown prepared;
     try {
       prepared = TestSessions.preparedIn(TestLaunchServices.stubbedAt(temporary), directory.path(),

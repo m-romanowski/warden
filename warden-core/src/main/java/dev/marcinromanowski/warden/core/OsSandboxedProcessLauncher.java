@@ -62,7 +62,8 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
   /**
    * Creates a launcher that starts the host tools given. The diagnostics consumer is the caller's
    * code, so whatever it needs in order to run, such as a class it has not loaded yet when the
-   * process runs out of file descriptors, is the caller's to provide.
+   * process runs out of file descriptors, is the caller's to provide. A call of the consumer that
+   * never returns can hold a close of its session for good, so a consumer hands its lines on and returns.
    */
   public OsSandboxedProcessLauncher(HostTools tools, Consumer<String> diagnostics) {
     this(tools, diagnostics, SeatbeltServiceGrants.DECIDED, new KernelSeatbeltLaunchHost(), HostToolFacts.ON_MACOS);
