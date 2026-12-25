@@ -274,7 +274,8 @@ final class AppArmorProfileGenerator {
         String message = "A declared path mount at " + declared + " is not the name this machine"
             + " resolves it to, which is " + resolved + ". Every clause warden writes for the mount"
             + " carries the spelling above while the kernel matches the resolved one, so a rule over"
-            + " the mount would mediate neither reliably. Declare the mount as " + resolved + ".";
+            + " the mount would mediate neither reliably. Look from outside the sandbox where the link"
+            + " leads and who made it, and declare the mount as " + resolved + " only if it is the one you meant.";
         throw new SandboxRuleRejectedException(message, declared.toString(), SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE);
       }
     }

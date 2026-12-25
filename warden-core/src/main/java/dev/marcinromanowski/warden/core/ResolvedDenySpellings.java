@@ -113,7 +113,8 @@ final class ResolvedDenySpellings {
 
   private static String whatToWriteInstead(Path resolved, Set<Path> kept, boolean theLaunchHasItsOwnNamespace) {
     if (!theLaunchHasItsOwnNamespace) {
-      return "This machine calls it " + resolved + ", which is the spelling to write.";
+      return "This machine calls it " + resolved + ". Look from outside the sandbox where the link"
+          + " leads and who made it, and write that path only if it is the one you meant.";
     }
     if (BwrapArgvGenerator.pathsTheKernelFills()
         .stream()
@@ -130,7 +131,8 @@ final class ResolvedDenySpellings {
           + " so no spelling of this rule reaches a file of yours. Name a path under one of the"
           + " names it does bind: " + anchors + ".";
     }
-    return "This machine calls it " + resolved + ", which is the spelling to write.";
+    return "This machine calls it " + resolved + ". Look from outside the sandbox where the link"
+        + " leads and who made it, and write that path only if it is the one you meant.";
   }
 
   private static boolean mediatesAsDeny(FilesystemRule rule) {

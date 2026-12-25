@@ -27,7 +27,9 @@ class AppArmorDeclaredMountBoundaryTest {
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
-        .hasMessageContaining(real.toString());
+        .hasMessageContaining(real.toString())
+        .hasMessageContaining("Look from outside the sandbox where the link")
+        .hasMessageContaining("only if it is the one you meant");
   }
 
   @Test

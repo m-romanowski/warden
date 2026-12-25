@@ -2,11 +2,13 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.tuple;
 
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.PatternDirectories;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
@@ -15,9 +17,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -488,7 +492,8 @@ class ResolvedDenySpellingsTest {
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
-        .hasMessageContaining("calls it " + real.resolve("pub.txt") + ", which is the spelling to write");
+        .hasMessageContaining("calls it " + real.resolve("pub.txt") + ". Look from outside the sandbox where the link")
+        .hasMessageContaining("write that path only if it is the one you meant");
     assertThatCode(() -> everySpellingTheKernelMayPresent(
         List.of(throughTheLink), Set.of(Path.of("/usr/share"))
     ))
@@ -512,7 +517,8 @@ class ResolvedDenySpellingsTest {
         List.of(throughTheLink)
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
-        .hasMessageContaining(real.resolve("pub.txt") + ", which is the spelling to write")
+        .hasMessageContaining(real.resolve("pub.txt") + ". Look from outside the sandbox where the link")
+        .hasMessageContaining("write that path only if it is the one you meant")
         .hasMessageNotContaining("pid 2")
         .hasMessageNotContaining("binds nothing over");
   }
@@ -535,6 +541,53 @@ class ResolvedDenySpellingsTest {
         .hasMessageContaining("Name the pid you mean")
         .hasMessageNotContaining("Spell it as /proc/" + ourOwnPid)
         .hasMessageNotContaining("/proc/" + ourOwnPid + "/status");
+  }
+
+  @Test
+  void noRefusalOverResolvedOrUnresolvableNamePrescribesTheResolvedPathWithoutTheLookFirst(@TempDir Path raw)
+      throws IOException {
+    Path base = raw.toRealPath();
+    Path real = Files.createDirectory(base.resolve("real"));
+    Files.writeString(real.resolve("pub.txt"), "sample");
+    Files.createSymbolicLink(base.resolve("link"), real);
+    Files.createSymbolicLink(base.resolve("here"), base.resolve("there"));
+    Files.createSymbolicLink(base.resolve("there"), base.resolve("here"));
+    Files.createSymbolicLink(base.resolve("climb"), Path.of("../".repeat(30)));
+    FilesystemRule throughTheLink = new FilesystemRule(
+        RulePath.literal(base.resolve("link/pub.txt")), Set.of(AccessKind.READ),
+        Decision.ALLOW_EXCEPTION, REASON
+    );
+
+    List<SandboxRuleRejectedException> refusals = new ArrayList<>();
+    refusals.add(refusalOf(() -> everySpellingTheKernelMayPresent(List.of(throughTheLink), Set.of(base))));
+    refusals.add(refusalOf(() -> everySpellingThisMachinePresents(List.of(throughTheLink))));
+    refusals.add(refusalOf(() -> everySpellingTheKernelMayPresent(List.of(throughTheLink), Set.of(Path.of("/usr/share")))));
+    refusals.add(refusalOf(() -> AppArmorProfileGenerator.requireEveryDeclaredMountNamedAsResolved(
+        List.of(PathMount.readOnly(base.resolve("link"))))));
+    refusals.add(refusalOf(() -> patternsOf(denyRead(RulePath.tree(base.resolve("here"))))));
+    refusals.add(refusalOf(() -> patternsOf(denyRead(RulePath.tree(base.resolve("climb"))))));
+
+    assertThat(refusals)
+        .extracting(SandboxRuleRejectedException::reason)
+        .containsOnly(SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE, SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
+    assertThat(refusals)
+        .extracting(Throwable::getMessage)
+        .noneMatch(message -> message.contains("which is the spelling to write"));
+    assertThat(refusals)
+        .extracting(Throwable::getMessage)
+        .filteredOn(ResolvedDenySpellingsTest::prescribesTheResolvedPath)
+        .isNotEmpty()
+        .allSatisfy(message -> assertThat(message.indexOf("Look from outside the sandbox where the link"))
+            .isBetween(0, message.indexOf("only if it is the one you meant")));
+  }
+
+  private static SandboxRuleRejectedException refusalOf(ThrowingCallable call) {
+    return (SandboxRuleRejectedException) catchThrowable(call);
+  }
+
+  private static boolean prescribesTheResolvedPath(String message) {
+    return message.contains("write that path only if it is the one you meant")
+        || message.contains("declare the mount as");
   }
 
   @Test

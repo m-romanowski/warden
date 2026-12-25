@@ -168,16 +168,21 @@ nothing on such a path resolves, while the kernel presents the stripped name.
 
 ## A refusal prescribes a spelling only where it means the same inside
 
-Where an exception is refused for being spelled through a link, the message prescribes the resolved
-name only where that name means the same thing inside the sandbox. Through a mount the kernel fills
-it does not: `/proc/self` resolves to the launching JVM's pid on this machine, while inside the
-confined process is pid 2, so that message prescribes nothing and asks for the pid meant. Where the
-resolved name is one the launch binds nothing over, the message says so and names what the launch
-does bind.
+Where an exception is refused for being spelled through a link, the message gives the resolved name
+as a fact and asks the reader to look from outside the sandbox where the link leads and who made it,
+and to write that name only where it is the one meant. A reader who acted on the log alone would
+otherwise open, for an exception, whatever file a payload of an earlier session had pointed the link
+at. It advises that name only where it means the same thing inside the sandbox. Through a mount the
+kernel fills it does not: `/proc/self` resolves to the launching JVM's pid on this machine, while
+inside the confined process is pid 2, so that message prescribes nothing and asks for the pid meant.
+Where the resolved name is one the launch binds nothing over, the message says so and names what the
+launch does bind. The declared-mount refusal carries the same look-first wording before it advises
+the resolved mount point.
 
 > `prescribesTheResolvedNameOnlyWhereThisLaunchBindsIt`,
 > `prescribesTheResolvedNameWhereTheLaunchHasNoNamespace`,
-> `refusesTheProcSelfExceptionWithoutPrescribingThisMachinesPid`
+> `refusesTheProcSelfExceptionWithoutPrescribingThisMachinesPid`,
+> `noRefusalOverResolvedOrUnresolvableNamePrescribesTheResolvedPathWithoutTheLookFirst`
 
 ## What a rule list pays for this
 

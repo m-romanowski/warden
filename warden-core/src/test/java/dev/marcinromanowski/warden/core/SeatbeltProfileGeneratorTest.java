@@ -624,7 +624,8 @@ class SeatbeltProfileGeneratorTest {
     assertThatThrownBy(() -> generate(List.of(throughTheLink)))
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
-        .hasMessageContaining(real.resolve("pub.txt") + ", which is the spelling to write")
+        .hasMessageContaining(real.resolve("pub.txt") + ". Look from outside the sandbox where the link")
+        .hasMessageContaining("write that path only if it is the one you meant")
         .hasMessageNotContaining("pid 2")
         .hasMessageNotContaining("binds nothing over");
   }
