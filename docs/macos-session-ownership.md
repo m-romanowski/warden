@@ -262,9 +262,9 @@ scan as an empty tree and skipping children's TERM handlers.
 - **A member that forks and exits faster than one membership check escapes cleanup silently.** One
   check takes about 0.5 ms. Such a member is gone when the scan reads it, and its child was born
   after the listing, so the scan finds no member and the close returns while the child runs. KILL
-  does not change this, and neither did the stop. A planned helper that runs inside the session's
-  sandbox closes it, with this cleanup as its backstop. A test would run a `setsid` chain that forks one child and exits at once,
-  stamp each process on one clock, and assert that none was stamped after the close returned.
+  does not change this, and neither did the stop. A test would run a `setsid` chain that forks one child
+  and exits at once, stamp each process on one clock, and assert that none was stamped after the close
+  returned.
 - **Cleanup cohort timings.** A separate integrated probe on macOS 26.6.2 (25G83), Temurin 25.0.5,
   created exactly 350 or 1,000 live detached members while the observer JVM was stopped. Their root
   exited before the observer resumed, so retained-handle sampling could not supply those

@@ -189,8 +189,17 @@ key, must not be brokered. A hook forwards an allowlist of request fields rather
 
 The dispatcher answers the sentinel only. It does not keep the payload off the host the hook talks
 to, because the sentinel and that host are different names and the rule list decides the real one
-like any other. A caller denies the real host itself. One credential usually spans every session of
+like any other. A caller denies the real host itself, with `denyNetwork` ahead of every rule that would
+allow it. Only the hook knows its host, and it can choose another for each request, so warden has no host it
+could deny. One credential usually spans every session of
 its user, which is why exact routes are preferred over prefixes.
+
+## A cancel leaves a credential's renewal running
+
+`BrokeredResponse.answeringAfter` cancels the request it sent and never what that request waited for.
+Rejected: passing the cancel on to the renewal too. Requests that come together share one renewal, so one
+client that leaves would fail the others, and a provider that rotates its refresh token has already spent the
+old one, so an answer nobody stores ends the login.
 
 ## The connector idle timeout stays fixed
 

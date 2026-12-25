@@ -42,6 +42,9 @@ How it differs from the alternatives:
   `HTTP_PROXY` still reaches nothing: on Linux a network namespace whose only way out is the relay
   warden builds, on macOS a profile that lets outbound traffic reach the proxy's loopback port alone -
   see [docs/network-egress.md](docs/network-egress.md)
+- a payload can use a service without holding its credential: it sends plain http to a sentinel host, and
+  a hook of yours outside the sandbox adds the credential and answers -
+  [docs/network-egress.md](docs/network-egress.md#a-brokered-upstream)
 
 ## Requirements
 
@@ -114,6 +117,9 @@ What bites callers, each covered where it belongs:
   and every rule. No macOS test holds the same
 - **a path outside the sandbox root needs a mount on Linux**, where the sandbox starts from an empty
   filesystem - [docs/rule-model.md](docs/rule-model.md)
+- **a brokered upstream does not deny the real host.** Put `denyNetwork` for the host your hook talks to
+  ahead of every rule that would allow it, and return no answer that holds the credential -
+  [docs/network-egress.md](docs/network-egress.md#a-brokered-upstream)
 - **say whether you mean a glob or a path.** `RulePath.glob`, `RulePath.literal` and `RulePath.tree`
   are separate because only you know which - [docs/rule-model.md](docs/rule-model.md)
 - **a payload inherits only the listed variables.** A payload gets none of the launching JVM's
@@ -212,7 +218,8 @@ holds each and the ones nothing holds, is in [docs/limits.md](docs/limits.md).
 
 - `warden-api` - the public contract: `SandboxedProcessLauncher`, `SandboxedProcess`,
   `SandboxLaunchRequest`, `FilesystemRule`, `RulePath`, `NetworkRule`, `PathMount`,
-  `NetworkAskHandler`, and the host tool types `LinuxHostTools` and `MacOsHostTools`. Its one
+  `NetworkAskHandler`, `BrokeredUpstream` with `BrokeredRoute`, `BrokeredRequestHandler`, `BrokeredRequest`
+  and `BrokeredResponse`, and the host tool types `LinuxHostTools` and `MacOsHostTools`. Its one
   platform rule is the request's refusal on macOS of `DYLD_` and `MallocStackLogging` names, both
   inherited and in the caller's own environment map, held by `SandboxLaunchRequestHostRefusalTest`.
 - `warden-core` - the implementation: `OsSandboxedProcessLauncher`, profile generation, the loopback

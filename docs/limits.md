@@ -183,6 +183,18 @@ and a local route that neither names is not seen. See "Resolve once, validate, t
 
 > `OwnAddressRefusalEnforcementTest` in Lima, `OwnAddressRealSourcesTest` on both.
 
+## Who can reach a brokered upstream
+
+The session's proxy asks no client who it is, so a program outside every sandbox that reaches it and names the
+sentinel gets the hook's answer. It does not see the credential, but it uses it. On macOS the proxy is a TCP port
+on loopback, open to every program of every local user while the session lives. On Linux it is a Unix socket in the
+session's directory, which only its owner may enter, so it is open to the programs of the same user and to root.
+The remedy is a placeholder the hook compares, see
+[network-egress.md](network-egress.md#a-brokered-upstream).
+
+> `anyClientThatReachesTheProxyGetsTheHooksAnswerWithoutTheKeyOfThePayload` on both transports. That another local
+> user is kept out on Linux and not on macOS is held by no test.
+
 ## Forced differences between the platforms
 
 | | Linux | macOS |
@@ -315,6 +327,9 @@ primitive nobody has found passes it, and so does a shape outside that alphabet 
 
 Each one is a behaviour a reader could reasonably assume is held. None is.
 
+- **That no process of a macOS session outlives its close.** The payload runs as the user who launched
+  it, and a member that forks and exits faster than one membership check can leave a running child, see
+  [macos-session-ownership.md](macos-session-ownership.md#claims-with-no-test-behind-them).
 - **That the payload cannot make any hard link on Linux.** Three Linux runs refused hard links
   from a read-denied file and a granted neighbour, both in the workspace and in another granted
   directory on the same mount. Linking the denied file succeeded outside the sandbox, and creating a

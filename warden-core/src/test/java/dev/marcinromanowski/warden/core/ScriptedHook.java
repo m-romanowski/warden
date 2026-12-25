@@ -26,7 +26,7 @@ final class ScriptedHook implements BrokeredRequestHandler {
   }
 
   static BrokeredResponse response(int status, Map<String, List<String>> fields, String body) {
-    return new BrokeredResponse(status, HttpHeaders.of(fields, (name, value) -> true),
+    return BrokeredResponse.of(status, HttpHeaders.of(fields, (name, value) -> true),
         BatchPublisher.of(body.getBytes(StandardCharsets.UTF_8)));
   }
 

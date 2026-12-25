@@ -13,12 +13,12 @@ import java.util.regex.Pattern;
 /**
  * A sentinel host under {@code .invalid} that the payload reaches as {@code http://<host>} through warden's proxy, and the hook outside
  * the sandbox that answers it on the declared routes only. warden does not keep the payload off the real host. Put
- * {@code denyNetwork(host)} first. Use one object per launch. A request names no session. The hook's client must not follow redirects
- * ({@code HttpClient.Redirect.NEVER}, the JDK default). An upstream redirect the payload can steer would carry the credential to a host
- * the payload names. The payload's client must send the sentinel through the proxy. On Linux warden sets {@code NO_PROXY} to loopback
- * names only. On macOS it sets none, and it drops every {@code *_proxy} variable from the caller's and the inherited environment. A
- * payload that exempts the sentinel itself fails closed. Prefer exact routes. One credential usually spans every session of its user,
- * so a prefix route exposes whatever that credential can read, including other sessions' stored data.
+ * {@code denyNetwork(host)} first. Use one object per launch, a request names no session. Any program that reaches the session's proxy
+ * gets the hook's answer, so give the payload a random placeholder per launch as its key, compare it first in constant time and answer
+ * 403 if it differs. The hook's client must not follow redirects ({@code HttpClient.Redirect.NEVER}, the JDK default), or one the
+ * payload can steer carries the credential to a host the payload names. The payload's client must send the sentinel through the proxy,
+ * and one that exempts it fails closed. Prefer exact routes. One credential usually spans every session of its user, so a prefix route
+ * exposes whatever that credential can read, including other sessions' stored data.
  */
 public final class BrokeredUpstream {
 
@@ -141,6 +141,8 @@ public final class BrokeredUpstream {
 
   /**
    * A copy whose hook must answer with a response head within {@code timeout} of being called, or the client gets 504.
+   * A client that goes away before the head, once its request was read, is noticed only when this timeout passes. Until then the hook's
+   * call runs on and stays counted against the live call limit, so a longer timeout keeps an abandoned call longer.
    *
    * @param timeout from {@link #MINIMUM_ANSWER_TIMEOUT} to {@link #MAXIMUM_ANSWER_TIMEOUT}
    * @return the copy

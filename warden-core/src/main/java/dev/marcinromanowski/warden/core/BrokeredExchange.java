@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -49,8 +50,10 @@ final class BrokeredExchange {
   private final AtomicReference<Flow.Subscription> given = new AtomicReference<>();
   private final LinkedBlockingQueue<Runnable> events = new LinkedBlockingQueue<>();
   private final Object interrupts = new Object();
+  private Runnable ending;
   private int parts = 2;
   private boolean finishing;
+  private boolean uploadRetired;
   private boolean answered;
   private boolean abandoned;
   private volatile Thread exchangeThread;
@@ -89,23 +92,27 @@ final class BrokeredExchange {
     long length = request.getLength();
     OptionalLong declared = length >= 0 && !chunked() ? OptionalLong.of(length) : OptionalLong.empty();
     BrokeredPath path = target.path();
-    this.brokered = new BrokeredRequest(target.method(), path.path(), path.query(), target.fields(), declared, upload);
+    this.brokered = BrokeredRequest.of(target.method(), path.path(), path.query(), target.fields(), declared, upload);
   }
 
   void start() {
     exchanges.opened(this);
     line.uploadsBrokered(this::requestEnded);
     request.addIdleTimeoutListener(idle -> false);
-    request.addFailureListener(failure -> clientEnded());
-    exchangeThread = exchanges.start("exchange", this::exchange);
+    request.addFailureListener(failure -> connectionFailed());
+    if (exchanges.closing()) {
+      decide(closedOrGone(), closedOrGone());
+    }
+    exchanges.start("exchange", this::exchange);
   }
 
-  void close() {
-    decide(closedOrGone(), closedOrGone());
-    interruptBoth();
+  void close(Executor endsOn) {
+    decide(closedOrGone(), closedOrGone(), endsOn);
+    interruptTheOthers();
   }
 
   private void exchange() {
+    exchangeThread = Thread.currentThread();
     try {
       answerTimer = timer(this::answerTimedOut, upstream.answerTimeout());
       if (!settled()) {
@@ -177,10 +184,26 @@ final class BrokeredExchange {
       if (!bodiless) {
         response.write(false, BufferUtil.EMPTY_BUFFER, onTheExchange(this::subscribeToBody, this::writeFailed));
       } else if (move(BrokeredOutcome.HEAD, DONE)) {
-        response.write(true, BufferUtil.EMPTY_BUFFER, lastWrite());
+        ending = this::writeTheEnd;
       }
     } finally {
-      jetty.unlock();
+      unlockAndEnd(Runnable::run);
+    }
+  }
+
+  private void writeTheEnd() {
+    response.write(true, BufferUtil.EMPTY_BUFFER, lastWrite());
+  }
+
+  private void unlockAndEnd(Executor endsOn) {
+    Runnable due = null;
+    if (jetty.getHoldCount() == 1) {
+      due = ending;
+      ending = null;
+    }
+    jetty.unlock();
+    if (due != null) {
+      endsOn.execute(due);
     }
   }
 
@@ -264,7 +287,7 @@ final class BrokeredExchange {
         response.write(false, copy, onTheExchange(this::batchWritten, this::writeFailed));
       }
     } finally {
-      jetty.unlock();
+      unlockAndEnd(Runnable::run);
     }
   }
 
@@ -305,10 +328,10 @@ final class BrokeredExchange {
     jetty.lock();
     try {
       if (move(BrokeredOutcome.HEAD, DONE)) {
-        response.write(true, BufferUtil.EMPTY_BUFFER, lastWrite());
+        ending = this::writeTheEnd;
       }
     } finally {
-      jetty.unlock();
+      unlockAndEnd(Runnable::run);
     }
   }
 
@@ -335,15 +358,16 @@ final class BrokeredExchange {
   }
 
   private void answerTimedOut() {
-    if (decide(new BrokeredOutcome(BrokeredState.TIMED_OUT, HttpStatus.GATEWAY_TIMEOUT_504, RefusalReason.BROKERED_TIMED_OUT), null)) {
-      interruptBoth();
-    }
+    decide(new BrokeredOutcome(BrokeredState.TIMED_OUT, HttpStatus.GATEWAY_TIMEOUT_504, RefusalReason.BROKERED_TIMED_OUT), null,
+        this::onaThreadOfItsOwn);
   }
 
   private void gapTimedOut() {
-    if (decide(null, new BrokeredOutcome(BrokeredState.CUT, 0, RefusalReason.BROKERED_GAP))) {
-      interruptBoth();
-    }
+    decide(null, new BrokeredOutcome(BrokeredState.CUT, 0, RefusalReason.BROKERED_GAP), this::onaThreadOfItsOwn);
+  }
+
+  private void onaThreadOfItsOwn(Runnable timedOut) {
+    exchanges.start("timeout", timedOut);
   }
 
   void uploadTooLarge() {
@@ -361,10 +385,14 @@ final class BrokeredExchange {
   }
 
   void uploadGone() {
-    clientEnded();
+    decide(closedOrGone(), closedOrGone());
   }
 
-  private void clientEnded() {
+  private void connectionFailed() {
+    if (exchanges.closing() && !jetty.isHeldByCurrentThread()) {
+      exchanges.closeEvery();
+      return;
+    }
     decide(closedOrGone(), closedOrGone());
   }
 
@@ -372,20 +400,22 @@ final class BrokeredExchange {
     return new BrokeredOutcome(exchanges.closing() ? BrokeredState.CLOSED : BrokeredState.GONE, 0, "");
   }
 
-  private boolean decide(BrokeredOutcome beforeHead, BrokeredOutcome afterHead) {
+  private void decide(BrokeredOutcome beforeHead, BrokeredOutcome afterHead) {
+    decide(beforeHead, afterHead, Runnable::run);
+  }
+
+  private void decide(BrokeredOutcome beforeHead, BrokeredOutcome afterHead, Executor endsOn) {
     jetty.lock();
     try {
       if (beforeHead != null && move(BrokeredOutcome.WAITING, beforeHead)) {
-        refuse(beforeHead);
-        return true;
+        ending = () -> refuse(beforeHead);
+        interruptTheOthers();
+      } else if (afterHead != null && move(BrokeredOutcome.HEAD, afterHead)) {
+        ending = () -> cut(afterHead);
+        interruptTheOthers();
       }
-      if (afterHead != null && move(BrokeredOutcome.HEAD, afterHead)) {
-        cut(afterHead);
-        return true;
-      }
-      return false;
     } finally {
-      jetty.unlock();
+      unlockAndEnd(endsOn);
     }
   }
 
@@ -411,12 +441,7 @@ final class BrokeredExchange {
       return;
     }
     line.refused(subject, decided.status() + " " + decided.words());
-    jetty.lock();
-    try {
-      SandboxRefusal.endConnectionUnread(response, lastWrite(), decided.status());
-    } finally {
-      jetty.unlock();
-    }
+    SandboxRefusal.endConnectionUnread(response, lastWrite(), decided.status());
   }
 
   private void cut(BrokeredOutcome decided) {
@@ -434,15 +459,10 @@ final class BrokeredExchange {
   }
 
   private void completeJetty(Consumer<Callback> completion) {
-    jetty.lock();
-    try {
-      if (!completed.compareAndSet(false, true)) {
-        return;
-      }
-      completion.accept(jettyCallback);
-    } finally {
-      jetty.unlock();
+    if (!completed.compareAndSet(false, true)) {
+      return;
     }
+    completion.accept(jettyCallback);
     events.add(WOKEN);
     partEnded();
   }
@@ -504,17 +524,33 @@ final class BrokeredExchange {
     synchronized (this) {
       if (parts > 0) {
         parts++;
-        uploadThread = exchanges.start("upload", () -> {
-          try {
-            pump.run();
-          } finally {
-            partEnded();
-          }
-        });
+        exchanges.start("upload", () -> upload(pump));
         return;
       }
     }
     exchanges.startCounted("upload", live, pump);
+  }
+
+  private void upload(Runnable pump) {
+    exchanges.beforeDecision(BrokeredState.UPLOADING);
+    uploadThread = Thread.currentThread();
+    if (settled()) {
+      Thread.currentThread()
+          .interrupt();
+    }
+    try {
+      pump.run();
+    } finally {
+      partEnded();
+    }
+  }
+
+  void failUpload(Runnable onError) {
+    synchronized (interrupts) {
+      uploadRetired = true;
+    }
+    Thread.interrupted();
+    inHook(onError);
   }
 
   void startLateHookThread(Runnable hookCode) {
@@ -531,7 +567,7 @@ final class BrokeredExchange {
     try {
       return call.get();
     } finally {
-      jetty.unlock();
+      unlockAndEnd(Runnable::run);
     }
   }
 
@@ -553,14 +589,15 @@ final class BrokeredExchange {
     }
   }
 
-  private void interruptBoth() {
-    Thread uploading = uploadThread;
-    if (uploading != null) {
-      uploading.interrupt();
-    }
+  private void interruptTheOthers() {
+    Thread deciding = Thread.currentThread();
     synchronized (interrupts) {
+      Thread uploading = uploadThread;
+      if (uploading != null && uploading != deciding && !uploadRetired) {
+        uploading.interrupt();
+      }
       Thread exchanging = exchangeThread;
-      if (exchanging != null && !finishing) {
+      if (exchanging != null && exchanging != deciding && !finishing) {
         exchanging.interrupt();
       }
     }

@@ -321,7 +321,7 @@ final class SandboxProxyServer implements AutoCloseable {
     );
   }
 
-  private static Handler handlers(
+  static Handler handlers(
       Server server,
       NetworkDecisions decisions,
       ExchangeLines lines,
@@ -339,7 +339,10 @@ final class SandboxProxyServer implements AutoCloseable {
         forwardHandler, decisions, lines, checkedResolver, ownAddress, assembly.connectSeam()
     );
     connectHandler.setIdleTimeout(assembly.idleTimeoutMillis());
-    return new SandboxAuthorityHandler(connectHandler, lines, pending);
+    BrokeredUpstreamHandler brokeredHandler = new BrokeredUpstreamHandler(
+        connectHandler, lines, assembly.brokeredUpstreams(), assembly.brokeredSeam()
+    );
+    return new SandboxAuthorityHandler(brokeredHandler, lines, pending);
   }
 
   static ProxyAssembly assembly(SandboxLimits limits, Supplier<List<InetAddress>> offLoopback) {

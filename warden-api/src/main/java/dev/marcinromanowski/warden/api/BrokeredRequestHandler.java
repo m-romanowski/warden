@@ -16,17 +16,17 @@ import java.util.concurrent.CompletableFuture;
 public interface BrokeredRequestHandler {
 
   /**
-   * Answers one request. warden calls this and every other method of the hook's code, the returned
-   * future, the response body's publisher, subscription and batches, and the request body's subscriber,
-   * on virtual threads warden owns: the exchange's own thread and its upload thread, and short-lived threads
-   * for the discard of a late answer, a cancel whose subscription arrives on a thread warden does not own,
-   * a second body subscriber's refusal and an upload subscribed after the exchange ended, each counted
-   * against the live call limit while it runs. A cancel may also run on another exchange's thread. A throw, a null, an
-   * exceptional completion or an unusable response is answered 502, or cut after the head, and the
-   * throwable reaches no line, no response and no output stream.
+   * Answers one request. warden calls this and every other method of the hook's code, the returned future, the response body's
+   * publisher, subscription and batches, and the request body's subscriber, on virtual threads warden owns: the exchange's own thread
+   * and its upload thread, and short-lived threads for the discard of a late answer, a cancel whose subscription arrives on a thread
+   * warden does not own, a second body subscriber's refusal and an upload subscribed after the exchange ended, each counted against the
+   * live call limit while it runs. A cancel may also run on another exchange's thread. A throw, a null, an exceptional completion or an
+   * unusable response is answered 502, or cut after the head, and the throwable reaches no line, no response and no output stream. A
+   * hook that renews a credential before it sends returns {@link BrokeredResponse#answeringAfter}, so a cancel reaches what it sent.
+   * A hook that still blocks when its exchange ends otherwise than by its own answer is interrupted.
    *
    * @param request the request, whose headers still carry the payload's placeholder credential
-   * @return the response, see {@link BrokeredResponse#answering}
+   * @return the response, see {@link BrokeredResponse#answering} and {@link BrokeredResponse#answeringAfter}
    */
   CompletableFuture<BrokeredResponse> handle(BrokeredRequest request);
 

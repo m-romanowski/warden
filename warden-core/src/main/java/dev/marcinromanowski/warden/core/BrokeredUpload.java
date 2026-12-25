@@ -82,11 +82,11 @@ final class BrokeredUpload implements Flow.Publisher<ByteBuffer> {
         return;
       }
       if (step == UploadStep.REFUSED_DEMAND) {
-        exchange.inHook(() -> subscriber.onError(new IllegalArgumentException("a brokered request body takes positive demand")));
+        exchange.failUpload(() -> subscriber.onError(new IllegalArgumentException("a brokered request body takes positive demand")));
         return;
       }
       if (step == UploadStep.SETTLED) {
-        exchange.inHook(() -> subscriber.onError(new BrokeredUploadException()));
+        exchange.failUpload(() -> subscriber.onError(new BrokeredUploadException()));
         return;
       }
       if (!readOne(subscriber)) {
@@ -133,7 +133,7 @@ final class BrokeredUpload implements Flow.Publisher<ByteBuffer> {
     } else if (read.step() == UploadStep.GONE) {
       exchange.uploadGone();
     }
-    exchange.inHook(() -> subscriber.onError(new BrokeredUploadException()));
+    exchange.failUpload(() -> subscriber.onError(new BrokeredUploadException()));
     return false;
   }
 
@@ -166,7 +166,7 @@ final class BrokeredUpload implements Flow.Publisher<ByteBuffer> {
     total += copy.remaining();
     if (total > limit) {
       exchange.uploadTooLarge();
-      exchange.inHook(() -> subscriber.onError(new BrokeredUploadException()));
+      exchange.failUpload(() -> subscriber.onError(new BrokeredUploadException()));
       return false;
     }
     synchronized (signals) {

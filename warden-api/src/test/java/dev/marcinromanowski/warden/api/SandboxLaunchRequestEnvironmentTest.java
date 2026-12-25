@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -38,7 +39,18 @@ class SandboxLaunchRequestEnvironmentTest {
         .startsWith("SandboxLaunchRequest[command=[agent, run], workingDirectory=/tmp/work, environmentVariables=[], ")
         .contains("logFile=/tmp/launch.log", "filesystemRules=[]", "networkRules=" + request.networkRules(), "sandboxRoot=/tmp/workspace",
             "pathMounts=" + request.pathMounts(), "controlPlaneHint=Optional.empty", "networkAskHandler=Optional.empty")
-        .endsWith("timeouts=" + request.timeouts() + "]");
+        .endsWith("timeouts=" + request.timeouts() + ", limits=" + request.limits() + "]");
+  }
+
+  @Test
+  void textOfRequestNamesEveryComponent() {
+    SandboxLaunchRequest request = builder()
+        .build();
+
+    assertThat(Arrays.stream(SandboxLaunchRequest.class.getRecordComponents())
+        .map(component -> component.getName() + "="))
+        .allSatisfy(name -> assertThat(request.toString())
+            .contains(name));
   }
 
   @Test

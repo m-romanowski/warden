@@ -1759,10 +1759,30 @@ A `BrokeredUpstream` binds a sentinel host under `.invalid` to a hook outside th
 holds a placeholder credential and sends plain http to `http://<sentinel>` through the proxy, and the
 hook adds the real credential and answers. warden writes no credential into the sandbox. What the hook
 returns reaches the payload, so keeping a credential, and anything derived from one, out of the answer is
-the consumer's responsibility. The dispatcher is built to sit between the authority check and the
-CONNECT handler, so the authority check's 400s come first, but it is not wired into the proxy yet:
-until a launch can carry upstreams, nothing in the proxy constructs it, the assembly's list is empty and
-every request passes on as before. The rows below drive a test chain that wires it in that place.
+the consumer's responsibility.
+
+`SandboxLaunchRequestBuilder.brokeredUpstream` adds an upstream to a launch, one call for each. The list is
+empty by default, and a sentinel named twice in any spelling is refused when the request is built, before
+anything of the launch exists. Both launchers hand the list to the session's proxy, where the dispatcher sits
+between the authority check and the CONNECT handler, so the authority check's 400s come first. A binding
+belongs to its session: a second launch without it gets the refusal of an unbound name while the first one
+still runs, and the session's close cancels the hook's open answer. warden adds no network rule for the host
+the hook talks to. The caller puts `denyNetwork` for it ahead of every rule that would allow it. The proxy asks
+no client who it is, so a program outside the sandbox that reaches it uses the credential without seeing it, see
+[limits.md](limits.md#who-can-reach-a-brokered-upstream). The remedy is the hook's: make a random placeholder for
+each launch, give it to the payload as its key, and compare it before anything else, a renewal included, in
+constant time as `MessageDigest.isEqual` does. A request that does not carry it gets 403. The request's
+text names each sentinel and its routes and nothing of the hook, and no line holds a request field or a query.
+
+> `twoUpstreamsOfOneSentinelAreRefusedAtBuildInAnySpelling`, `bindingAddsNoNetworkRuleOfItsOwn`,
+> `textOfRequestNamesTheSentinelAndItsRoutesAndNothingOfTheHook`,
+> `proxyOfEachLauncherBrokersTheSentinelTheRequestBinds`,
+> `proxyOfaRequestWithoutTheBindingRefusesTheSentinelAnotherSessionBinds`,
+> `closeOfTheProxyCancelsTheOpenAnswerAndInterruptsaHookThatOutlivedItsTimeout`, and through a real launch on both
+> kernels `payloadGetsTheAnswerAndNeitherItsEnvironmentItsDirectoriesItsArgumentsNorItsHeadHoldTheHooksCredential`,
+> `bothSearchesFindTheCredentialWhereaKeptResponseFieldHandsItToThePayload`,
+> `payloadIsRefusedAnUnboundReservedNameAndaRouteTheBindingLeavesOut`,
+> `secondLaunchWithoutTheBindingDoesNotReachTheHookOfTheFirstOneStillRunning`
 
 **A name under `.invalid` never reaches a decision, an ask or a lookup.** RFC 6761 keeps the name out
 of every resolver, so warden reserves it: a bound sentinel is claimed by the dispatcher, an unbound
@@ -1848,10 +1868,20 @@ through one transition, which wakes both threads, and the exchange thread then c
 whatever answer, body or subscription it holds, bodiless answers included, with its interrupt flag
 cleared. Every decision takes the lock that claims the head and issues its write, so the head is out
 once claimed, and an upload-side 413 or 408 decided before the claim is answered with its own status.
+The answer of a decision and its line are written once that lock is released, and a timeout's on a thread
+of its own, so a diagnostics consumer that blocks on a line holds up neither the close nor the timeout of
+another exchange. A decision that ends an exchange otherwise than by the hook's answer interrupts the
+exchange thread and the upload thread, except the one that decided, so a hook that blocks is not left
+behind by a 413, a 408, a client that is gone or a subscriber that failed.
 Jetty threads, the timers and the close only decide the outcome and wake those two threads. The first
 decision wins, and only the winner writes and completes the request. A hook's throwable reaches no line, response or output stream. A
 response the hook gives after it lost is subscribed and cancelled, which ends its upstream exchange.
 
+> `interruptsaHookThatBlocksInHandleWhenItsUploadEndsTheExchange`,
+> `handsTheUploadsSubscriberItsErrorOnaThreadItsOwnDecisionDidNotInterrupt`,
+> `handsTheUploadsSubscriberItsErrorUninterruptedThoughTheCloseInterruptedItsThread`,
+> `closeReturnsWhileTheConsumerHoldsTheLineOfAnExchangeItsGapTimeoutCut`,
+> `answerTimeoutOfOneExchangePassesWhileTheConsumerHoldsTheLineOfAnother`,
 > `releasesTheLiveCallOfaHookThatKeepsItsUploadSubscriptionWithoutDemand`,
 > `cancelsTheBodyOfaBodilessAnswerWhenTheProxyClosesAtItsHead`,
 > `answers413ToAnUploadPastTheLimitThatDecidesWhileTheHeadWaitsForTheLock`,
@@ -1875,18 +1905,55 @@ and a pending read from one that stops sending, fail at the fixed connector idle
 upstream's timeouts are, so a slow reader is cut and a silent upload answered 408. The dispatcher
 keeps the idle timeout from ending an exchange that waits with nothing pending.
 
+A body that fails after the head ends the connection without the last chunk, so the client can tell the answer is
+incomplete.
+
+> `endsTheConnectionWithoutTheLastChunkWhenTheBodyFailsBehindItsFirstBatch`,
+> `endsTheConnectionWithoutTheLastChunkWhenTheBodyFailsWhileItsFirstBatchIsStillWritten`,
+> `passesEachBatchOfaSlowAnswerOnAtOnceOverLongerThanTheGapTimeout`,
+> `givesTheLiveCallBackWhenItsClientLeftBeforeTheHead`,
+> `cancelsTheBodyAndGivesTheLiveCallBackWhenItsClientLeftBetweenTwoBatches`
+
+A client that goes away before the head, once its request was read, is noticed only when the answer
+timeout passes. Until then the hook's call runs on and holds its live call.
+
 > `answers504WithinTheAnswerTimeoutCancelsTheFutureAndInterruptsaBlockedHook`,
 > `cutsaHookSilentAfterItsHeadWithinTheGapTimeout`,
 > `delivers200ToaWaitingClientPastTheConnectorIdleTimeout`,
 > `cutsaClientThatStopsReadingAtTheConnectorIdleTimeoutWithTheLineOfTheEndedConnection`,
 > `answers408ToaSilentUploadAndFailsTheHooksSubscriber`
 
+**A cancel reaches the request the hook sent, and not a renewal before it.** `BrokeredResponse.answering`
+passes a cancel on to the future of the JDK client. `BrokeredResponse.answeringAfter` takes what the request
+waits for, such as a renewed credential, and the send as two steps. Its cancel reaches the sent request, and one
+that comes before the send leaves the renewal running and sends nothing. An answer that arrives when nobody can
+take it any more, or that warden cannot frame, has its body cancelled, which ends the upstream exchange.
+
+> `answeringCompletesWithTheSentResponseAndCancelsTheSentFutureWhenCancelled`,
+> `cancelReachesTheRequestSentAfterTheRenewal`, `cancelReachesTheRequestWhoseSendWasRunningWhenItCame`,
+> `requestWhoseAnswerEndedOtherwiseWhileItsSendRanIsCancelled`,
+> `cancelBeforeTheSendLeavesTheRenewalRunningAndSendsNothingAfterIt`,
+> `discardsTheBodyOfAnAnswerThatArrivesWhileTheCancelIsOnItsWayToTheSentFuture`,
+> `discardsTheBodyOfAnAnswerWardenCannotFrame`, `cancelsTheSendThatFollowedaRenewalAfterTheAnswerTimeout`
+
 **A hook that does not end keeps its live call.** A call is live from the hook call until its exchange
 has ended and neither thread is in hook code, so a hook that swallows interrupts holds its count past
 its 504 and past the close, and new admissions stop while it does. Close ends every
-exchange in flight with `the sandbox proxy closed` and interrupts both threads.
+exchange in flight with `the sandbox proxy closed` and interrupts both threads. An exchange that opens once
+the close has begun ends the same way and never calls its hook. The close first ends every open exchange and
+then writes their answers and lines, so a consumer that blocks on one line keeps no other exchange from
+being ended.
+
+A hook, or the send of `answeringAfter`, that had passed the last look when the close or the timeout came may
+still begin. The future either returns is cancelled, and the hook is interrupted. The send runs on a thread
+warden does not own, so it is not interrupted. A future whose cancel blocks, or an
+upload subscriber whose `onError` blocks, holds its live call until it returns. The outcome says that the
+hook's answer was complete, not that the client took the last byte.
 
 > `holdsTheLiveCallCountWhileaHookSwallowsInterruptsPastIts504AndPastClose`,
+> `neverCallsTheHookOfAnExchangeThatOpensOnceTheProxyClosed`,
+> `closeEndsEveryExchangeWhileTheConsumerHoldsTheLineOfTheFirst`,
+> `interruptsAnUploadThreadTheClosePassedBeforeItWasKnown`,
 > `endsEveryInFlightExchangeWithTheClosedWordsAndLeavesOnlyHookStuckThreads`,
 > `answersAnOrdinaryRequestWhileEveryLiveCallOfaSixteenThreadProxyIsBlocked`
 
@@ -1899,6 +1966,15 @@ sections above. The decision path's ask arms and address resolution beyond the l
 test of their own, and the relay is driven end to end by the control-plane rows above. Each claim below is
 in the code with nothing failing when it stops being true.
 
+- **That no other place of the machine holds a hook's credential for the payload.** The row above searches the
+  payload's environment, the test's own root with the session's log, the arguments of every process the host
+  lists, and, from inside, the workspace, the temporary directories and warden's own directories of the session.
+  warden is never handed the credential apart from the hook's answer, so there is no other place it could write
+  it to. A test would search everything the payload may read.
+- **What a hook holds counts against no budget.** The reservation of a session covers its proxy. The
+  connections, threads and buffers a hook uses to reach its upstream are the consumer's, up to the live call
+  limit and the request body limit of each upstream. A test would compare a launch's reservation with and
+  without a bound upstream.
 - **That the SBPL clause refuses a host off this machine and a lookup through the system resolver on
   macOS.** Another loopback port and an address of this machine off loopback are held above. A test
   would need an origin off the machine, or a name server the guest's resolver sends a domain to, and

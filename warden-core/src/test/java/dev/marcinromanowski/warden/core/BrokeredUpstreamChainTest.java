@@ -47,9 +47,11 @@ import org.eclipse.jetty.http.HttpTester;
 import org.eclipse.jetty.server.LocalConnector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class BrokeredUpstreamChainTest {
 
   private static final String SENTINEL = "model.broker.invalid";
@@ -64,6 +66,7 @@ class BrokeredUpstreamChainTest {
   private final List<String> lookedUp = new CopyOnWriteArrayList<>();
 
   @AfterEach
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void close() throws Exception {
     for (AutoCloseable resource : opened.reversed()) {
       resource.close();
@@ -368,7 +371,7 @@ class BrokeredUpstreamChainTest {
           .thenApply(bytes -> {
             BatchPublisher publisher = BatchPublisher.of(slices(bytes, 64 * 1024));
             answers.add(publisher);
-            return new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), publisher);
+            return BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), publisher);
           });
     });
     BrokeredChain chain = chain(BrokeredChainSettings.of(List.of(upstream(hook)))
@@ -408,7 +411,7 @@ class BrokeredUpstreamChainTest {
           .subscribe(collector);
       collector.body()
           .thenAccept(bytes -> answer.finish(digest(bytes)));
-      return CompletableFuture.completedFuture(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), answer));
+      return CompletableFuture.completedFuture(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), answer));
     });
     BrokeredChain chain = chain(BrokeredChainSettings.of(List.of(upstream(hook)))
         .withSockets());
@@ -441,7 +444,7 @@ class BrokeredUpstreamChainTest {
     }
     BatchPublisher publisher = BatchPublisher.of(batches);
     ScriptedHook hook = new ScriptedHook(request -> CompletableFuture.completedFuture(
-        new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), publisher)));
+        BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), publisher)));
     BrokeredChain chain = askingChain(List.of(upstream(hook)));
 
     HttpTester.Response response = chain.send(post("http://" + SENTINEL + "/v1/responses"));
@@ -549,7 +552,7 @@ class BrokeredUpstreamChainTest {
       }
     });
     ScriptedHook hook = new ScriptedHook(request -> CompletableFuture.completedFuture(
-        new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
+        BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
     BrokeredChain chain = askingChain(List.of(upstream(hook)));
 
     LocalConnector.LocalEndPoint endPoint = chain.open(post("http://" + SENTINEL + "/v1/responses"));
@@ -575,7 +578,7 @@ class BrokeredUpstreamChainTest {
       request.body()
           .subscribe(collector);
       collector.body()
-          .thenRun(() -> future.complete(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
+          .thenRun(() -> future.complete(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
       return future;
     });
     BrokeredChain chain = askingChain(List.of(upstream(hook)));
@@ -696,7 +699,7 @@ class BrokeredUpstreamChainTest {
     CountDownLatch pausedAtDone = new CountDownLatch(1);
     BatchPublisher body = BatchPublisher.of("never".getBytes(StandardCharsets.UTF_8));
     ScriptedHook hook = new ScriptedHook(request -> CompletableFuture.completedFuture(
-        new BrokeredResponse(204, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
+        BrokeredResponse.of(204, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
     BrokeredChain chain = chain(BrokeredChainSettings.of(List.of(upstream(hook)))
         .withDecisionPause(state -> {
           if (state == BrokeredState.DONE) {
@@ -764,7 +767,7 @@ class BrokeredUpstreamChainTest {
     try {
       final HttpTester.Response timedOut = chain.send(post("http://" + SENTINEL + "/v1/responses"));
       final String afterTimeout = awaitReleased(chain);
-      late.complete(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), blocking));
+      late.complete(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), blocking));
       assertThat(subscribing.await(WAIT_SECONDS, TimeUnit.SECONDS))
           .isTrue();
       HttpTester.Response whileStuck = chain.send(post("http://" + SENTINEL + "/v1/next"));
@@ -803,7 +806,7 @@ class BrokeredUpstreamChainTest {
     try {
       final HttpTester.Response timedOut = chain.send(post("http://" + SENTINEL + "/v1/responses"));
       final String afterTimeout = awaitReleased(chain);
-      late.complete(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), cancelBlocks));
+      late.complete(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), cancelBlocks));
       cancelling.await(WAIT_SECONDS, TimeUnit.SECONDS);
       String stuck = awaitAlive(chain, "discard");
       HttpTester.Response whileStuck = chain.send(post("http://" + SENTINEL + "/v1/next"));
@@ -1080,6 +1083,34 @@ class BrokeredUpstreamChainTest {
   }
 
   @Test
+  void cancelsTheSendThatFollowedaRenewalAfterTheAnswerTimeout() throws Exception {
+    CompletableFuture<HttpResponse<Flow.Publisher<List<ByteBuffer>>>> sent = new CompletableFuture<>();
+    List<String> sentWith = new CopyOnWriteArrayList<>();
+    ScriptedHook hook = new ScriptedHook(request -> BrokeredResponse.answeringAfter(
+        CompletableFuture.supplyAsync(() -> MARKER),
+        token -> {
+          sentWith.add(token);
+          return sent;
+        }
+    ));
+    BrokeredChain chain = askingChain(List.of(upstream(hook)
+        .withAnswerTimeout(Duration.ofSeconds(1))));
+
+    HttpTester.Response response = chain.send(post("http://" + SENTINEL + "/v1/responses"));
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+    while (!sent.isCancelled() && System.nanoTime() - deadline < 0) {
+      Thread.sleep(5);
+    }
+
+    assertThat(response.getStatus())
+        .isEqualTo(HttpStatus.GATEWAY_TIMEOUT_504);
+    assertThat(sentWith)
+        .containsExactly(MARKER);
+    assertThat(sent)
+        .isCancelled();
+  }
+
+  @Test
   void subscribesToaLateAnswersBodyAndCancelsIt() throws Exception {
     RecordingFuture late = new RecordingFuture(false);
     BatchPublisher body = BatchPublisher.silentAfter("first".getBytes(StandardCharsets.UTF_8));
@@ -1088,7 +1119,7 @@ class BrokeredUpstreamChainTest {
         .withAnswerTimeout(Duration.ofSeconds(1))));
 
     HttpTester.Response response = chain.send(post("http://" + SENTINEL + "/v1/responses"));
-    late.complete(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
+    late.complete(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
 
     assertThat(response.getStatus())
         .isEqualTo(HttpStatus.GATEWAY_TIMEOUT_504);
@@ -1235,7 +1266,7 @@ class BrokeredUpstreamChainTest {
     BatchPublisher body = BatchPublisher.of("never".getBytes(StandardCharsets.UTF_8));
     int status = shape.equals("HEAD") ? 200 : Integer.parseInt(shape);
     ScriptedHook hook = new ScriptedHook(request -> CompletableFuture.completedFuture(
-        new BrokeredResponse(status, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
+        BrokeredResponse.of(status, HttpHeaders.of(Map.of(), (name, value) -> true), body)));
     String method = shape.equals("HEAD") ? "HEAD" : "POST";
     BrokeredChain chain = askingChain(List.of(BrokeredUpstream.sentinel(SENTINEL, hook, BrokeredRoute.exact(method, "/v1/responses"))));
 

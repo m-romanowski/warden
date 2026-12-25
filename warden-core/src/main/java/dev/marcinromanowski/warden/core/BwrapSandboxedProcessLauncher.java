@@ -403,7 +403,7 @@ final class BwrapSandboxedProcessLauncher {
     }
   }
 
-  private static SandboxProxyServer startProxy(SandboxLaunchRequest request, Path sessionDirectory, CloseDiagnostics diagnostics) {
+  static SandboxProxyServer startProxy(SandboxLaunchRequest request, Path sessionDirectory, CloseDiagnostics diagnostics) {
     Path proxySocketPath = sessionDirectory.resolve(PROXY_SOCKET_FILE_NAME);
     return SandboxProxyServer.startOnUnixSocket(
         proxySocketPath,
@@ -413,6 +413,7 @@ final class BwrapSandboxedProcessLauncher {
             .toString(),
         diagnostics,
         SandboxProxyServer.assembly(request.limits(), List::of)
+            .withBrokeredUpstreams(request.brokeredUpstreams())
     );
   }
 

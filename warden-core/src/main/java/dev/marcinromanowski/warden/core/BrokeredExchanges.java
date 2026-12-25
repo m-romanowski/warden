@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,8 +69,10 @@ final class BrokeredExchanges {
   }
 
   void closeEvery() {
+    List<Runnable> endings = new ArrayList<>();
     List.copyOf(open)
-        .forEach(BrokeredExchange::close);
+        .forEach(exchange -> exchange.close(endings::add));
+    LaunchCleanup.runEach(endings.toArray(Runnable[]::new));
   }
 
   List<Thread> aliveThreads() {

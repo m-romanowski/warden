@@ -28,6 +28,7 @@ public final class SandboxLaunchRequestBuilder {
   private Path sandboxRootPath;
   private URI controlPlaneHintUri;
   private NetworkAskHandler askHandler;
+  private final List<BrokeredUpstream> brokeredUpstreams = new ArrayList<>();
   private SandboxTimeouts sandboxTimeouts = SandboxTimeouts.defaults();
   private SandboxLimits sandboxLimits = SandboxLimits.defaults();
 
@@ -137,6 +138,18 @@ public final class SandboxLaunchRequestBuilder {
     return this;
   }
 
+  /**
+   * Adds a sentinel host the payload reaches as plain http through warden's proxy, and that a hook outside the
+   * sandbox answers, so the payload needs no real credential. Hand it
+   * {@link BrokeredUpstream#baseUri()} and a placeholder credential. warden adds no rule for the host the hook
+   * talks to: put {@link #denyNetwork} for it ahead of every rule that would allow it. The binding ends with the
+   * session.
+   */
+  public SandboxLaunchRequestBuilder brokeredUpstream(BrokeredUpstream upstream) {
+    this.brokeredUpstreams.add(Preconditions.nonNull(upstream, "upstream"));
+    return this;
+  }
+
   /** Adds an {@code ALLOW} filesystem rule for the given target and access kinds. */
   public SandboxLaunchRequestBuilder allowFilesystem(RulePath target, String reason, AccessKind... kinds) {
     return filesystemRule(FilesystemRule.allow(target, reason, kinds));
@@ -214,7 +227,7 @@ public final class SandboxLaunchRequestBuilder {
    *     sandbox root or an ancestor of it, if the name of an environment variable holds an
    *     {@code '='} or its lower case ends in {@code _proxy}, or if a name to inherit is not one
    *     letters, digits and underscores spell, is {@code PWD} or a proxy variable, or on macOS
-   *     starts with {@code DYLD_}
+   *     starts with {@code DYLD_}, or if two brokered upstreams use one sentinel
    */
   public SandboxLaunchRequest build() {
     if (terminalMode == TerminalMode.NONE && logOutputFile == null) {
@@ -238,6 +251,7 @@ public final class SandboxLaunchRequestBuilder {
         pathMounts,
         Optional.ofNullable(controlPlaneHintUri),
         Optional.ofNullable(askHandler),
+        brokeredUpstreams,
         sandboxTimeouts,
         sandboxLimits
     );

@@ -21,7 +21,9 @@ import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.HttpTester;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class BrokeredTimingTest {
 
   private static final String SENTINEL = "model.broker.invalid";
@@ -35,6 +37,7 @@ class BrokeredTimingTest {
   private final List<AutoCloseable> opened = new CopyOnWriteArrayList<>();
 
   @AfterEach
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void close() throws Exception {
     for (AutoCloseable resource : opened.reversed()) {
       resource.close();
@@ -217,7 +220,7 @@ class BrokeredTimingTest {
   }
 
   private static CompletableFuture<BrokeredResponse> answered(BatchPublisher body) {
-    return CompletableFuture.completedFuture(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
+    return CompletableFuture.completedFuture(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
   }
 
   private static String post() {

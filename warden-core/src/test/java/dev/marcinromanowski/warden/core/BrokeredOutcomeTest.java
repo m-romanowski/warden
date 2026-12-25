@@ -22,9 +22,11 @@ import org.eclipse.jetty.http.HttpTester;
 import org.eclipse.jetty.server.LocalConnector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class BrokeredOutcomeTest {
 
   private static final String SENTINEL = "model.broker.invalid";
@@ -34,6 +36,7 @@ class BrokeredOutcomeTest {
   private final List<AutoCloseable> opened = new CopyOnWriteArrayList<>();
 
   @AfterEach
+  @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void close() throws Exception {
     for (AutoCloseable resource : opened.reversed()) {
       resource.close();
@@ -60,7 +63,7 @@ class BrokeredOutcomeTest {
           .execute(() -> {
             BatchPublisher body = bodies.apply("answered".getBytes(StandardCharsets.UTF_8));
             built.put(run, body);
-            answer.complete(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
+            answer.complete(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body));
           });
       return answer;
     }, BrokeredRoute.prefix("POST", "/v1/"))
@@ -148,7 +151,7 @@ class BrokeredOutcomeTest {
     }, BrokeredRoute.exact("POST", "/v1/x"));
     BrokeredUpstream after = BrokeredUpstream.sentinel("after.broker.invalid", request -> {
       started.countDown();
-      return CompletableFuture.completedFuture(new BrokeredResponse(200, HttpHeaders.of(Map.of(), (name, value) -> true), silent));
+      return CompletableFuture.completedFuture(BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), silent));
     }, BrokeredRoute.exact("POST", "/v1/x"));
     BrokeredUpstream stuck = BrokeredUpstream.sentinel("stuck.broker.invalid", request -> {
       started.countDown();

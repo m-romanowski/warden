@@ -86,6 +86,6 @@ class SandboxLaunchRequestHostRefusalTest {
   private static SandboxLaunchRequest fromComponents(Map<String, String> environment) {
     return new SandboxLaunchRequest(List.of("agent"), null, environment, Set.of(), new File("/tmp/launch.log"), TerminalMode.NONE,
         false, Optional.empty(), List.of(), List.of(), Path.of("/tmp/workspace"), List.of(), Optional.empty(), Optional.empty(),
-        SandboxTimeouts.defaults(), SandboxLimits.defaults());
+        List.of(), SandboxTimeouts.defaults(), SandboxLimits.defaults());
   }
 }

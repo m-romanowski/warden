@@ -29,10 +29,6 @@ final class BrokeredUpstreamHandler extends Handler.Wrapper {
   private final Map<String, BrokeredLiveCalls> liveCalls;
   private final BrokeredExchanges exchanges;
 
-  BrokeredUpstreamHandler(Handler handler, ExchangeLines lines, List<BrokeredUpstream> upstreams) {
-    this(handler, lines, upstreams, BrokeredUpstreamHandler::undelayed);
-  }
-
   BrokeredUpstreamHandler(
       Handler handler,
       ExchangeLines lines,
@@ -173,10 +169,6 @@ final class BrokeredUpstreamHandler extends Handler.Wrapper {
     } catch (IllegalArgumentException unreadable) {
       return Optional.empty();
     }
-  }
-
-  private static void undelayed(BrokeredState next) {
-    Preconditions.nonNull(next, "next");
   }
 
   @Override

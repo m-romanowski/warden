@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 enum BrokeredState {
   WAITING,
+  UPLOADING,
   HEAD,
   TIMED_OUT,
   FAILED,

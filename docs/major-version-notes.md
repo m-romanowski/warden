@@ -292,3 +292,27 @@ no pidfd of it could be opened, still keeps the session when that process reads 
 wait on a slow `cancel()`. `SandboxEndScanOutcome` adds `unreadable(String, Throwable)` and `cause()`. On Linux a
 scan that throws an exception now keeps the session with the kept line for every closer, and its outcome carries the
 exception. An `Error` from the scan is still rethrown.
+
+`SandboxLaunchRequest` has a new component, `SandboxLaunchRequest.brokeredUpstreams`, between `networkAskHandler` and
+`timeouts`. Callers constructing the record directly must supply it, an empty list for none.
+`SandboxLaunchRequestBuilder.brokeredUpstream` adds one. A `BrokeredUpstream` binds a sentinel host under `.invalid`
+to a hook outside the sandbox, which adds the real credential to what the payload sends there as plain http, see
+[network-egress.md](network-egress.md#a-brokered-upstream).
+
+The names under `.invalid` are reserved, whether or not a launch binds one:
+
+- A `NetworkRule` for `invalid` or a pattern under it is refused when it is built. `*` stays allowed and no longer
+  covers these names.
+- A request to such a name that no upstream binds gets 403 from the proxy, where a caller that allowed `*` saw 502
+  after a failed lookup. A CONNECT to any such name gets 403.
+- `NetworkAskHandler` is never asked about them, and no lookup is made for them.
+
+> `refusesEveryPatternUnderTheReservedInvalidNameWhichTheProxyDecidesBeforeAnyRule`,
+> `refusesAnUnboundInvalidHostOnTheForwardPathBeforeAnyDecisionAskOrLookup`,
+> `refusesaTunnelToaBoundAndAnUnboundInvalidHostAndKeepsAnAllowedTunnel`
+
+On Linux a launch is refused when the machine's interface list names `::1` and the kernel's route lookup for it does
+not answer `LOCAL`, with "The sandbox proxy does not start, because it cannot tell this machine's own addresses from
+others (route-self-test-failed)". Before, only `127.0.0.1` was asked. A machine without `::1` launches as before.
+
+> `selfTestsTheIpv6LoopbackWhenThisMachineListsItAndRefusesUnlessItAnswersLocalOnLinux`

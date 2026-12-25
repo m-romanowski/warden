@@ -46,6 +46,9 @@ import java.util.TreeSet;
  * @param controlPlaneHint a hint URI for a control-plane endpoint the child process exposes, if
  *     any - see {@link SandboxedProcess#controlPlaneUri()} for why the resolved URI can differ
  * @param networkAskHandler resolves an unmatched egress request live, if supplied
+ * @param brokeredUpstreams the sentinel hosts under {@code .invalid} that hooks outside the sandbox answer for this
+ *     launch, each sentinel at most once. warden adds no network rule for the host a hook talks to, so deny that
+ *     host ahead of every rule that would allow it
  * @param timeouts how long the sandbox waits where it could wait forever
  * @param limits how much of the host the session's network proxy and control-plane relay may hold
  */
@@ -64,6 +67,7 @@ public record SandboxLaunchRequest(
     List<PathMount> pathMounts,
     Optional<URI> controlPlaneHint,
     Optional<NetworkAskHandler> networkAskHandler,
+    List<BrokeredUpstream> brokeredUpstreams,
     SandboxTimeouts timeouts,
     SandboxLimits limits
 ) {
@@ -97,6 +101,7 @@ public record SandboxLaunchRequest(
     pathMounts = validatedMounts(pathMounts, sandboxRoot);
     controlPlaneHint = Preconditions.nonNull(controlPlaneHint, "controlPlaneHint");
     networkAskHandler = Preconditions.nonNull(networkAskHandler, "networkAskHandler");
+    brokeredUpstreams = withDistinctSentinels(brokeredUpstreams);
     timeouts = Preconditions.nonNull(timeouts, "timeouts");
     limits = Preconditions.nonNull(limits, "limits");
   }
@@ -124,7 +129,9 @@ public record SandboxLaunchRequest(
         + ", pathMounts=" + pathMounts
         + ", controlPlaneHint=" + controlPlaneHint
         + ", networkAskHandler=" + networkAskHandler
-        + ", timeouts=" + timeouts + "]";
+        + ", brokeredUpstreams=" + brokeredUpstreams
+        + ", timeouts=" + timeouts
+        + ", limits=" + limits + "]";
   }
 
   /** Starts building a request for the given argv. */
@@ -150,6 +157,17 @@ public record SandboxLaunchRequest(
       }
     }
     return mounts;
+  }
+
+  private static List<BrokeredUpstream> withDistinctSentinels(List<BrokeredUpstream> brokeredUpstreams) {
+    List<BrokeredUpstream> upstreams = List.copyOf(Preconditions.nonNull(brokeredUpstreams, "brokeredUpstreams"));
+    Set<String> sentinels = new LinkedHashSet<>();
+    for (BrokeredUpstream upstream : upstreams) {
+      if (!sentinels.add(upstream.host())) {
+        throw new IllegalArgumentException("two brokered upstreams use sentinel " + upstream.host());
+      }
+    }
+    return upstreams;
   }
 
   static Map<String, String> normalizedEnvironment(Map<String, String> environmentVariables, boolean onMacOs) {

@@ -65,15 +65,19 @@ final class BrokeredChain implements AutoCloseable {
     Server server = settings.server();
     List<String> written = new CopyOnWriteArrayList<>();
     NetworkDecisions decisions = new NetworkDecisions(settings.rules(), settings.ask(), "broker-test");
-    ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(written::add), decisions::closedAt);
+    ExchangeLines lines = new ExchangeLines(new UnattendedDiagnostics(line -> {
+      written.add(line);
+      settings.consumer()
+          .accept(line);
+    }), decisions::closedAt);
     AddressRuleResolver lookups = new AddressRuleResolver(settings.resolver(), decisions.rules(), new UnattendedDiagnostics(written::add));
-    ProxyOwnAddress ownAddress = new ProxyOwnAddress(lines, Optional.empty());
-    SandboxForwardProxyHandler forward = new SandboxForwardProxyHandler(decisions, server.getThreadPool(), lines, lookups, ownAddress);
-    forward.setUseServerThreadPool(true);
-    SandboxConnectHandler connect = new SandboxConnectHandler(forward, decisions, lines, lookups, ownAddress, subject -> {
-    });
-    connect.setIdleTimeout(settings.idleMillis());
-    BrokeredUpstreamHandler broker = new BrokeredUpstreamHandler(connect, lines, settings.upstreams(), settings.beforeDecision());
+    ProxyAssembly assembly = ProxyAssembly.of(settings.resolver(), server)
+        .withIdleTimeoutMillis(settings.idleMillis())
+        .withBrokeredUpstreams(settings.upstreams())
+        .withBrokeredSeam(settings.beforeDecision());
+    SandboxAuthorityHandler authority = (SandboxAuthorityHandler) SandboxProxyServer.handlers(server, decisions, lines, lookups,
+        Optional.empty(), assembly, new PendingCallbacks(server.getThreadPool()));
+    BrokeredUpstreamHandler broker = (BrokeredUpstreamHandler) authority.getHandler();
     SandboxErrorHandler errors = new SandboxErrorHandler(lines);
     List<Object> errorExceptions = new CopyOnWriteArrayList<>();
     server.setErrorHandler((Request.Handler) (request, response, callback) -> {
@@ -84,7 +88,8 @@ final class BrokeredChain implements AutoCloseable {
       return errors.handle(request, response, callback);
     });
     CountedCallbacks counted = new CountedCallbacks(broker);
-    server.setHandler(new SandboxAuthorityHandler(counted, lines, new PendingCallbacks(server.getThreadPool())));
+    authority.setHandler(counted);
+    server.setHandler(authority);
     HttpConnectionFactory factory = SandboxProxyServer.connectionFactory();
     if (settings.unsafeUris()) {
       factory.getHttpConfiguration()

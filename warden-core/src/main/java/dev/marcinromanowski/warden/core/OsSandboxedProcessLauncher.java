@@ -395,6 +395,7 @@ public final class OsSandboxedProcessLauncher implements SandboxedProcessLaunche
             proxySettings.macOsUpstreamResolver())
             .withPortForAttempt(services.proxyPortForAttempt())
             .withAvoidedPorts(avoidedPorts)
+            .withBrokeredUpstreams(request.brokeredUpstreams())
     );
   }
 
