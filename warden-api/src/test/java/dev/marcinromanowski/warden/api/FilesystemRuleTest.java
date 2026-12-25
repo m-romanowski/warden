@@ -4,11 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class FilesystemRuleTest {
@@ -322,5 +327,83 @@ class FilesystemRuleTest {
     assertThat(FilesystemRule.deny(RulePath.glob("/link/*/file"), "policy", AccessKind.WRITE)
         .withTarget(RulePath.glob("/real/*/file")))
         .hasFieldOrPropertyWithValue("patternDirectories", PatternDirectories.HELD);
+  }
+
+  private static Stream<Arguments> everyDecisionKindAndPattern() {
+    List<Set<AccessKind>> kinds = List.of(Set.of(AccessKind.WRITE), Set.of(AccessKind.READ), Set.of(AccessKind.EXECUTE),
+        Set.of(AccessKind.LOCK), Set.of(AccessKind.READ, AccessKind.WRITE), Set.of(AccessKind.WRITE, AccessKind.LOCK));
+    List<String> patterns = List.of("**/*.env", "**/.name", "**/locked/**", "**/locked/inner/**", "**/lock*/inner/**", "**/locked/*/file",
+        "/w/*/locked/file", "/w/locked/*.env", "/w/locked/**", "/w/locked/file");
+    return Stream.of(Decision.values())
+        .flatMap(decision -> kinds.stream()
+            .flatMap(named -> patterns.stream()
+                .filter(pattern -> decision != Decision.ALLOW_EXCEPTION || !pattern.contains("*"))
+                .map(pattern -> Arguments.of(decision, named, pattern))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("everyDecisionKindAndPattern")
+  void theQuestionAnswersWhatLettingTheDirectoriesMoveAccepts(Decision decision, Set<AccessKind> kinds, String pattern) {
+    FilesystemRule rule = new FilesystemRule(RulePath.glob(pattern), kinds, decision, "policy");
+
+    if (rule.canLetItsDirectoriesMove()) {
+      assertThat(rule.lettingItsDirectoriesMove())
+          .hasFieldOrPropertyWithValue("patternDirectories", PatternDirectories.MOVABLE);
+    } else {
+      assertThatThrownBy(rule::lettingItsDirectoriesMove)
+          .isInstanceOf(SandboxRuleRejectedException.class);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "**/*.env,false",
+      "**/.name,false",
+      "**/locked/**,false",
+      "**/locked/inner/**,true",
+      "/w/*/locked/file,true",
+      "/w/locked/file,false"
+  })
+  void onlyWriteDenyThatNamesDirectoryAboveWhatItCoversCanLetItsDirectoriesMove(String pattern, boolean expected) {
+    assertThat(FilesystemRule.deny(RulePath.glob(pattern), "policy", AccessKind.WRITE)
+        .canLetItsDirectoriesMove())
+        .isEqualTo(expected);
+    assertThat(FilesystemRule.deny(RulePath.glob(pattern), "policy", AccessKind.READ, AccessKind.WRITE)
+        .canLetItsDirectoriesMove())
+        .isFalse();
+  }
+
+  @Test
+  void ruleWhoseDirectoriesMayMoveAlreadyCanStillLetThemMove() {
+    assertThat(FilesystemRule.deny(RulePath.glob("**/locked/file"), "policy", AccessKind.WRITE)
+        .lettingItsDirectoriesMove()
+        .canLetItsDirectoriesMove())
+        .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/w/**/file", "/w/**.pem", "w/file", "/w/[ab]", "/w/a\"b", "/w/../b", "/w/a\\"})
+  void everyShapeThatNoMachineCanCarryIsRefusedForTheRuleItself(String pattern) {
+    assertThatThrownBy(() -> FilesystemRule.denyRead(RulePath.glob(pattern), "policy"))
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.UNSUPPORTED_RULE);
+  }
+
+  @Test
+  void refusalKeepsItsPatternAndItsReasonThroughSerialization() throws Exception {
+    SandboxRuleRejectedException refusal = new SandboxRuleRejectedException("refused", "/w/file",
+        SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
+
+    assertThat(Serialized.roundTrip(refusal))
+        .hasFieldOrPropertyWithValue("message", "refused")
+        .hasFieldOrPropertyWithValue("targetPattern", "/w/file")
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
+  }
+
+  @Test
+  void refusalWithoutReasonCannotBeMade() {
+    assertThatThrownBy(() -> new SandboxRuleRejectedException("refused", "/w/file", null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessageContaining("reason");
   }
 }

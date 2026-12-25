@@ -25,6 +25,11 @@ their exact paths beside it, see [rule-model.md](rule-model.md#a-write-deny-whos
 stays and holds the directories. A record pattern over the rule needs the fifth component, and a stored rule read
 back through the constructor with five arguments needs a value for it, since `null` is refused.
 
+`SandboxRuleRejectedException` says with `reason()` why a rule, a mount or the root was refused. Its constructor needs
+that reason as a third argument, and the one with two arguments is gone. What to do about each reason stands at
+`SandboxRuleRejectedReason`. `PATH_UNRESOLVABLE` is never answered by leaving a deny out, and
+`PATH_RESOLVES_ELSEWHERE` never by passing on the resolved name unseen.
+
 > `directoryThePatternSpellsCannotBeMovedAwayFromItsDeny`,
 > `unrelatedDirectoryOfThatNameStaysWhereItIsAndOnLinuxCannotBeMade`,
 > `gitCloneBringsDirectoryOfThePinnedNameWhereItCanBeMade`

@@ -6,6 +6,7 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import dev.marcinromanowski.warden.api.TerminalMode;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -170,6 +171,19 @@ final class SeatbeltProfileGenerator {
   ) {
     Preconditions.nonNull(serviceGrants, "serviceGrants");
     Preconditions.nonNull(ownFiles, "ownFiles");
+    return expansion.generated(spellings ->
+        profileOver(spellings, proxyPort, listenPort, serviceGrants, ownFiles, socketDirectory, terminal));
+  }
+
+  private static String profileOver(
+      SpellingExpansion expansion,
+      int proxyPort,
+      Optional<Integer> listenPort,
+      SeatbeltServiceGrants serviceGrants,
+      SeatbeltFilePlace ownFiles,
+      Optional<Path> socketDirectory,
+      SeatbeltTerminal terminal
+  ) {
     List<FilesystemRule> requiredRules = expansion.all();
     requireEveryDenyMediatesSomething(requiredRules);
     final Map<Boolean, List<AncestorLock>> locks = AncestorLock.of(expansion)
@@ -337,7 +351,7 @@ final class SeatbeltProfileGenerator {
           + " a path, so the same rule enforces on Linux and vanishes on macOS. Name a kind this"
           + " platform can refuse, or guard the rule by platform. Offending rule: pattern="
           + pattern + ", reason=" + rule.reason();
-      throw new SandboxRuleRejectedException(message, pattern);
+      throw new SandboxRuleRejectedException(message, pattern, SandboxRuleRejectedReason.UNSUPPORTED_ON_THIS_PLATFORM);
     }
   }
 
@@ -536,7 +550,8 @@ final class SeatbeltProfileGenerator {
 
   private static String requireSingleLineReason(String reason) {
     if (reason.indexOf('\n') >= 0 || reason.indexOf('\r') >= 0) {
-      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason);
+      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason,
+          SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
     return reason;
   }

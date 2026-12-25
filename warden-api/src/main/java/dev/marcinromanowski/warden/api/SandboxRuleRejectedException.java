@@ -13,14 +13,16 @@ import java.io.Serial;
 public class SandboxRuleRejectedException extends SandboxEstablishmentException {
 
   @Serial
-  private static final long serialVersionUID = 1L;
+  private static final long serialVersionUID = 2L;
 
   private final String targetPattern;
+  private final SandboxRuleRejectedReason reason;
 
-  /** Creates the exception for the rule with the given pattern. */
-  public SandboxRuleRejectedException(String message, String targetPattern) {
+  /** Creates the exception for the rule with the given pattern, or for the mount or root at the given path. */
+  public SandboxRuleRejectedException(String message, String targetPattern, SandboxRuleRejectedReason reason) {
     super(message);
     this.targetPattern = targetPattern;
+    this.reason = Preconditions.nonNull(reason, "reason");
   }
 
   /**
@@ -30,5 +32,10 @@ public class SandboxRuleRejectedException extends SandboxEstablishmentException 
    */
   public String targetPattern() {
     return targetPattern;
+  }
+
+  /** Why it was refused, by what a caller can do about it. */
+  public SandboxRuleRejectedReason reason() {
+    return reason;
   }
 }

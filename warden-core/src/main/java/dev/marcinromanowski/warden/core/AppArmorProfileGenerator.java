@@ -6,6 +6,7 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
@@ -108,8 +109,19 @@ final class AppArmorProfileGenerator {
       Optional<String> stackedLabel,
       Set<Path> namespaceMountPoints
   ) {
-    final String requiredName = Preconditions.nonBlank(profileName, "profileName");
+    String requiredName = Preconditions.nonBlank(profileName, "profileName");
     Optional<BwrapSessionPaths> requiredSessionPaths = Preconditions.nonNull(sessionPaths, "sessionPaths");
+    return expansion.generated(spellings ->
+        policyOver(spellings, requiredName, requiredSessionPaths, stackedLabel, namespaceMountPoints));
+  }
+
+  private static PolicyHalves policyOver(
+      SpellingExpansion expansion,
+      String requiredName,
+      Optional<BwrapSessionPaths> requiredSessionPaths,
+      Optional<String> stackedLabel,
+      Set<Path> namespaceMountPoints
+  ) {
     List<FilesystemRule> requiredRules = expansion.all();
     requireNoAllowWardensOwnDeniesSubtractFrom(requiredRules);
     List<AncestorLock> locks = AncestorLock.of(expansion);
@@ -191,7 +203,7 @@ final class AppArmorProfileGenerator {
             + " needs one of those beside it. The names this launch already binds are: " + anchors;
       }
       String offendingRule = " Offending rule: pattern=" + pattern + ", reason=" + rule.reason();
-      throw new SandboxRuleRejectedException(refusal + offendingRule, pattern);
+      throw new SandboxRuleRejectedException(refusal + offendingRule, pattern, SandboxRuleRejectedReason.PATH_NOT_IN_THE_SANDBOX);
     }
   }
 
@@ -239,7 +251,8 @@ final class AppArmorProfileGenerator {
       for (BootstrapGrant grant : BOOTSTRAP_GRANTS) {
         Path tree = grant.treePath();
         if (spelling.startsWith(tree) || tree.startsWith(spelling)) {
-          throw new SandboxRuleRejectedException(messageForBind(what, bound, grant), bound.toString());
+          throw new SandboxRuleRejectedException(messageForBind(what, bound, grant), bound.toString(),
+              SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN);
         }
       }
     }
@@ -262,7 +275,7 @@ final class AppArmorProfileGenerator {
             + " resolves it to, which is " + resolved + ". Every clause warden writes for the mount"
             + " carries the spelling above while the kernel matches the resolved one, so a rule over"
             + " the mount would mediate neither reliably. Declare the mount as " + resolved + ".";
-        throw new SandboxRuleRejectedException(message, declared.toString());
+        throw new SandboxRuleRejectedException(message, declared.toString(), SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE);
       }
     }
   }
@@ -274,7 +287,7 @@ final class AppArmorProfileGenerator {
       String message = "The " + what + " at " + declared + " names nothing this machine can"
           + " resolve, so warden cannot tell which directory a rule over it would mediate. Create it"
           + " before the launch, or name one that exists: " + unresolvable.getMessage();
-      throw new SandboxRuleRejectedException(message, declared.toString());
+      throw new SandboxRuleRejectedException(message, declared.toString(), SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
     }
   }
 
@@ -304,7 +317,7 @@ final class AppArmorProfileGenerator {
       for (String deny : BOOTSTRAP_DENIES) {
         if (deny.equals(pattern) || matches(withoutDirectoryForm(deny), named)) {
           throw new SandboxRuleRejectedException(messageForSubtractedAllow(rule, deny), rule.target()
-              .pattern());
+              .pattern(), SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN);
         }
       }
     }
@@ -402,7 +415,8 @@ final class AppArmorProfileGenerator {
             + " plane, and warden's egress and mount behaviour are configured through network rules"
             + " and path mounts instead. Offending rule: pattern=" + pattern
             + ", kinds=" + rule.accessKinds() + ", reason=" + rule.reason(),
-        pattern
+        pattern,
+        SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN
     );
   }
 

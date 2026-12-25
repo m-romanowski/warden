@@ -121,7 +121,7 @@ class LoadedProfilesEnforcementTest {
   }
 
   private static void load(AppArmorSessionProfileNames names, Path loadedProfiles) {
-    AppArmorSessionPolicy.load(new SpellingExpansion(List.of(), List.of(), Map.of()), names, new BwrapSessionPaths(
+    AppArmorSessionPolicy.load(new SpellingExpansion(List.of(), Map.of(), Map.of()), names, new BwrapSessionPaths(
         BwrapSessionStore.SESSIONS_DIRECTORY.resolve(names.sessionId())
             .resolve("session"), false), SandboxTimeouts.defaults(), BwrapArgvGenerator.pathsThisBootstrapMountsOver(), TestHostTools.SUDO,
         loadedProfiles);

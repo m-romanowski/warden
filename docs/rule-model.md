@@ -49,10 +49,27 @@ neither platform can carry fails at the call that built it rather than at launch
 | `.` or `..` as a whole segment | both kernels canonicalise before matching, so the clause matches nothing while the file reads out at the path the caller denied. Normalising works only for a literal, since `*/../x` leaves the parent unknown |
 | a target starting with neither `/` nor `**` | AppArmor prepends the separator while SBPL reads the pattern as written, so the two name different paths, and a target with no wildcard names none on macOS |
 
+A refused rule, and a mount or a sandbox root that the launch refuses, raises `SandboxRuleRejectedException`.
+Its `reason()` says what kind it is, and `targetPattern()` names what was refused, always as the caller wrote
+it. All shapes above carry `UNSUPPORTED_RULE`. The others are found at the launch, and two of them a payload
+of an earlier session can bring about with a link in a tree it may write:
+
+- **`PATH_UNRESOLVABLE`: never answer it by leaving a deny or an ask out.** That opens what the rule closes. It comes
+  for a link loop and also for a link that leads a deny to a place warden needs.
+- **`PATH_RESOLVES_ELSEWHERE`: never answer it by resolving the path and passing the result on.** It comes for an
+  exception, a mount and the root. The payload may have chosen where the link leads, and an exception would open that
+  file against every deny.
+
+In both cases look at the path from outside the sandbox and put it right, or do not launch. No check before
+the launch replaces that, because the path can change until then.
+
 Two spellings are normalised instead, because a rule decided by how many characters a caller typed is
 one nobody can review: a run of separators is one separator, and a run of stars inside one segment is
 one `**`. `/**/**/x` is not collapsed, since it needs the depth it names.
 
+> `everyShapeThatNoMachineCanCarryIsRefusedForTheRuleItself`, `refusesTheSymbolicLinkLoop`,
+> `nameThatNoRuleCanCarryIsRefusedUnderTheRuleTheCallerWrote`,
+> `denyThatLinkTurnedToWhatWardenNeedsIsRefusedUnderTheRuleTheCallerWrote`,
 > `refusesTheConstructNeitherPolicyLanguageHas`,
 > `refusesThePatternWhereTheCallerWroteItRatherThanAtLaunch`,
 > `rejectsDoubleQuoteRatherThanClosingTheSbplStringLiteralEarly`,
@@ -169,6 +186,16 @@ but a directory above the path that is missing cannot be made by the payload, on
 fit a place that the payload is to make itself. A place that comes into being after the launch, such as a new
 checkout, has the pattern alone.
 
+A write deny over a directory, by its exact path or as its tree, also refuses `chmod` and `chown` on that
+directory. On macOS its times, extended attributes and access list are held as well. On Linux the kernel asks
+no profile about those three, and an access list changes the mode bits, so the mode can change there without
+`chmod`. Of the directories above it, Linux holds what it holds of the directory itself, while macOS holds
+only their place.
+
+So a directory that is closed by its mode is not protected by that mode: on Linux its owner opens it from
+inside with an access list. Deny the tree and not only the name, since the exact path alone leaves what is
+below it writable, and name `READ` too where the content is a secret.
+
 **A rare name, one that no ordinary work makes: deny the name itself and what is below it.**
 
 ```java
@@ -181,7 +208,8 @@ remove one, so its own content never stands at such a path, a free one included.
 directory: the first alone leaves the files in it writable, the second alone leaves a link of that name open. A
 directory above is not held, so it can be moved with everything in it, and two such places can be swapped.
 
-The choice is refused where the rule is built for:
+`canLetItsDirectoriesMove()` answers beforehand whether a rule can give the lock up. The choice is refused where
+the rule is built for:
 
 - a deny that names another kind, also beside `WRITE`. Behind a moved directory a file denied for `READ` or
   `EXTERNAL_DIRECTORY` shows what it hides, one denied for `EXECUTE` runs and one denied for `LOCK` takes its
@@ -201,6 +229,9 @@ Where another rule names the same directory without the choice, the directory st
 > `exactPathBesidePatternWhoseDirectoriesMayMoveHoldsTheFileItsPlaceAndEveryDirectoryAbove`,
 > `refusesToLetTheDirectoriesMoveWhereTheDenyNamesAnotherKind`,
 > `refusesToLetTheDirectoriesMoveWhereThePatternNamesNoneAboveWhatItCovers`,
+> `theQuestionAnswersWhatLettingTheDirectoriesMoveAccepts`,
+> `writeDeniedDirectoryAndThoseAboveKeepTheAttributesThatThisSystemMediates`,
+> `directoryClosedByItsModeIsOpenedThroughAnAccessListOnLinuxAloneAndOnlyTheTreeStillRefusesTheWrites`,
 > `anotherRuleThatNamesTheSameDirectoryStillHoldsIt`,
 > `directoryThatThePatternNamesExactlyStaysWhereTheOthersMayMove`. The rare name is the shape
 > `THE_NAME_ITSELF_AND_WHAT_IS_BELOW` of `hostNeverReadsWhatThePayloadWroteAtTheDeniedPath` and

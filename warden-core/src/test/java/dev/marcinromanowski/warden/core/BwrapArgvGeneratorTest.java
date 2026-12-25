@@ -8,6 +8,7 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,7 +93,7 @@ class BwrapArgvGeneratorTest {
   }
 
   private static List<AncestorLock> asWritten(FilesystemRule... rules) {
-    return AncestorLock.of(new SpellingExpansion(List.of(rules), List.of(), Map.of()));
+    return AncestorLock.of(new SpellingExpansion(List.of(rules), Map.of(), Map.of()));
   }
 
   @Test
@@ -187,6 +188,7 @@ class BwrapArgvGeneratorTest {
   void refusesMountsThatWouldReplaceThePrivateTemporaryFilesystem() {
     assertThatThrownBy(() -> generate(List.of(PathMount.readWrite(Path.of("/tmp")))))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("/tmp");
   }
 
@@ -240,6 +242,7 @@ class BwrapArgvGeneratorTest {
 
     assertThatThrownBy(() -> generate(List.of(mount)))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("/var/lib/warden/sessions");
   }
 
@@ -257,6 +260,7 @@ class BwrapArgvGeneratorTest {
         BRIDGE_MOUNT, COMMAND
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("sandbox root " + root);
   }
 
@@ -276,6 +280,7 @@ class BwrapArgvGeneratorTest {
             refusal -> assertThat(refusal.targetPattern())
                 .isEqualTo(root.toString())
         )
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
         .hasMessageContaining("now names " + root);
   }
 

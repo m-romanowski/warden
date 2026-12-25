@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -57,24 +58,33 @@ public record FilesystemRule(
   }
 
   private static void requireDirectoriesMayMove(RulePath target, Set<AccessKind> accessKinds, Decision decision) {
+    Optional<String> why = whyItsDirectoriesStay(target, accessKinds, decision);
+    if (why.isPresent()) {
+      throw keepingItsDirectories(why.get(), target);
+    }
+  }
+
+  private static Optional<String> whyItsDirectoriesStay(RulePath target, Set<AccessKind> accessKinds, Decision decision) {
     if (!decision.foldsIntoDeny()) {
-      throw keepingItsDirectories("only a deny holds the directories its pattern names, and this rule is an " + decision, target);
+      return Optional.of("only a deny holds the directories its pattern names, and this rule is an " + decision);
     }
     if (!accessKinds.equals(Set.of(AccessKind.WRITE))) {
-      throw keepingItsDirectories("it has to name WRITE alone, and this one names " + EnumSet.copyOf(accessKinds)
+      return Optional.of("it has to name WRITE alone, and this one names " + EnumSet.copyOf(accessKinds)
           + ". Behind a moved directory a file denied for READ or EXTERNAL_DIRECTORY shows what it hides, one denied for"
-          + " EXECUTE runs and one denied for LOCK takes its lock", target);
+          + " EXECUTE runs and one denied for LOCK takes its lock");
     }
     if (!letsSomeDirectoryMove(target)) {
-      throw keepingItsDirectories("its pattern names no directory above what it covers other than by an exact path, so"
+      return Optional.of("its pattern names no directory above what it covers other than by an exact path, so"
           + " nothing would be freed. An exact path is there to hold its place, a pattern on the filename holds no directory,"
-          + " and a pattern over the contents of one directory refuses making and moving that directory itself", target);
+          + " and a pattern over the contents of one directory refuses making and moving that directory itself");
     }
+    return Optional.empty();
   }
 
   private static SandboxRuleRejectedException keepingItsDirectories(String why, RulePath target) {
     return new SandboxRuleRejectedException("Unsupported sandbox rule: it cannot let its directories move, because " + why
-        + ". Leave out lettingItsDirectoriesMove() or PatternDirectories.MOVABLE. Pattern: " + target.pattern(), target.pattern());
+        + ". Leave out lettingItsDirectoriesMove() or PatternDirectories.MOVABLE. Pattern: " + target.pattern(), target.pattern(),
+        SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   private static boolean letsSomeDirectoryMove(RulePath target) {
@@ -105,7 +115,7 @@ public record FilesystemRule(
         + " prefix handed back the denied bytes. Holding it would mean locking every directory below"
         + " the prefix. Anchor the deny on the filename instead, as \"**/<name>\", or name the"
         + " subtree with RulePath.tree(<dir>). Pattern: " + target.pattern();
-    throw new SandboxRuleRejectedException(message, target.pattern());
+    throw new SandboxRuleRejectedException(message, target.pattern(), SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   private static boolean absorbsNamesItDoesNotCover(List<GlobToken> segment) {
@@ -152,7 +162,7 @@ public record FilesystemRule(
           + " directory at all. Anchor the deny on the filename instead, as \"**/<name>\", which"
           + " covers every depth and locks nothing, or name the directory itself with"
           + " RulePath.tree(<dir>), whose only lock is that one name. Pattern: " + target.pattern();
-      throw new SandboxRuleRejectedException(message, target.pattern());
+      throw new SandboxRuleRejectedException(message, target.pattern(), SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
   }
 
@@ -183,7 +193,7 @@ public record FilesystemRule(
         + " holds an \"a\" - so an exception names one exact path and a reviewer of the rule list"
         + " sees what each one gives back. Write one exception per path:"
         + " RulePath.literal(\"<dir>/.env.example\")";
-    throw new SandboxRuleRejectedException(message, target.pattern());
+    throw new SandboxRuleRejectedException(message, target.pattern(), SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   private static void requireRootedTarget(RulePath target) {
@@ -200,7 +210,7 @@ public record FilesystemRule(
         + " rooted anyway. A leading \"*\" or \"?\" is relative for the same reason - neither crosses"
         + " the first separator. Write the absolute path, or open with \"**/\" if the rule is meant to"
         + " match at any depth. Pattern: " + target.pattern();
-    throw new SandboxRuleRejectedException(message, target.pattern());
+    throw new SandboxRuleRejectedException(message, target.pattern(), SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   private static void requireExceptionReadsTheSameOnBothPlatforms(Set<AccessKind> kinds, RulePath target) {
@@ -213,7 +223,7 @@ public record FilesystemRule(
         + " deny it overlaps, the same rule would hand back a denied file's bytes on Linux and its"
         + " metadata alone on macOS. Name READ if the bytes are meant, or use an ordinary ALLOW if"
         + " only addressability is.";
-    throw new SandboxRuleRejectedException(message, target.pattern());
+    throw new SandboxRuleRejectedException(message, target.pattern(), SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   private static boolean isSeparator(GlobToken token) {
@@ -236,11 +246,17 @@ public record FilesystemRule(
    * directory, changed and moved back. The directories that the pattern names exactly stay held.
    *
    * <p>Only a deny that names {@link AccessKind#WRITE} alone, with a pattern that names a directory
-   * above what it covers, can give that hold up. Another rule that names the same directory still
-   * holds it.
+   * above what it covers, can give that hold up, which {@link #canLetItsDirectoriesMove()} answers.
+   * Any other rule is refused here. Another rule that names the same directory still holds it.
    */
   public FilesystemRule lettingItsDirectoriesMove() {
     return new FilesystemRule(target, accessKinds, decision, reason, PatternDirectories.MOVABLE);
+  }
+
+  /** Whether {@link #lettingItsDirectoriesMove()} accepts this rule. */
+  public boolean canLetItsDirectoriesMove() {
+    return whyItsDirectoriesStay(target, accessKinds, decision)
+        .isEmpty();
   }
 
   /**
@@ -249,7 +265,9 @@ public record FilesystemRule(
    */
   public FilesystemRule withTarget(RulePath other) {
     RulePath required = Preconditions.nonNull(other, "other");
-    boolean movable = patternDirectories == PatternDirectories.MOVABLE && letsSomeDirectoryMove(required);
+    boolean movable = patternDirectories == PatternDirectories.MOVABLE
+        && whyItsDirectoriesStay(required, accessKinds, decision)
+        .isEmpty();
     return new FilesystemRule(required, accessKinds, decision, reason, movable ? PatternDirectories.MOVABLE : PatternDirectories.HELD);
   }
 

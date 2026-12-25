@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,6 +26,7 @@ class AppArmorDeclaredMountBoundaryTest {
         List.of(PathMount.readOnly(base.resolve("link")))
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
         .hasMessageContaining(real.toString());
   }
 
@@ -36,6 +38,7 @@ class AppArmorDeclaredMountBoundaryTest {
         List.of(PathMount.readWrite(base.resolve("absent")))
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
         .hasMessageContaining("names nothing this machine can resolve");
   }
 
@@ -58,6 +61,7 @@ class AppArmorDeclaredMountBoundaryTest {
         base.resolve("absent"), List.of()
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
         .hasMessageContaining("sandbox root at");
   }
 
@@ -81,6 +85,7 @@ class AppArmorDeclaredMountBoundaryTest {
 
     assertThatThrownBy(() -> BindSpellings.of(root, Path.of("/usr/lib")))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
         .hasMessageContaining("/usr/lib");
     assertThatThrownBy(() -> BindSpellings.of(root, root))
         .isInstanceOf(SandboxRuleRejectedException.class);
@@ -107,6 +112,7 @@ class AppArmorDeclaredMountBoundaryTest {
         base.resolve("root"), "sandbox root", store
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("would expose " + store);
   }
 
@@ -146,6 +152,7 @@ class AppArmorDeclaredMountBoundaryTest {
         base.resolve("root"), "sandbox root"
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("/dev");
   }
 

@@ -70,6 +70,26 @@ final class DirectCalls {
           }
         } elsif ($operation eq "CHMOD") {
           $done = chmod(0700, $first);
+        } elsif ($operation eq "CHANGE_TIMES") {
+          $done = utime(1000000000, 1000000000, $first);
+        } elsif ($operation eq "SET_ATTRIBUTE") {
+          my ($name, $value) = ("user.warden-row", "set");
+          my $setxattr = $^O eq "darwin" ? 236 : $Config{archname} =~ /aarch64/ ? 5 : 188;
+          $done = syscall($setxattr, $first, $name, $value, 3, 0, 0) == 0;
+        } elsif ($operation eq "CHOWN_TO_ITS_OWNER") {
+          $done = chown((stat($first))[4], -1, $first);
+        } elsif ($operation eq "SET_ACCESS_LIST") {
+          if ($^O eq "darwin") {
+            my ($chmodExtended, $unchanged, $everyone) = (282, -101, pack("H32", "ABCDEFABCDEFABCDEFABCDEF0000000C"));
+            my ($permit, $listAddFileSearchAddDirectory) = (1, 0x2 | 0x4 | 0x8 | 0x20);
+            my $list = pack("L x16 x16 L L", 0x012cc16d, 1, 0) . $everyone . pack("L L", $permit, $listAddFileSearchAddDirectory);
+            $done = syscall($chmodExtended, $first, $unchanged, $unchanged, -1, $list) == 0;
+          } else {
+            my $setxattr = $Config{archname} =~ /aarch64/ ? 5 : 188;
+            my $ownerAlone = pack("VvvVvvVvvV", 2, 1, 7, 0xffffffff, 4, 0, 0xffffffff, 32, 0, 0xffffffff);
+            my $name = "system.posix_acl_access";
+            $done = syscall($setxattr, $first, $name, $ownerAlone, length($ownerAlone), 0, 0) == 0;
+          }
         } elsif ($operation eq "LINK") {
           $done = link($first, $second);
         } elsif ($operation eq "SYMLINK") {

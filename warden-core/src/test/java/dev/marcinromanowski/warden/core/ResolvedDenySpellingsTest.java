@@ -10,6 +10,7 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.PatternDirectories;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -115,6 +116,7 @@ class ResolvedDenySpellingsTest {
 
     assertThatCode(() -> patternsOf(denyRead(RulePath.tree(base.resolve("climb")))))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
         .hasMessageContaining("filesystem root");
   }
 
@@ -174,6 +176,7 @@ class ResolvedDenySpellingsTest {
 
     assertThatCode(() -> patternsOf(exception))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
         .hasMessageContaining(real + "/secret.txt");
   }
 
@@ -204,6 +207,7 @@ class ResolvedDenySpellingsTest {
     try {
       assertThatCode(() -> patternsOf(denyRead(RulePath.literal(outer.resolve("link/secret.txt")))))
           .isInstanceOf(SandboxRuleRejectedException.class)
+          .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
           .hasMessageContaining("will not resolve");
     } finally {
       Files.setPosixFilePermissions(outer, PosixFilePermissions.fromString("rwx------"));
@@ -372,6 +376,7 @@ class ResolvedDenySpellingsTest {
 
     assertThatCode(() -> patternsOf(denyRead(RulePath.literal(base.resolve("hop60")))))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
         .hasMessageContaining("symbolic links to follow");
   }
 
@@ -383,7 +388,8 @@ class ResolvedDenySpellingsTest {
     Files.createSymbolicLink(base.resolve("there"), base.resolve("here"));
 
     assertThatCode(() -> patternsOf(denyRead(RulePath.tree(base.resolve("here")))))
-        .isInstanceOf(SandboxRuleRejectedException.class);
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
   }
 
   @Test
@@ -415,6 +421,22 @@ class ResolvedDenySpellingsTest {
             .startsWith(real.toString()))
         .extracting(FilesystemRule::patternDirectories)
         .containsExactly(PatternDirectories.MOVABLE, PatternDirectories.HELD);
+  }
+
+  @Test
+  void nameThatNoRuleCanCarryIsRefusedUnderTheRuleTheCallerWrote(@TempDir Path raw) throws IOException {
+    Path base = raw.toRealPath();
+    Path quoted = Files.createDirectory(base.resolve("quo\"ted"));
+    Files.createSymbolicLink(base.resolve("link"), quoted);
+    RulePath written = RulePath.literal(base.resolve("link/secret.txt"));
+
+    assertThatCode(() -> patternsOf(denyRead(written)))
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
+        .hasFieldOrPropertyWithValue("targetPattern", written.pattern())
+        .hasMessageContaining("a name no rule can carry")
+        .hasMessageContaining("a double quote")
+        .hasCauseInstanceOf(SandboxRuleRejectedException.class);
   }
 
   private static List<String> patternsOf(FilesystemRule rule, Set<Path> kept) {
@@ -465,6 +487,7 @@ class ResolvedDenySpellingsTest {
         List.of(throughTheLink), Set.of(base)
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
         .hasMessageContaining("calls it " + real.resolve("pub.txt") + ", which is the spelling to write");
     assertThatCode(() -> everySpellingTheKernelMayPresent(
         List.of(throughTheLink), Set.of(Path.of("/usr/share"))

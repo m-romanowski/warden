@@ -9,6 +9,7 @@ import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -384,6 +385,7 @@ class SeatbeltProfileGeneratorTest {
 
     assertThatCode(() -> generate(List.of(unlockable)))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.UNSUPPORTED_ON_THIS_PLATFORM)
         .hasMessageContaining("cannot mediate");
   }
 
@@ -449,7 +451,8 @@ class SeatbeltProfileGeneratorTest {
     List<FilesystemRule> filesystemRules = List.of(ruleWithNewlineInReason);
 
     assertThatThrownBy(() -> generate(filesystemRules))
-        .isInstanceOf(SandboxRuleRejectedException.class);
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   @Test
@@ -620,6 +623,7 @@ class SeatbeltProfileGeneratorTest {
 
     assertThatThrownBy(() -> generate(List.of(throughTheLink)))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE)
         .hasMessageContaining(real.resolve("pub.txt") + ", which is the spelling to write")
         .hasMessageNotContaining("pid 2")
         .hasMessageNotContaining("binds nothing over");

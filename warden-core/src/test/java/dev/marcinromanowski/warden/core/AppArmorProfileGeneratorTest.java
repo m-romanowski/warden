@@ -10,6 +10,9 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -23,6 +26,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -314,6 +318,45 @@ class AppArmorProfileGeneratorTest {
         .doesNotContain("control.sock");
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void denyThatLinkTurnedToWhatWardenNeedsIsRefusedUnderTheRuleTheCallerWrote(boolean anotherRuleOverTheSamePlace, @TempDir Path raw)
+      throws IOException {
+    Path base = raw.toRealPath();
+    Path needed = Files.createDirectories(base.resolve("needed/session"));
+    Path link = Files.createSymbolicLink(base.resolve("cache"), base.resolve("needed"));
+    RulePath written = RulePath.tree(link);
+    List<FilesystemRule> rules = new ArrayList<>(List.of(rule(Set.of(AccessKind.WRITE), written, Decision.DENY)));
+    if (anotherRuleOverTheSamePlace) {
+      rules.add(rule(Set.of(AccessKind.READ), RulePath.tree(base.resolve("needed")), Decision.ALLOW));
+    }
+
+    assertThatThrownBy(() -> AppArmorProfileGenerator.generate(PROFILE_NAME, rules, Optional.of(new BwrapSessionPaths(needed, true)),
+        Optional.empty(), BwrapArgvGenerator.pathsThisBootstrapMountsOver()))
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_UNRESOLVABLE)
+        .hasFieldOrPropertyWithValue("targetPattern", written.pattern())
+        .hasMessageContaining("look at the path before changing the rule")
+        .cause()
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN);
+  }
+
+  @Test
+  void denyThatTheCallerWroteOverWhatWardenNeedsStaysTakenByWardenBesideLink(@TempDir Path raw) throws IOException {
+    Path base = raw.toRealPath();
+    Path needed = Files.createDirectories(base.resolve("needed/session"));
+    Path link = Files.createSymbolicLink(base.resolve("cache"), base.resolve("needed"));
+    RulePath written = RulePath.tree(base.resolve("needed"));
+
+    assertThatThrownBy(() -> AppArmorProfileGenerator.generate(PROFILE_NAME, List.of(
+        rule(Set.of(AccessKind.WRITE), RulePath.tree(link), Decision.DENY),
+        rule(Set.of(AccessKind.WRITE), written, Decision.DENY)
+    ), Optional.of(new BwrapSessionPaths(needed, true)), Optional.empty(), BwrapArgvGenerator.pathsThisBootstrapMountsOver()))
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
+        .hasFieldOrPropertyWithValue("targetPattern", written.pattern());
+  }
+
   @Test
   void refusesTheCallerDenyThatCoversWhatWardenItselfNeeds() {
     assertThatThrownBy(() -> AppArmorProfileGenerator.generate(
@@ -324,6 +367,7 @@ class AppArmorProfileGeneratorTest {
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("**/tmp/**")
         .hasMessageContaining("/tmp/warden-session-xyz/target-shell");
   }
@@ -542,6 +586,7 @@ class AppArmorProfileGeneratorTest {
         BwrapArgvGenerator.pathsThisBootstrapMountsOver()
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("ALLOW_EXCEPTION");
   }
 
@@ -757,7 +802,8 @@ class AppArmorProfileGeneratorTest {
     List<FilesystemRule> filesystemRules = List.of(ruleWithNewlineInReason);
 
     assertThatThrownBy(() -> generate(filesystemRules))
-        .isInstanceOf(SandboxRuleRejectedException.class);
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   @ParameterizedTest
@@ -918,6 +964,7 @@ class AppArmorProfileGeneratorTest {
         Path.of(SOMEWHERE_NO_CLAUSE_GRANTS), Path.of(SOMEWHERE_NO_CLAUSE_GRANTS), List.of(PathMount.readWrite(Path.of(destination)))
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("path mount at " + destination);
   }
 
@@ -930,6 +977,7 @@ class AppArmorProfileGeneratorTest {
         Path.of(root), asThisMachineNamesIt(Path.of(root)), List.of()
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("sandbox root at " + root);
   }
 
@@ -984,6 +1032,7 @@ class AppArmorProfileGeneratorTest {
 
     assertThatThrownBy(() -> generate(List.of(allow)))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining(".Private");
   }
 
@@ -1208,6 +1257,7 @@ class AppArmorProfileGeneratorTest {
         .contains("priority=1 allow /workspace/.env.example r,");
     assertThatThrownBy(() -> bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(outside, denyTheGlob)))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_NOT_IN_THE_SANDBOX)
         .hasMessageContaining("the namespace puts nothing at")
         .hasMessageContaining("/elsewhere/helper");
   }
@@ -1282,6 +1332,7 @@ class AppArmorProfileGeneratorTest {
         denyTheNode
     )))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_NOT_IN_THE_SANDBOX)
         .hasMessageContaining("at that name inside the sandbox is the kernel's");
     assertThatThrownBy(() -> bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(
         rule(Set.of(AccessKind.READ), RulePath.literal(emptied), Decision.ALLOW_EXCEPTION), denyTheNode
@@ -1338,6 +1389,7 @@ class AppArmorProfileGeneratorTest {
 
     assertThatThrownBy(() -> bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(elsewhereWritable, denyTheGlob, carved)))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_NOT_IN_THE_SANDBOX)
         .hasMessageContaining("no ALLOW of yours names with WRITE");
     assertThat(bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(scratchWritable, denyTheGlob, carved)))
         .contains("priority=1 allow " + inScratch + " r,");
@@ -1565,6 +1617,7 @@ class AppArmorProfileGeneratorTest {
           behindBothKindsOfRuleTheGuardHasToScanPast(carved.orElseThrow())
       ))
           .isInstanceOf(SandboxRuleRejectedException.class)
+          .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
           .hasMessageContaining("EXECUTE there runs whatever bytes end up at that name")
           .hasMessageContaining("keep it outside this region and grant it {READ, EXECUTE} with an"
               + " ordinary ALLOW")
@@ -1589,6 +1642,7 @@ class AppArmorProfileGeneratorTest {
         behindBothKindsOfRuleTheGuardHasToScanPast(granted.orElseThrow())
     ))
         .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasFieldOrPropertyWithValue("reason", SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN)
         .hasMessageContaining("A deny beats an allow over the same path")
         .hasMessageContaining("Name a path outside it")
         .hasMessageContaining("to a directory the confined process can create");

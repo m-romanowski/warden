@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -29,7 +30,7 @@ final class BindSpellings {
     if (!resolvedNow.equals(resolved)) {
       String message = declared + " was resolved to " + resolved + " for this launch and now names "
           + resolvedNow + ", so a check or a bind would read a name this machine disagrees with";
-      throw new SandboxRuleRejectedException(message, declared.toString());
+      throw new SandboxRuleRejectedException(message, declared.toString(), SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE);
     }
   }
 

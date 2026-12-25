@@ -16,5 +16,9 @@ enum DirectOperation {
   MOVE_MOUNT,
   LIST,
   CHMOD,
+  CHANGE_TIMES,
+  SET_ATTRIBUTE,
+  CHOWN_TO_ITS_OWNER,
+  SET_ACCESS_LIST,
   MKDIR
 }

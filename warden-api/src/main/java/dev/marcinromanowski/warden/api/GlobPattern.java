@@ -72,7 +72,7 @@ final class GlobPattern {
         + " way names a path no process can open and enforces nothing - a deny spelled with a"
         + " relative path segment is silently absent rather than refused. No filename can be \".\" or"
         + " \"..\", so write the path those segments resolve to. Pattern: " + pattern;
-    throw new SandboxRuleRejectedException(message, pattern);
+    throw new SandboxRuleRejectedException(message, pattern, SandboxRuleRejectedReason.UNSUPPORTED_RULE);
   }
 
   private static boolean isDots(List<GlobToken> segment, int count) {
@@ -104,7 +104,7 @@ final class GlobPattern {
       String message = "Unsupported sandbox rule pattern: it ends in a backslash with nothing to"
           + " escape. A backslash makes the next character literal, so a trailing one names no path."
           + " Write \"\\\\\" for a path whose real name ends in a backslash. Pattern: " + pattern;
-      throw new SandboxRuleRejectedException(message, pattern);
+      throw new SandboxRuleRejectedException(message, pattern, SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
     int codePoint = pattern.codePointAt(index);
     requireCarryable(codePoint, pattern);
@@ -120,12 +120,12 @@ final class GlobPattern {
           + " containing one cannot be expressed there at all. Refused on Linux as well, where it"
           + " could be expressed, so that one rule list does not mean two different policies."
           + " Pattern: " + pattern;
-      throw new SandboxRuleRejectedException(message, pattern);
+      throw new SandboxRuleRejectedException(message, pattern, SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
     if (codePoint == UNSUPPORTED_NUL) {
       String message = "Unsupported character in sandbox rule pattern: a NUL byte. No filesystem"
           + " path can contain one, so this pattern names nothing. Pattern: " + pattern;
-      throw new SandboxRuleRejectedException(message, pattern);
+      throw new SandboxRuleRejectedException(message, pattern, SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
   }
 
@@ -136,7 +136,8 @@ final class GlobPattern {
             + " a rule that matches a filename spelled that way and nothing else - a deny written"
             + " like that enforces nothing. Write one rule per alternative, or escape the character"
             + " as \"\\" + construct + "\" if a real path holds it. Pattern: " + pattern,
-        pattern
+        pattern,
+        SandboxRuleRejectedReason.UNSUPPORTED_RULE
     );
   }
 }

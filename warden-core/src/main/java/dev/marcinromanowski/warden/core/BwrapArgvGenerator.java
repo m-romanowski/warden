@@ -4,6 +4,7 @@ import dev.marcinromanowski.warden.api.MountAccess;
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -313,7 +314,7 @@ final class BwrapArgvGenerator {
       String message = "sandbox root " + declared + " was resolved to " + resolved
           + " for this launch and now names " + resolvedNow
           + ", so the directory about to be bound is not the one every check was made against";
-      throw new SandboxRuleRejectedException(message, declared.toString());
+      throw new SandboxRuleRejectedException(message, declared.toString(), SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE);
     }
   }
 
@@ -338,7 +339,8 @@ final class BwrapArgvGenerator {
         for (Path reservedSpelling : BindSpellings.reachedBy(reserved)) {
           if (reservedSpelling.startsWith(spelling)) {
             throw new SandboxRuleRejectedException(
-                what + " " + bound + " would replace the sandbox's own " + reserved, bound.toString()
+                what + " " + bound + " would replace the sandbox's own " + reserved, bound.toString(),
+                SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN
             );
           }
         }
@@ -347,7 +349,7 @@ final class BwrapArgvGenerator {
         if (spelling.startsWith(storeSpelling) || storeSpelling.startsWith(spelling)) {
           String message = what + " " + bound + " would expose " + store
               + ", which holds every session's own target binary, bridge script and sockets";
-          throw new SandboxRuleRejectedException(message, bound.toString());
+          throw new SandboxRuleRejectedException(message, bound.toString(), SandboxRuleRejectedReason.PATH_TAKEN_BY_WARDEN);
         }
       }
     }

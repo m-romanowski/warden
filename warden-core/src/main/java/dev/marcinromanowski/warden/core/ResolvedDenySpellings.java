@@ -7,6 +7,7 @@ import dev.marcinromanowski.warden.api.GlobToken;
 import dev.marcinromanowski.warden.api.GlobWildcard;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -51,7 +52,7 @@ final class ResolvedDenySpellings {
       Set<Path> namesTheNamespaceKeeps,
       boolean theLaunchHasItsOwnNamespace
   ) {
-    List<FilesystemRule> derived = new ArrayList<>();
+    Map<FilesystemRule, FilesystemRule> derived = new LinkedHashMap<>();
     Map<RulePath, FilesystemRule> otherSpellingsOfExceptions = new LinkedHashMap<>();
     Set<List<Object>> alreadyMediated = new HashSet<>();
     for (FilesystemRule rule : rules) {
@@ -71,14 +72,19 @@ final class ResolvedDenySpellings {
         for (RulePath form : canonicalForms(rule, namesTheNamespaceKeeps)) {
           FilesystemRule overTheForm = rule.withTarget(form);
           if (alreadyMediated.add(effectOf(overTheForm))) {
-            derived.add(overTheForm);
+            derived.put(overTheForm, rule);
           }
         }
       } catch (UnresolvableTarget undecidable) {
         throw refusingWhatCannotBeResolved(rule, undecidable);
+      } catch (SandboxRuleRejectedException refused) {
+        String written = rule.target()
+            .pattern();
+        throw written.equals(refused.targetPattern()) ? refused : SpellingExpansion.refusedUnder(written, refused);
       }
     }
-    return new SpellingExpansion(List.copyOf(rules), List.copyOf(derived), Collections.unmodifiableMap(otherSpellingsOfExceptions));
+    return new SpellingExpansion(List.copyOf(rules), Collections.unmodifiableMap(derived),
+        Collections.unmodifiableMap(otherSpellingsOfExceptions));
   }
 
   private static void requireTheExceptionIsSpelledCanonically(
@@ -102,7 +108,7 @@ final class ResolvedDenySpellings {
         + whatToWriteInstead(resolved, kept, theLaunchHasItsOwnNamespace) + " Offending rule: pattern="
         + pattern + ", reason="
         + rule.reason();
-    throw new SandboxRuleRejectedException(refusal, pattern);
+    throw new SandboxRuleRejectedException(refusal, pattern, SandboxRuleRejectedReason.PATH_RESOLVES_ELSEWHERE);
   }
 
   private static String whatToWriteInstead(Path resolved, Set<Path> kept, boolean theLaunchHasItsOwnNamespace) {
@@ -406,7 +412,7 @@ final class ResolvedDenySpellings {
         + " sits inside the sandbox root, the confined process is who wrote it, so the rule may be"
         + " sound and the workspace tampered with. Offending rule: pattern="
         + pattern + ", reason=" + rule.reason();
-    throw new SandboxRuleRejectedException(refusal, pattern);
+    throw new SandboxRuleRejectedException(refusal, pattern, SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
   }
 
   private static SandboxRuleRejectedException refusingWhatCannotBeResolved(
@@ -424,7 +430,7 @@ final class ResolvedDenySpellings {
         + " own to write, so check whether the workspace was tampered with before changing the"
         + " rule. Offending rule: pattern=" + pattern + ", reason="
         + rule.reason();
-    return new SandboxRuleRejectedException(refusal, pattern);
+    return new SandboxRuleRejectedException(refusal, pattern, SandboxRuleRejectedReason.PATH_UNRESOLVABLE);
   }
 
   static Path asTheKernelNamesIt(Path path) {

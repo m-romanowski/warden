@@ -402,7 +402,7 @@ class ExceptionAncestorProfileTest {
     SpellingExpansion expansion = new SpellingExpansion(List.of(
         FilesystemRule.exception(RulePath.literal(directory), "upper", AccessKind.READ),
         FilesystemRule.exception(RulePath.literal(directory + "/x/.env"), "lower", AccessKind.READ)
-    ), List.of(), Map.of());
+    ), Map.of(), Map.of());
 
     assertThat(inTheNamespace(expansion, Path.of("/home/agent/ws"), List.of()))
         .singleElement()

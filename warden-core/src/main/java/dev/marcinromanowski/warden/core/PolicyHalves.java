@@ -1,6 +1,7 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
+import dev.marcinromanowski.warden.api.SandboxRuleRejectedReason;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -85,15 +86,17 @@ final class PolicyHalves {
 
   private static String inert(String reason) {
     if (reason.indexOf('\n') >= 0 || reason.indexOf('\r') >= 0) {
-      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason);
+      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a line break: " + reason, reason,
+          SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
     if (reason.indexOf('{') >= 0 || reason.indexOf('}') >= 0) {
-      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a brace: " + reason, reason);
+      throw new SandboxRuleRejectedException("Sandbox rule reason must not contain a brace: " + reason, reason,
+          SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
     if (reason.contains(INCLUDE_KEYWORD)) {
       String message = "Sandbox rule reason must not contain \"" + INCLUDE_KEYWORD + "\", which AppArmor"
           + " honours inside a comment: " + reason;
-      throw new SandboxRuleRejectedException(message, reason);
+      throw new SandboxRuleRejectedException(message, reason, SandboxRuleRejectedReason.UNSUPPORTED_RULE);
     }
     return reason;
   }
