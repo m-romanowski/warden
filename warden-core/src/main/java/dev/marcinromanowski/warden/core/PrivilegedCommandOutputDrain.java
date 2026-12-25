@@ -31,12 +31,7 @@ record PrivilegedCommandOutputDrain(Thread thread, AtomicReference<String> captu
   }
 
   String await(Duration timeout) {
-    try {
-      thread.join(timeout);
-    } catch (InterruptedException e) {
-      Thread.currentThread()
-          .interrupt();
-    }
+    ThreadJoin.endedWithinThroughInterrupts(thread, timeout);
     return captured.get();
   }
 

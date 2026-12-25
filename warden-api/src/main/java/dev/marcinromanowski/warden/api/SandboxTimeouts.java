@@ -14,7 +14,8 @@ import java.util.Optional;
  *     each check adds the time since the last one, but at most an eighth of this timeout and at most 250 ms, so a stop
  *     of the JVM costs at most that much of it. It is at least {@link #MINIMUM_PRIVILEGED_COMMAND}
  * @param privilegedOutputDrain how long to keep collecting a killed helper's output after it has
- *     exited, so a failure still carries what the helper said
+ *     exited, so a failure still carries what the helper said, and then how long to wait for the rest of
+ *     its input to be taken
  * @param gracefulShutdown how long a sandboxed process is given to exit on its own before it is
  *     killed
  * @param controlPlaneRelayDrain how long the control-plane relay waits for its other pump to

@@ -9,15 +9,21 @@ final class AnsweringProcess extends ProcessDouble {
 
   private final int code;
   private final String output;
+  private final OutputStream input;
 
   AnsweringProcess(int code, String output) {
+    this(code, output, OutputStream.nullOutputStream());
+  }
+
+  AnsweringProcess(int code, String output, OutputStream input) {
     this.code = code;
     this.output = output;
+    this.input = input;
   }
 
   @Override
   public OutputStream getOutputStream() {
-    return OutputStream.nullOutputStream();
+    return input;
   }
 
   @Override

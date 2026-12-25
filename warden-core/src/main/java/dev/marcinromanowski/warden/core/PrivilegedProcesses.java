@@ -3,11 +3,11 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
@@ -49,12 +49,18 @@ final class PrivilegedProcesses {
         .toString());
     withSudo.add(NON_INTERACTIVE);
     withSudo.addAll(Preconditions.nonNull(command, "command"));
+    Preconditions.nonNull(standardInput, "standardInput");
     Process process = starter.apply(withSudo);
     PrivilegedCommandOutputDrain drain = PrivilegedCommandOutputDrain.start(process);
-    writeInput(process, Preconditions.nonNull(standardInput, "standardInput"));
+    PrivilegedCommandInput input = PrivilegedCommandInput.start(process, standardInput);
     int exitCode = awaitExitThroughInterrupts(process, withSudo, timeouts.privilegedCommand());
     String output = drain.await(timeouts.privilegedOutputDrain());
-    return new PrivilegedExit(withSudo, exitCode, output);
+    Optional<IOException> brokenInput = input.brokenAfter(timeouts.privilegedOutputDrain());
+    if (exitCode == 0 && brokenInput.isPresent()) {
+      throw new SandboxEstablishmentException("Privileged command ended with 0 without taking its whole input: " + withSudo
+          + " output: " + output, brokenInput.get());
+    }
+    return new PrivilegedExit(withSudo, exitCode, output, brokenInput);
   }
 
   static void requireSuccess(PrivilegedExit exit) {
@@ -71,14 +77,6 @@ final class PrivilegedProcesses {
           .start();
     } catch (IOException e) {
       throw new SandboxEstablishmentException("Failed to start privileged command: " + command, e);
-    }
-  }
-
-  private static void writeInput(Process process, String standardInput) {
-    try (var sink = process.getOutputStream()) {
-      sink.write(standardInput.getBytes(StandardCharsets.UTF_8));
-    } catch (IOException e) {
-      throw new SandboxEstablishmentException("Failed to hand the privileged command its input", e);
     }
   }
 
@@ -99,7 +97,8 @@ final class PrivilegedProcesses {
 
   private static int exitValueOrTimedOut(Process process, List<String> command, ExitWaitOutcome outcome) {
     if (outcome != ExitWaitOutcome.EXITED) {
-      process.destroyForcibly();
+      process.toHandle()
+          .destroyForcibly();
       throw new PrivilegedOutcomeUnknownException("Privileged command timed out: " + command);
     }
     return process.exitValue();

@@ -65,6 +65,12 @@ final class StoppedDuringItsWaitProcess extends ProcessDouble {
   }
 
   @Override
+  protected boolean handleKilled() {
+    alive = false;
+    return true;
+  }
+
+  @Override
   public OutputStream getOutputStream() {
     return OutputStream.nullOutputStream();
   }

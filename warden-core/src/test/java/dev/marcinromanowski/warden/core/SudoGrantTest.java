@@ -8,11 +8,13 @@ import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
 import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -106,6 +108,24 @@ class SudoGrantTest {
   }
 
   @Test
+  void sudoThatRefusesAndEndsBeforeThePolicyIsWrittenIsStillTheMissingGrant() throws IOException {
+    OutputStream ofAnEndedCommand = OutputStream.nullOutputStream();
+    ofAnEndedCommand.close();
+    AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of("0".repeat(32));
+
+    Throwable thrown = catchThrowable(() -> AppArmorSessionPolicy.handOver("body", names, QUICK, SUDO, LoadedProfiles.ON_THIS_HOST,
+        command -> new AnsweringProcess(1, "sudo: a password is required", ofAnEndedCommand)));
+
+    assertThat(thrown)
+        .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> assertThat(notReady.reason())
+            .isEqualTo(SandboxHostNotReadyReason.SUDO_GRANT_MISSING));
+    assertThat(thrown.getCause()
+        .getSuppressed())
+        .singleElement()
+        .isInstanceOf(IOException.class);
+  }
+
+  @Test
   void loadThatPassedOrFailedWithAnotherExitAsksSudoNothing() {
     SudoGrant.requireLoaded(load(0), SUDO, QUICK, answering(1, "sudo: a password is required"));
     Throwable refused = catchThrowable(() -> SudoGrant.requireLoaded(load(73), SUDO, QUICK,
@@ -119,7 +139,7 @@ class SudoGrantTest {
   }
 
   private static PrivilegedExit load(int code) {
-    return new PrivilegedExit(List.of(SUDO.toString(), "-n", "load"), code, "output of the load");
+    return new PrivilegedExit(List.of(SUDO.toString(), "-n", "load"), code, "output of the load", Optional.empty());
   }
 
   private Function<List<String>, Process> answering(int code, String output) {

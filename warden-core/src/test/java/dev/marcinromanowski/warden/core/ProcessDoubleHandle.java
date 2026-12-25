@@ -10,10 +10,12 @@ final class ProcessDoubleHandle implements ProcessHandle {
 
   private final LongSupplier pid;
   private final BooleanSupplier alive;
+  private final BooleanSupplier killed;
 
-  ProcessDoubleHandle(LongSupplier pid, BooleanSupplier alive) {
+  ProcessDoubleHandle(LongSupplier pid, BooleanSupplier alive, BooleanSupplier killed) {
     this.pid = pid;
     this.alive = alive;
+    this.killed = killed;
   }
 
   @Override
@@ -63,7 +65,7 @@ final class ProcessDoubleHandle implements ProcessHandle {
 
   @Override
   public boolean destroyForcibly() {
-    throw unanswered();
+    return killed.getAsBoolean();
   }
 
   @Override
@@ -71,7 +73,7 @@ final class ProcessDoubleHandle implements ProcessHandle {
     return Long.compare(pid(), other.pid());
   }
 
-  private static UnsupportedOperationException unanswered() {
-    return new UnsupportedOperationException("the handle of a process double answers only its pid and liveness");
+  static UnsupportedOperationException unanswered() {
+    return new UnsupportedOperationException("a process double's handle answers only pid, liveness and an overridden kill");
   }
 }

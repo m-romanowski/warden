@@ -3,6 +3,8 @@ package dev.marcinromanowski.warden.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
 import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
@@ -18,10 +20,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @EnabledOnOs(OS.LINUX)
 @KernelTest
@@ -36,7 +41,7 @@ class HostNotReadyEnforcementTest {
   @Test
   void loadOfUserWithoutTheGrantIsRefusedBySudoItselfAndNamedTheMissingGrant() {
     PrivilegedExit load = PrivilegedProcesses.exitThroughInterrupts(TestHostTools.SUDO,
-        AppArmorSessionPolicy.loadCommand("0".repeat(32), SandboxTimeouts.defaults()), "", SandboxTimeouts.defaults(),
+        AppArmorSessionPolicy.loadCommand("0".repeat(32), SandboxTimeouts.defaults()), "#".repeat(1 << 20), SandboxTimeouts.defaults(),
         HostNotReadyEnforcementTest::startedAsNobody);
 
     Throwable thrown = catchThrowable(() -> SudoGrant.requireLoaded(load, TestHostTools.SUDO, SandboxTimeouts.defaults(),
@@ -44,6 +49,8 @@ class HostNotReadyEnforcementTest {
     System.out.println("OBSERVED exit " + load.code() + " output " + load.output()
         .strip());
 
+    assertThat(load.brokenInput())
+        .isPresent();
     assertThat(thrown)
         .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> assertThat(notReady.reason())
             .isEqualTo(SandboxHostNotReadyReason.SUDO_GRANT_MISSING))
@@ -52,7 +59,7 @@ class HostNotReadyEnforcementTest {
 
   @Test
   void loadThatFailedWithOneForUserWithTheGrantKeepsItsOwnFailure() {
-    PrivilegedExit load = new PrivilegedExit(List.of("load"), 1, "the parser failed");
+    PrivilegedExit load = new PrivilegedExit(List.of("load"), 1, "the parser failed", Optional.empty());
 
     PrivilegedExit answer = PrivilegedProcesses.exitThroughInterrupts(TestHostTools.SUDO, SudoGrant.QUESTION, "",
         SandboxTimeouts.defaults(), PrivilegedProcesses::start);
@@ -64,6 +71,19 @@ class HostNotReadyEnforcementTest {
     assertThat(thrown)
         .isExactlyInstanceOf(SandboxEstablishmentException.class)
         .hasMessageContaining("the parser failed");
+  }
+
+  @Test
+  void policyAboveTheBoundOfTheHelperIsRefusedWithTheHelpersOwnWords() {
+    PrivilegedExit load = PrivilegedProcesses.exitThroughInterrupts(TestHostTools.SUDO,
+        AppArmorSessionPolicy.loadCommand("0".repeat(32), SandboxTimeouts.defaults()), "#".repeat(2 << 20), SandboxTimeouts.defaults(),
+        PrivilegedProcesses::start);
+
+    assertThat(load.brokenInput())
+        .isPresent();
+    assertThat(load.failure())
+        .hasMessageContaining("exit=64")
+        .hasMessageContaining("session profile body is too large");
   }
 
   @Test
@@ -104,13 +124,17 @@ class HostNotReadyEnforcementTest {
             .containsExactly(SandboxHostNotReadyReason.NOT_INSTALLED, absent));
   }
 
-  @Test
-  void loadThroughSudoThatRefusesNamesTheMissingGrant() throws IOException {
+  @ParameterizedTest
+  @ValueSource(ints = {0, 5000})
+  void loadThroughSudoThatRefusesNamesTheMissingGrant(int denies) throws IOException {
+    List<FilesystemRule> rules = IntStream.range(0, denies)
+        .mapToObj(number -> FilesystemRule.denyRead(RulePath.literal("/srv/held/" + "directory/".repeat(20) + number), "row"))
+        .toList();
     Path refusing = Files.writeString(scratch.resolve("sudo"), "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n");
     Files.setPosixFilePermissions(refusing, PosixFilePermissions.fromString("rwx------"));
     AppArmorSessionProfileNames names = AppArmorSessionProfileNames.forNewSession();
 
-    Throwable thrown = catchThrowable(() -> AppArmorSessionPolicy.load(new SpellingExpansion(List.of(), Map.of(), Map.of()), names,
+    Throwable thrown = catchThrowable(() -> AppArmorSessionPolicy.load(new SpellingExpansion(rules, Map.of(), Map.of()), names,
         new BwrapSessionPaths(BwrapSessionStore.SESSIONS_DIRECTORY.resolve(names.sessionId())
             .resolve("session"), false), SandboxTimeouts.defaults(), BwrapArgvGenerator.pathsThisBootstrapMountsOver(), refusing));
 
