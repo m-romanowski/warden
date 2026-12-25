@@ -178,6 +178,19 @@ its holds and the budget reservation, likewise lasts while the JVM lives and no 
 constructing the record directly must supply it. `SandboxTimeouts.withControlPlanePortWait` sets it. No launch reads
 it at this version, on either platform.
 
+**Coming from 4.0.0 on Ubuntu, look at the directories of your own tools first.** `bwrap`, `socat`, `sleep` and the shell may
+lie in a tree of the user with their sha256, and neither the file nor a directory on the whole way may have group or world
+write. Ubuntu gives a user with a group of his own the umask 0002, which makes each new directory with group write, so the
+first launch is refused. Take that write away with `chmod go-w` on the path that `SandboxHostNotReadyException.path()`
+names, one after the other, or make them with a umask of 0022.
+
+A launch on a host that is not set up now throws `SandboxHostNotReadyException`, which extends
+`SandboxEstablishmentException`, so an existing catch goes on working. Its `reason()` is a `SandboxHostNotReadyReason`:
+`NOT_INSTALLED`, `INSTALLED_FOR_ANOTHER_USER`, `OTHER_CONTRACT` with `installedContract()` and `requiredContract()`,
+`INSTALLATION_ALTERED`, `SUDO_GRANT_MISSING`, `HOST_TOOL_MISSING` or `HOST_TOOL_REFUSED`. macOS throws the last two only.
+A missing policy helper now names the install step, where it was reported as a host tool that does not exist. The refusal of
+a copied tool with another sha256 no longer prints the one it found.
+
 The API adds four types. `SandboxCleanupIncompleteException` names, as a set of `SandboxResource`, what a close whose
 end is confirmed could not release. `SandboxControlPlanePortHeldException` and `SandboxShuttingDownException` extend
 `SandboxEstablishmentException`. A hinted macOS launch throws `SandboxControlPlanePortHeldException` (below), and a
@@ -201,9 +214,9 @@ thread waits for it, and a close called from the delivery of its lines repeats i
 On Linux a close whose end is confirmed and whose release left a resource behind now throws
 `SandboxCleanupIncompleteException`, naming the resources, in place of the raw release failure, which it carries as
 suppressed. A close whose end is not confirmed remembers the resources and the first confirmed close names them, once.
-A later close retries only the proxy, and only while its stop fails. A stop of the payload that threw an exception
-and whose end was confirmed is now a diagnostics line, not a throw. A close called from inside the same close, on the
-same thread, throws `IllegalStateException`. A close called from the delivery of that close's diagnostics repeats its
+A later close kills and looks again while the end is not confirmed. Of the release it retries only the proxy, and only
+while its stop fails. A stop of the payload that threw an exception and whose end was confirmed is now a
+diagnostics line, not a throw. A close called from inside the same close, on the same thread, throws `IllegalStateException`. A close called from the delivery of that close's diagnostics repeats its
 verdict. The closing thread delivers its own lines after the close, and when closes overlap, the last of them to end
 delivers the lines they share.
 

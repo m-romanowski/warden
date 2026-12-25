@@ -98,6 +98,56 @@ class BwrapSandboxedProcessVerdictTest {
   }
 
   @Test
+  void laterCloseKillsTheInitAgainAndThrowsAgainUntilItHasEnded() {
+    AtomicReference<PollOutcome> polled = new AtomicReference<>(PollOutcome.CLEAN);
+    FakeInitPidfd init = new FakeInitPidfd(pidfdEvents, polled::get, () -> KillAnswer.SENT);
+    BwrapSandboxedProcess process = rig()
+        .pidfd(init)
+        .build();
+
+    Throwable first = catchThrowable(process::close);
+    int killsOfTheFirst = init.kills.get();
+    Throwable second = catchThrowable(process::close);
+    final int killsOfBoth = init.kills.get();
+    polled.set(PollOutcome.READABLE);
+    Throwable third = catchThrowable(process::close);
+
+    assertThat(List.of(first, second))
+        .allSatisfy(thrown -> assertUnconfirmed(thrown, SandboxEndUnconfirmedReason.INIT_NOT_ENDED));
+    assertThat(killsOfTheFirst)
+        .isPositive();
+    assertThat(killsOfBoth)
+        .isGreaterThan(killsOfTheFirst);
+    assertThat(third)
+        .isNull();
+  }
+
+  @Test
+  void laterCloseKillsTheOuterAgainAndThrowsAgainUntilItHasEnded() {
+    AtomicBoolean ended = new AtomicBoolean();
+    UnendingExit outer = new UnendingExit(ended::get);
+    BwrapSandboxedProcess process = rig()
+        .outer(LingeringProcess.endingAt(Long.MAX_VALUE), outer)
+        .build();
+
+    Throwable first = catchThrowable(process::close);
+    int killsOfTheFirst = outer.kills.get();
+    Throwable second = catchThrowable(process::close);
+    final int killsOfBoth = outer.kills.get();
+    ended.set(true);
+    Throwable third = catchThrowable(process::close);
+
+    assertThat(List.of(first, second))
+        .allSatisfy(thrown -> assertUnconfirmed(thrown, SandboxEndUnconfirmedReason.OUTER_NOT_ENDED));
+    assertThat(killsOfTheFirst)
+        .isPositive();
+    assertThat(killsOfBoth)
+        .isGreaterThan(killsOfTheFirst);
+    assertThat(third)
+        .isNull();
+  }
+
+  @Test
   void carriersSeenBeforeTheEndWasConfirmedAreScannedAgainAndAnEmptyScanReturns() {
     AtomicBoolean scanned = new AtomicBoolean();
     BwrapSandboxedProcess process = rig()
@@ -898,6 +948,12 @@ class BwrapSandboxedProcessVerdictTest {
 
     assertThat(seen)
         .containsExactly("closed=true");
+  }
+
+  private static void assertUnconfirmed(Throwable thrown, SandboxEndUnconfirmedReason reason) {
+    assertThat(thrown)
+        .isInstanceOfSatisfying(SandboxEndUnconfirmedException.class, unconfirmed -> assertThat(unconfirmed.reason())
+            .isEqualTo(reason));
   }
 
   private static Supplier<PollOutcome> never() {

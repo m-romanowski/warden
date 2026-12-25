@@ -1,8 +1,12 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -10,6 +14,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 final class HostToolCheck {
 
@@ -25,6 +30,9 @@ final class HostToolCheck {
   private static final int SET_USER_ID = 0b100_000_000_000;
   private static final int STICKY = 0b001_000_000_000;
   private static final int SHEBANG_BYTES = 128;
+  private static final String ANOTHER_PLACE = "Name a place whose directories only their owner can write";
+  private static final String CLOSED_TO_OTHERS = "Take that write away with chmod go-w on it, or name a place whose directories only"
+      + " their owner can write. A umask of 0002, which Ubuntu gives a user with a group of his own, makes such directories and files";
 
   private final HostToolFacts facts;
   private final boolean localOnly;
@@ -70,7 +78,7 @@ final class HostToolCheck {
         continue;
       }
       if (!pending.isEmpty() && entry.kind() != HostToolKind.DIRECTORY) {
-        throw refused(tool, given, "reaches " + next + ", which is not a directory, before its last name");
+        throw refused(tool, given, next, "reaches " + next + ", which is not a directory, before its last name");
       }
       directory = next;
     }
@@ -83,19 +91,19 @@ final class HostToolCheck {
     try {
       head = facts.head(script, SHEBANG_BYTES);
     } catch (IOException unreadable) {
-      throw refused(tool, script, "cannot be read to find its interpreter: " + unreadable);
+      throw unreadable(tool, script, script, "cannot be read to find its interpreter: " + unreadable, unreadable);
     }
     String text = new String(head, StandardCharsets.ISO_8859_1);
     int end = text.indexOf('\n');
     if (!text.startsWith("#!") || end < 0) {
-      throw refused(tool, script, "does not start with a #! line naming its interpreter");
+      throw refused(tool, script, script, "does not start with a #! line naming its interpreter");
     }
     String interpreter = text.substring(2, end)
         .strip()
         .split("[ \t]", 2)[0];
     Path path = Path.of(interpreter);
     if (!path.isAbsolute()) {
-      throw refused(tool, script, "names the interpreter \"" + interpreter + "\", which is not an absolute path");
+      throw refused(tool, script, script, "names the interpreter \"" + interpreter + "\", which is not an absolute path");
     }
     return path;
   }
@@ -112,7 +120,7 @@ final class HostToolCheck {
       ownedByTheUser.add(path);
       return entry;
     }
-    throw refused(tool, given, "passes through " + path + ", which uid " + entry.owner() + " owns, so that user could replace what"
+    throw refused(tool, given, path, "passes through " + path + ", which uid " + entry.owner() + " owns, so that user could replace what"
         + " warden runs");
   }
 
@@ -122,11 +130,11 @@ final class HostToolCheck {
       magic = facts.fileSystem(path)
           .magic();
     } catch (IOException unreadable) {
-      throw refused(tool, given, "passes through " + path + ", whose file system cannot be read: " + unreadable);
+      throw unreadable(tool, given, path, "passes through " + path + ", whose file system cannot be read: " + unreadable, unreadable);
     }
     String refusedType = REFUSED_STATFS_MAGICS.get(magic);
     if (refusedType != null) {
-      throw refused(tool, given, "passes through " + path + " on a " + refusedType + " (statfs magic 0x" + Long.toHexString(magic)
+      throw refused(tool, given, path, "passes through " + path + " on a " + refusedType + " (statfs magic 0x" + Long.toHexString(magic)
           + ") file system, which can report any owner and serve other bytes than it reports");
     }
   }
@@ -142,9 +150,13 @@ final class HostToolCheck {
       return;
     }
     if ((entry.mode() & GROUP_AND_WORLD_WRITE) != 0) {
-      throw refused(tool, given, "passes through " + path + ", which a group or every user can write, so another user could"
-          + " replace what warden runs");
+      throw refused(tool, given, path, "passes through " + path + ", which a group or every user can write, so another user could"
+          + " replace what warden runs. " + wayOut(entry));
     }
+  }
+
+  private static String wayOut(HostToolEntry entry) {
+    return (entry.mode() & STICKY) == 0 ? CLOSED_TO_OTHERS : ANOTHER_PLACE;
   }
 
   private static boolean stickyRootDirectory(HostToolEntry entry) {
@@ -153,7 +165,7 @@ final class HostToolCheck {
 
   private static void requireFewLinks(String tool, Path given, int links) {
     if (links > MOST_LINK_HOPS) {
-      throw refused(tool, given, "passes through more than " + MOST_LINK_HOPS + " symbolic links");
+      throw refused(tool, given, given, "passes through more than " + MOST_LINK_HOPS + " symbolic links");
     }
   }
 
@@ -172,10 +184,10 @@ final class HostToolCheck {
       return;
     }
     if (entry.kind() != HostToolKind.FILE) {
-      throw refused(tool, given, "resolves to " + target + ", which is not a regular file");
+      throw refused(tool, given, target, "resolves to " + target + ", which is not a regular file");
     }
     if ((entry.mode() & ANY_EXECUTE) == 0) {
-      throw refused(tool, given, "resolves to " + target + ", which is not executable");
+      throw refused(tool, given, target, "resolves to " + target + ", which is not executable");
     }
     boolean setuidRoot = entry.owner() == 0 && (entry.mode() & SET_USER_ID) != 0;
     if (content == HostToolContent.SETUID_ROOT_FILE && !setuidRoot) {
@@ -188,15 +200,15 @@ final class HostToolCheck {
     try {
       magic = facts.head(target, HostToolContent.MAGIC_BYTES);
     } catch (IOException unreadable) {
-      throw refused(tool, given, "resolves to " + target + ", which cannot be read: " + unreadable);
+      throw unreadable(tool, given, target, "resolves to " + target + ", which cannot be read: " + unreadable, unreadable);
     }
     if (!content.startsLikeOneOfItsMagics(magic)) {
       throw notOf(tool, given, target, content);
     }
   }
 
-  private static SandboxEstablishmentException notOf(String tool, Path given, Path target, HostToolContent content) {
-    return refused(tool, given, "resolves to " + target + ", which is not " + content.description());
+  private static SandboxHostNotReadyException notOf(String tool, Path given, Path target, HostToolContent content) {
+    return refused(tool, given, target, "resolves to " + target + ", which is not " + content.description());
   }
 
   private HostToolEntry entryOf(String tool, Path given, Path path) {
@@ -204,9 +216,10 @@ final class HostToolCheck {
     try {
       entry = facts.entry(path);
     } catch (IOException | RuntimeException unreadable) {
-      throw refused(tool, given, "passes through " + path + ", whose owner and mode cannot be read: " + unreadable);
+      throw unreadable(tool, given, path, "passes through " + path + ", whose owner and mode cannot be read: " + unreadable, unreadable);
     }
-    return entry.orElseThrow(() -> refused(tool, given, "passes through " + path + ", which does not exist"));
+    return entry.orElseThrow(() -> notReady(SandboxHostNotReadyReason.HOST_TOOL_MISSING, tool, given, path, "passes through "
+        + path + ", which does not exist"));
   }
 
   private static List<String> segments(Path path) {
@@ -217,8 +230,25 @@ final class HostToolCheck {
     return names;
   }
 
-  static SandboxEstablishmentException refused(String tool, Path given, String why) {
-    return new SandboxEstablishmentException("The host tool " + tool + " at " + given + " is refused: it " + why + ". Nothing was"
-        + " started");
+  static SandboxHostNotReadyException refused(String tool, Path given, Path atFault, String why) {
+    return notReady(SandboxHostNotReadyReason.HOST_TOOL_REFUSED, tool, given, atFault, why);
+  }
+
+  private static SandboxHostNotReadyException notReady(SandboxHostNotReadyReason reason, String tool, Path given, Path atFault,
+      String why) {
+    return new SandboxHostNotReadyException(refusal(tool, given, why), null, reason, atFault, OptionalInt.empty(), OptionalInt.empty());
+  }
+
+  static SandboxEstablishmentException unreadable(String tool, Path given, Path atFault, String why, Exception failure) {
+    return lasts(failure) ? refused(tool, given, atFault, why)
+        : new SandboxEstablishmentException(refusal(tool, given, why), failure);
+  }
+
+  static boolean lasts(Exception failedRead) {
+    return failedRead instanceof NoSuchFileException || failedRead instanceof AccessDeniedException;
+  }
+
+  static String refusal(String tool, Path given, String why) {
+    return "The host tool " + tool + " at " + given + " is refused: it " + why + ". Nothing was started";
   }
 }

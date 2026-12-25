@@ -1979,8 +1979,9 @@ carriage return none goes out, because a line feed may follow. A batch that come
 behind it. Where a body stays in the middle of a line, none goes out.
 
 The gap timeout runs from the moment the last batch was written. A line neither stops nor restarts it, so a hook that
-is stuck still ends. Once the hook has given a batch, a client that does not read is cut by the connector idle timeout and
-not blamed on the hook. When the hook is silent too, the gap timeout may come first.
+is stuck still ends. Once the hook has given a batch, the gap timeout is off until that batch was written, so a client that
+reads late still gets the whole answer, and one that never reads is cut by the connector idle timeout. When the hook is
+silent too, the gap timeout may come first.
 The line is refused for a body with a `Content-Encoding`, where a line feed can stand anywhere. An upstream's stream
 that starts with a byte order mark loses its first line behind any earlier byte, because the mark counts only at the
 very start.

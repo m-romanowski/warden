@@ -9,6 +9,8 @@ import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.MacOsHostTools;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
 import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
@@ -293,6 +295,23 @@ class LaunchHostToolsTest {
   }
 
   @Test
+  void macOsToolThatDoesNotExistIsMissingAndOneOffTheReadOnlyRootStoreIsRefused() {
+    MacOsHostTools absent = new MacOsHostTools(Path.of("/usr/bin/no-such-sandbox-exec"), Path.of("/usr/sbin/netstat"));
+    ScriptedHostToolFacts writable = macOsFloor()
+        .writableVolume("/usr/sbin/netstat");
+
+    Throwable missing = catchThrowable(() -> MacOsHostToolChecks.check(absent, macOsFloor()));
+    Throwable refused = catchThrowable(() -> MacOsHostToolChecks.check(TestHostTools.macOs(), writable));
+
+    assertThat(missing)
+        .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> assertThat(List.of(notReady.reason(), notReady.path()))
+            .containsExactly(SandboxHostNotReadyReason.HOST_TOOL_MISSING, Path.of("/usr/bin/no-such-sandbox-exec")));
+    assertThat(refused)
+        .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> assertThat(List.of(notReady.reason(), notReady.path()))
+            .containsExactly(SandboxHostNotReadyReason.HOST_TOOL_REFUSED, Path.of("/usr/sbin/netstat")));
+  }
+
+  @Test
   void macOsToolsOnTheReadOnlyRootStorePassWhateverFileSystemTypeTheirHopsWouldReport() {
     ScriptedHostToolFacts facts = macOsFloor()
         .magic("/", 0x6573_5546L);
@@ -314,7 +333,8 @@ class LaunchHostToolsTest {
     Throwable thrown = catchThrowable(() -> MacOsHostToolChecks.check(throughOpt, facts));
 
     assertThat(thrown)
-        .isInstanceOf(SandboxEstablishmentException.class)
+        .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> assertThat(notReady.path())
+            .isEqualTo(Path.of("/opt")))
         .hasMessageContaining("The host tool sandboxExec at /opt/sandbox-exec is refused: it passes through /opt, which is not on the"
             + " read-only volume mounted at /");
   }

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedReason;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
@@ -102,6 +103,33 @@ class MacOsSessionTeardownTest {
         .doesNotExist();
     assertThat(ledger.reservedDescriptors())
         .isZero();
+  }
+
+  @Test
+  void laterCloseAsksForTheEndAgainAndThrowsAgainUntilTheMembersHaveEnded() {
+    AtomicBoolean running = new AtomicBoolean(true);
+    AtomicInteger asked = new AtomicInteger();
+    TeardownTestSession session = session(TestLaunchServices.stubbed()
+        .payloadEnds(end -> TestPayloadEnds.unconfirmedWhile(end, () -> {
+          asked.incrementAndGet();
+          return running.get();
+        })), new ForcedStubProcess(Optional.empty(), true), new Server(), lines::add);
+
+    Throwable first = catchThrowable(session.process()::close);
+    int askedByTheFirst = asked.get();
+    Throwable second = catchThrowable(session.process()::close);
+    final int askedByBoth = asked.get();
+    running.set(false);
+    Throwable third = catchThrowable(session.process()::close);
+
+    assertThat(List.of(first, second))
+        .allSatisfy(thrown -> assertThat(thrown)
+            .isInstanceOfSatisfying(SandboxEndUnconfirmedException.class, unconfirmed -> assertThat(unconfirmed.reason())
+                .isEqualTo(SandboxEndUnconfirmedReason.MEMBERS_NOT_ENDED)));
+    assertThat(askedByBoth)
+        .isGreaterThan(askedByTheFirst);
+    assertThat(third)
+        .isNull();
   }
 
   @Test

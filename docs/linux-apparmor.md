@@ -535,8 +535,10 @@ group or world write, and no write grant of the request (the sandbox root, a rea
 rule that allows `WRITE`) covers any directory on the way. warden then copies the bytes from one
 opened descriptor into the session, hashing them as they are written, and refuses the launch when
 their sha256 differs, so the hash is of the copy that runs and not of a second read. A sha256 given
-for a tool in root's tree is checked the same way, by copying. `sudo` and the helper come from root's
-tree only, because they run as root.
+for a tool in root's tree is checked the same way, by copying. A sha256 that no longer fits is a warning and not a value to
+take over: the check sees the grants of this request alone, so a payload of an earlier session that could write there may
+have written the file, and warden would run it outside the sandbox. The refusal says so and does not print the sha256 it
+found. `sudo` and the helper come from root's tree only, because they run as root.
 
 socat and sleep are bound read-only onto empty files warden creates in the bridge directory, and the
 bridge script runs them there. The bridge directory is a mount point inside the namespace, so the
@@ -970,8 +972,11 @@ What bites in that scan:
   A JVM in a new pid namespace that kept the old `/proc` would otherwise land its kills on other numbers.
 
 A session that cannot be proved empty is kept: profile and directory stay and a report of its own says the profile stays
-loaded and why. `reclaimed` is reported only after a clean scan and a successful unload. An unload the helper answers
-with 75 or 77 keeps the session the same way (`SessionKeptByTheHelperTest`). A kept session costs
+loaded and why. That alone does not fail a close: once the init and the outer have ended, a scan that could not read
+`/proc` leaves the end confirmed, unless an earlier scan after that end had found carriers. A failed launch that captured
+no init has only the scan, and carries `NO_INIT_CAPTURED_AND_SCAN_REFUSED` when it could not read. `reclaimed` is
+reported only after a clean scan and a successful unload. An unload the helper answers with 75 or 77 keeps the session the same
+way (`SessionKeptByTheHelperTest`). A kept session costs
 46 KiB of kernel memory, 193 KiB with a list of 214 denies, and 0.1 us per exec. A launcher in an AppArmor profile of its own needs a `signal` send rule for the session's labels and
 read on `/proc/*/attr/apparmor/current` and `/proc/*/task/*/attr/apparmor/current`. Without the send it takes the 2 s and
 keeps every session it closes, and without the read it refuses at once and keeps every session it closes. warden gives such
@@ -985,6 +990,11 @@ loader's attempt reads the record and never opens the file. The kernel's raw sta
 that cannot be read is a failure and the session stays. The lock file goes only after the release, so a losing
 sweep never reports a false `could not lock`.
 
+> `BwrapSandboxedProcessVerdictTest`: `confirmedEndWithAnUnreadableScanReturnsWithTheKeptLine`,
+> `carriersSeenAfterTheConfirmationThrowUntilAnEmptyScanAndAnUnreadableOneKeepsThrowing`,
+> `laterCloseKillsTheInitAgainAndThrowsAgainUntilItHasEnded`,
+> `laterCloseKillsTheOuterAgainAndThrowsAgainUntilItHasEnded`.
+> `LaunchVerdictTest`, for the launch that captured no init.
 > `loadsAndRemovesExactlyTheFourProfilesTheSessionIdNames`,
 > `eachTransitionRunsNoInstructionOfThePayloadShellOnceTheDeniesAreRemoved`,
 > `launchWhoseDeniesAreRemovedAfterTheLoadWasCheckedRunsNeitherThePayloadShellNorThePayload`,
@@ -1060,7 +1070,12 @@ sweep never reports a false `could not lock`.
 
 ## What is checked before any session can launch
 
-If the install step has not run or has been undone, every launch fails closed naming what is missing.
+If the install step has not run or has been undone, every launch fails closed with a `SandboxHostNotReadyException` naming
+what is missing. A missing sudo grant shows only when a load fails, with exit 1, which a failing parser can answer too. So
+after a load that ended with 1 warden runs the helper once more with a session id it refuses, and names the grant only when
+sudo's own refusal comes back within 3 s. Any other answer keeps the failure of the load. A read that failed for another
+cause than a missing file or a missing permission, a JVM without a free descriptor for one, says nothing about the host and
+stays a plain `SandboxEstablishmentException`.
 The session store has to exist, be writable, be spelled exactly as the kernel resolves it, and be
 reachable by its owner alone. The spelling test is canonical equality, because the per-session
 confinement profile attaches to a path under it, and a link or a dot segment anywhere along it
@@ -1073,7 +1088,8 @@ writable by nobody else, and the helper has to declare a contract this release g
 > `readsTheProcessOwnUidRatherThanOnePropertyAnyCallerCanSet`,
 > `refusesTheRootOwnedHelperAnyoneElseCanWrite`,
 > `refusesTheHelperDeclaringSomeOtherContractThanThisRelease`,
-> `reportsEveryPrerequisiteInTurnSoTheGateCannotBeUnwired`
+> `reportsEveryPrerequisiteInTurnSoTheGateCannotBeUnwired`, `sessionStoreOfAnotherUserIsInstalledForThatUser`,
+> `SudoGrantTest`, `HostNotReadyEnforcementTest`, `readThatFailedForPassingCauseStaysPlainAndDeniedOneIsRefusedTool`
 
 ## Native access, checked at construction
 
@@ -1101,6 +1117,8 @@ host JVM. warden does not change the host JVM's state to find out.
 
 Each is in the code and nothing fails when it stops being true.
 
+- **Every wording of sudo's refusal that warden knows but the floor's own for a user without any grant.** `SudoGrantTest`
+  holds that warden reads them, not that a sudo writes them. A wording warden does not know keeps the failure of the load.
 - **The profile includes `abstractions/ssl_certs`.** Only `abstractions/base` is asserted. Without
   the trust store the individual certificates are reachable through a granted tree while the
   concatenated bundle a TLS client opens is not, and the failure names nothing actionable. A test

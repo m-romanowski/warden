@@ -126,6 +126,8 @@ class BrokeredSilenceTest {
     }
     int batch = received.indexOf("data: 1\n");
 
+    assertThat(batch)
+        .isPositive();
     assertThat(received.substring(0, batch)
         .chars()
         .filter(character -> character == 'w')
@@ -216,23 +218,23 @@ class BrokeredSilenceTest {
 
   @Test
   void batchHeldBehindAnUnreadLineKeepsTheGapTimeoutOutOfIt() throws Exception {
-    BrokeredChain chain = chain(UNREAD_LINE, Duration.ofSeconds(2), 4_000);
-    StreamClient client = StreamClient.sending(chain, POST);
-    opened.add(client);
-    client.readUntil(": w");
-    body.awaitDemand();
-    body.push(bytes("data: 1\n"));
-    awaitThat(() -> chain.exchangeLines()
-        .size() == 2);
+    BrokeredChain chain = chain(UNREAD_LINE, Duration.ofSeconds(2), SandboxProxyServer.IDLE_TIMEOUT_MILLIS);
 
+    String received;
+    try (StreamClient client = StreamClient.sending(chain, POST)) {
+      client.readUntil(": w");
+      body.awaitDemand();
+      body.push(bytes("data: 1\n"));
+      Thread.sleep(2_500);
+      Thread.startVirtualThread(this::completeOnceAsked);
+      received = client.rest();
+    }
+
+    assertThat(received.substring(Math.max(0, received.length() - 64)))
+        .contains("data: 1\n")
+        .endsWith(StreamClient.LAST_CHUNK);
     assertThat(chain.exchangeLines())
-        .hasSize(2)
-        .last()
-        .satisfies(line -> assertThat(line)
-            .isIn(
-                SUBJECT + " failed-after-head 200 " + RefusalReason.PROXY_ENDED,
-                SUBJECT + " failed-after-head 200 " + RefusalReason.CLIENTS_CONNECTION
-            ));
+        .containsExactly(SUBJECT + " brokered");
   }
 
   @ParameterizedTest
@@ -323,6 +325,15 @@ class BrokeredSilenceTest {
         }
       }
     }
+  }
+
+  private void completeOnceAsked() {
+    try {
+      body.awaitDemand();
+    } catch (InterruptedException interrupted) {
+      return;
+    }
+    body.complete();
   }
 
   private static void awaitThroughInterrupts(CountDownLatch latch) {

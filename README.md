@@ -33,7 +33,8 @@ How it differs from the alternatives:
   passes through must be root-owned, its mode not read, checked at every launch. A root-owned sticky
   directory such as `/tmp` passes before an entry that root or the launching user owns. On Linux
   `bwrap`, `socat`, `sleep` and the shell may instead come from a tree the launching user owns when
-  the embedder gives their sha256, which warden checks on the bytes it copies. On macOS every hop of
+  the embedder gives their sha256, which warden checks on the bytes it copies. There too neither the
+  file nor a directory on the way may have group or world write, which Ubuntu's umask of 0002 gives to both. On macOS every hop of
   both tools and of the fixed `/usr/bin/getconf` must lie on the read-only volume mounted at `/`, and
   warden starts the file each one resolves to -
   [docs/linux-apparmor.md](docs/linux-apparmor.md#the-host-tools) and

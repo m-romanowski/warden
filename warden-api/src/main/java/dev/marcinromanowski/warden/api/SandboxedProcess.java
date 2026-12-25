@@ -67,14 +67,14 @@ public interface SandboxedProcess extends AutoCloseable {
   }
 
   /**
-   * Tears down the sandbox (proxy, generated profile and bridging processes), the process itself, and on macOS the
-   * session socket directory, then delivers its lines, on the closing thread unless another close or call takes them.
-   * warden's own close never calls the starter's {@link Process}, so reading it there is the consumer's own call. An
-   * unconfirmed end throws {@link SandboxEndUnconfirmedException}, and on macOS keeps the proxy, its holds, a bind
-   * guard, the session directory and its lock. A later call retries only the proxy on Linux and only an unfinished
-   * close on macOS. A failed release after a confirmed end throws {@link SandboxCleanupIncompleteException}, and a stop
-   * that threw with the end confirmed is a line. A call from inside the close on its own thread throws
-   * {@link IllegalStateException}, another thread's call waits, and one from the delivery repeats the verdict.
+   * Tears down the sandbox (proxy, generated profile and bridging processes), the process itself, and on macOS the session directory, then
+   * delivers its lines, on the closing thread unless another call takes them. It never calls the starter's {@link Process}. An unconfirmed
+   * end throws {@link SandboxEndUnconfirmedException}, a later call then kills and looks again and throws while anything is left, and
+   * macOS keeps the proxy, its holds, the directory and its lock until then. On Linux an end that the init and the started process confirm
+   * stands when {@code /proc} cannot be read, unless an earlier look had found processes left. A failed release after a confirmed end
+   * throws {@link SandboxCleanupIncompleteException}, and a later call retries only the proxy on Linux and what is unfinished on macOS. A
+   * stop that threw with the end confirmed is a line. A call from inside the close on its thread throws {@link IllegalStateException},
+   * another thread's call waits, and one from the delivery repeats the verdict.
    */
   @Override
   void close();

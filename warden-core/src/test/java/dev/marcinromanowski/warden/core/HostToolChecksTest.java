@@ -10,6 +10,8 @@ import dev.marcinromanowski.warden.api.LinuxHostTools;
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -208,6 +210,130 @@ class HostToolChecksTest {
   }
 
   @Test
+  void missingToolAndToolThatIsNotTrustedAndMissingHelperAndAlteredHelperEachHaveTheirReasonAndPath() {
+    ScriptedHostToolFacts writable = ScriptedHostToolFacts.linuxFloor()
+        .program("/usr/bin/bwrap", 0, WORLD_WRITABLE);
+    final ScriptedHostToolFacts altered = ScriptedHostToolFacts.linuxFloor()
+        .file(HELPER.toString(), 0, WORLD_WRITABLE, "#!/bin/sh\n".getBytes(StandardCharsets.US_ASCII));
+    Path absent = Path.of("/opt/warden-no-such/socat");
+
+    assertNotReady(() -> check(TestHostTools.withPath(floorTools(), "socat", absent), ScriptedHostToolFacts.linuxFloor(), request()),
+        SandboxHostNotReadyReason.HOST_TOOL_MISSING, absent.getParent());
+    assertNotReady(() -> check(floorTools(), writable, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED,
+        Path.of("/usr/bin/bwrap"));
+    assertNotReady(() -> LinuxHostToolChecks.check(floorTools(), request(), ScriptedHostToolFacts.linuxFloor(), UID,
+        Path.of("/usr/local/sbin/absent")), SandboxHostNotReadyReason.NOT_INSTALLED, Path.of("/usr/local/sbin/absent"));
+    assertNotReady(() -> check(floorTools(), altered, request()), SandboxHostNotReadyReason.INSTALLATION_ALTERED, HELPER);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"/home/u/tools, 1000, 775, writable", "/home/u, 1000, 777, writable", "/home/u/tools, 4242, 755, owned",
+      "/home/u/tools/bwrap, 1000, 775, writable"})
+  void componentOfTheWayThatIsAtFaultIsThePathAndTheToolStaysInTheMessage(String fault, int owner, String mode, String why) {
+    ScriptedHostToolFacts facts = userTree();
+    int bits = Integer.parseInt(mode, 8);
+    Path tool = Path.of("/home/u/tools/bwrap");
+    if (fault.equals(tool.toString())) {
+      facts.program(fault, owner, bits);
+    } else {
+      facts.directory(fault, owner, bits);
+    }
+    LinuxHostTools tools = TestHostTools.with(floorTools(), "bwrap", tool, SHA);
+
+    assertNotReady(() -> check(tools, facts, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED, Path.of(fault));
+    assertRefused(() -> check(tools, facts, request()), "The host tool bwrap at " + tool + " is refused: it passes through " + fault
+        + (why.equals("owned") ? ", which uid 4242 owns" : ", which a group or every user can write"));
+  }
+
+  @Test
+  void componentOnRefusedFileSystemAndLinksTargetAndMissingLinkTargetAreThePath() {
+    ScriptedHostToolFacts remote = ScriptedHostToolFacts.linuxFloor()
+        .magic("/usr/lib/cargo", 0x6969L);
+    final ScriptedHostToolFacts noProgram = ScriptedHostToolFacts.linuxFloor()
+        .file("/usr/bin/socat1", 0, ScriptedHostToolFacts.ROOT_PROGRAM, "#!/bin/sh\n".getBytes(StandardCharsets.US_ASCII));
+    final ScriptedHostToolFacts dangling = ScriptedHostToolFacts.linuxFloor()
+        .link("/usr/bin/socat", 0, "/opt/gone/socat");
+
+    assertNotReady(() -> check(floorTools(), remote, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED,
+        Path.of("/usr/lib/cargo"));
+    assertNotReady(() -> check(floorTools(), noProgram, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED,
+        Path.of("/usr/bin/socat1"));
+    assertNotReady(() -> check(floorTools(), dangling, request()), SandboxHostNotReadyReason.HOST_TOOL_MISSING, Path.of("/opt/gone"));
+  }
+
+  @Test
+  void directoryThatGroupCanWriteIsRefusedWithTheWayOutAndStickyOneWithoutChmod() {
+    ScriptedHostToolFacts grouped = userTree()
+        .directory("/home/u/tools", UID, 0b111_111_101);
+    ScriptedHostToolFacts sticky = userTree()
+        .directory("/home/u/tools", UID, STICKY_WORLD_WRITABLE);
+    LinuxHostTools tools = TestHostTools.with(floorTools(), "bwrap", Path.of("/home/u/tools/bwrap"), SHA);
+
+    assertRefused(() -> check(tools, grouped, request()), "Take that write away with chmod go-w on it, or name a place whose directories"
+        + " only their owner can write. A umask of 0002, which Ubuntu gives a user with a group of his own, makes such directories"
+        + " and files. Nothing was started");
+    assertThatThrownBy(() -> check(tools, sticky, request()))
+        .isInstanceOf(SandboxHostNotReadyException.class)
+        .hasMessageContaining("Name a place whose directories only their owner can write")
+        .hasMessageNotContaining("chmod");
+  }
+
+  @Test
+  void directoryAboveTheHelperThatGroupCanWriteIsRefusedToolWithoutTheAdviceOfTheInstallStep() {
+    ScriptedHostToolFacts facts = ScriptedHostToolFacts.linuxFloor()
+        .directory("/usr/local", 0, 0b111_111_101);
+
+    assertThatThrownBy(() -> check(floorTools(), facts, request()))
+        .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> assertThat(List.of(notReady.reason(), notReady.path()))
+            .containsExactly(SandboxHostNotReadyReason.HOST_TOOL_REFUSED, Path.of("/usr/local")))
+        .hasMessageStartingWith("The host tool policy helper at " + HELPER + " is refused: it passes through /usr/local, which a group")
+        .hasMessageNotContaining("install step");
+  }
+
+  @Test
+  void grantOfTheRequestOverToolIsNoHostThatIsNotReady() {
+    LinuxHostTools tools = TestHostTools.with(floorTools(), "bwrap", Path.of("/home/u/tools/bwrap"), SHA);
+    SandboxLaunchRequest mounted = builder()
+        .pathMount(PathMount.readWrite(Path.of("/home/u/tools")))
+        .build();
+    SandboxLaunchRequest ruled = builder()
+        .filesystemRule(FilesystemRule.exception(RulePath.literal("/home/u/tools/bwrap"), "the tool", AccessKind.READ,
+            AccessKind.WRITE))
+        .build();
+
+    assertThat(List.of(requestAt(Path.of("/home/u")), mounted, ruled))
+        .allSatisfy(request -> assertThat(catchThrowable(() -> check(tools, userTree(), request)))
+            .isExactlyInstanceOf(SandboxEstablishmentException.class)
+            .hasMessageContaining("lets the payload write"));
+  }
+
+  @Test
+  void readThatFailedForPassingCauseStaysPlainAndDeniedOneIsRefusedTool() {
+    ScriptedHostToolFacts denied = ScriptedHostToolFacts.linuxFloor()
+        .unreadable("/usr/bin/bwrap");
+    ScriptedHostToolFacts exhausted = ScriptedHostToolFacts.linuxFloor()
+        .failingToRead("/usr/bin/bwrap", "Too many open files");
+    ScriptedHostToolFacts exhaustedAtTheHelper = ScriptedHostToolFacts.linuxFloor()
+        .failingToRead(HELPER.toString(), "Too many open files");
+
+    assertNotReady(() -> check(floorTools(), denied, request()), SandboxHostNotReadyReason.HOST_TOOL_REFUSED,
+        Path.of("/usr/bin/bwrap"));
+    assertThat(List.of(exhausted, exhaustedAtTheHelper))
+        .allSatisfy(facts -> assertThat(catchThrowable(() -> check(floorTools(), facts, request())))
+            .isExactlyInstanceOf(SandboxEstablishmentException.class)
+            .hasMessageContaining("Too many open files")
+            .hasCauseInstanceOf(IOException.class));
+  }
+
+  @Test
+  void copyWithAnotherSha256IsToolThatIsRefused() throws IOException {
+    Path source = Files.writeString(scratch.resolve("source"), "tool");
+
+    assertNotReady(() -> CopiedHostTool.copy("socat", source, scratch.resolve("copy"), SHA),
+        SandboxHostNotReadyReason.HOST_TOOL_REFUSED, source);
+  }
+
+  @Test
   void helperNamingRelativeInterpreterIsRefused() {
     ScriptedHostToolFacts facts = ScriptedHostToolFacts.linuxFloor()
         .file(HELPER.toString(), 0, ScriptedHostToolFacts.ROOT_PROGRAM, "#!sh\nexit 0\n".getBytes(StandardCharsets.US_ASCII));
@@ -349,7 +475,9 @@ class HostToolChecksTest {
 
     assertThat(refused)
         .isInstanceOf(SandboxEstablishmentException.class)
-        .hasMessageContaining("the bytes warden copied have sha256 " + matching + " and the embedder gave " + SHA);
+        .hasMessageContaining("the bytes warden copied do not have the sha256 " + SHA + " the embedder gave")
+        .hasMessageContaining("Never take a new sha256 over without knowing where the change comes from")
+        .hasMessageNotContaining(matching);
     assertThat(Files.readString(copied))
         .isEqualTo("tool bytes");
     assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(copied)))
@@ -566,6 +694,17 @@ class HostToolChecksTest {
         .sandboxRoot(Path.of("/srv/workspace"))
         .logFile(Path.of("/tmp/warden-host-tools.log")
             .toFile());
+  }
+
+  private static void assertNotReady(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, SandboxHostNotReadyReason reason,
+      Path path) {
+    assertThatThrownBy(call)
+        .isInstanceOfSatisfying(SandboxHostNotReadyException.class, notReady -> {
+          assertThat(notReady.reason())
+              .isEqualTo(reason);
+          assertThat(notReady.path())
+              .isEqualTo(path);
+        });
   }
 
   private static void assertRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String part) {

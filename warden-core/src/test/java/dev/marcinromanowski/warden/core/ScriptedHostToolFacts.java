@@ -19,6 +19,7 @@ final class ScriptedHostToolFacts implements HostToolFacts {
   private final Map<Path, byte[]> heads = new HashMap<>();
   private final Map<Path, StatfsMagic> fileSystems = new HashMap<>();
   private final Map<Path, Boolean> readOnly = new HashMap<>();
+  private final Map<Path, String> failing = new HashMap<>();
 
   static ScriptedHostToolFacts linuxFloor() {
     ScriptedHostToolFacts facts = new ScriptedHostToolFacts();
@@ -72,6 +73,11 @@ final class ScriptedHostToolFacts implements HostToolFacts {
     return this;
   }
 
+  ScriptedHostToolFacts failingToRead(String path, String reason) {
+    failing.put(Path.of(path), reason);
+    return this;
+  }
+
   ScriptedHostToolFacts writableVolume(String path) {
     readOnly.put(Path.of(path), false);
     return this;
@@ -100,6 +106,9 @@ final class ScriptedHostToolFacts implements HostToolFacts {
 
   @Override
   public byte[] head(Path path, int bytes) throws IOException {
+    if (failing.containsKey(path)) {
+      throw new java.nio.file.FileSystemException(path.toString(), null, failing.get(path));
+    }
     byte[] head = heads.get(path);
     if (head == null) {
       throw new java.nio.file.AccessDeniedException(path.toString());

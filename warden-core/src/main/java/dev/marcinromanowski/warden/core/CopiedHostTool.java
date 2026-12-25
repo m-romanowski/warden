@@ -1,6 +1,8 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -12,6 +14,7 @@ import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.OptionalInt;
 
 final class CopiedHostTool {
 
@@ -35,8 +38,11 @@ final class CopiedHostTool {
     String copied = HexFormat.of()
         .formatHex(digest.digest());
     if (!copied.equals(expectedSha256)) {
-      throw new SandboxEstablishmentException("The host tool " + tool + " at " + source + " is refused: the bytes warden copied have"
-          + " sha256 " + copied + " and the embedder gave " + expectedSha256 + ". Nothing was started");
+      throw new SandboxHostNotReadyException("The host tool " + tool + " at " + source + " is refused: the bytes warden copied do"
+          + " not have the sha256 " + expectedSha256 + " the embedder gave. Never take a new sha256 over without knowing where the change"
+          + " comes from: a program of an earlier session that could write there may have written the file. Install the tool again from"
+          + " its source. Nothing was started", null, SandboxHostNotReadyReason.HOST_TOOL_REFUSED, source, OptionalInt.empty(),
+          OptionalInt.empty());
     }
     try {
       Files.setPosixFilePermissions(destination, PosixFilePermissions.fromString("r-xr-x---"));

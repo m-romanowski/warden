@@ -1,16 +1,21 @@
 package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyException;
+import dev.marcinromanowski.warden.api.SandboxHostNotReadyReason;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 final class AppArmorSessionPolicy {
@@ -21,7 +26,16 @@ final class AppArmorSessionPolicy {
   private static final Path PROCESS_SELF = Path.of("/proc/self");
   private static final List<String> POLICY_HELPER_CONTRACTS = List.of("7");
   private static final String CONTRACT_MARKER = "warden-policy-helper-contract:";
+  private static final Pattern CONTRACT_NUMBER = Pattern.compile("[0-9]{1,9}");
   private static final int CONTRACT_SEARCH_LINE_LIMIT = 64;
+  private static final String INSTALL_STEP = "Linux sandboxing requires a one-time install step"
+      + " (see scripts/install-apparmor-policy.sh) before any session can launch: it creates "
+      + BwrapSessionStore.SESSIONS_DIRECTORY + ", writable by this user, and installs the"
+      + " root-owned " + POLICY_HELPER + " with a passwordless sudo grant for it. Re-run that"
+      + " step from the warden release you are running whenever you upgrade the library.";
+  private static final String NEWER_WARDEN = "A newer warden set this machine up. Update this program to a warden release of the"
+      + " installed contract, and do not run the install step of the release it has now, which would take " + POLICY_HELPER
+      + " away from the newer one.";
   private static final String LOAD_ACTION = "load";
   private static final String UNLOAD_ACTION = "unload";
   private static final int WORLD_WRITABLE_MODE_BITS = 0b000_010_010;
@@ -62,8 +76,14 @@ final class AppArmorSessionPolicy {
         Optional.of(names.stackedLabel()),
         namespaceMountPoints
     );
-    PrivilegedProcesses.requireSuccess(PrivilegedProcesses.exitThroughInterrupts(sudo, loadCommand(names.sessionId(), timeouts),
-        policy.text(), timeouts, PrivilegedProcesses::start));
+    handOver(policy.text(), names, timeouts, sudo, loadedProfiles, PrivilegedProcesses::start);
+  }
+
+  static void handOver(String policy, AppArmorSessionProfileNames names, SandboxTimeouts timeouts, Path sudo, Path loadedProfiles,
+      Function<List<String>, Process> starter) {
+    PrivilegedExit load = PrivilegedProcesses.exitThroughInterrupts(sudo, loadCommand(names.sessionId(), timeouts), policy, timeouts,
+        starter);
+    SudoGrant.requireLoaded(load, sudo, timeouts, starter);
     LoadedProfiles.requireEnforced(loadedProfiles, names);
   }
 
@@ -112,69 +132,88 @@ final class AppArmorSessionPolicy {
   }
 
   static void requireInstalled() {
-    Optional<String> missing = missingPrerequisite();
-    if (missing.isEmpty()) {
-      return;
+    Optional<SetupProblem> missing = missingPrerequisite(BwrapSessionStore.SESSIONS_DIRECTORY, POLICY_HELPER, POLICY_DIRECTORY);
+    if (missing.isPresent()) {
+      throw notReady(missing.get());
     }
-    String message = "Linux sandboxing requires a one-time install step"
-        + " (see scripts/install-apparmor-policy.sh) before any session can launch: it creates "
-        + BwrapSessionStore.SESSIONS_DIRECTORY + ", writable by this user, and installs the"
-        + " root-owned " + POLICY_HELPER + " with a passwordless sudo grant for it. Re-run that"
-        + " step from the warden release you are running whenever you upgrade the library."
-        + " Problem: " + missing.get() + ".";
-    throw new SandboxEstablishmentException(message);
   }
 
-  private static Optional<String> missingPrerequisite() {
-    return missingPrerequisite(BwrapSessionStore.SESSIONS_DIRECTORY, POLICY_HELPER, POLICY_DIRECTORY);
+  static SandboxHostNotReadyException notReady(SetupProblem problem) {
+    int required = Integer.parseInt(POLICY_HELPER_CONTRACTS.getLast());
+    boolean ofNewerWarden = problem.installedContract()
+        .orElse(required) > required;
+    return new SandboxHostNotReadyException((ofNewerWarden ? NEWER_WARDEN : INSTALL_STEP) + " Problem: " + problem.what() + ".", null,
+        problem.reason(), problem.path(), problem.installedContract(),
+        problem.reason() == SandboxHostNotReadyReason.OTHER_CONTRACT ? OptionalInt.of(required) : OptionalInt.empty());
   }
 
-  static Optional<String> missingPrerequisite(Path sessions, Path helper, Path policyDirectory) {
-    if (!Files.isDirectory(sessions) || !Files.isWritable(sessions)) {
-      return Optional.of(sessions + " is missing or not writable by this user");
+  static Optional<SetupProblem> missingPrerequisite(Path sessions, Path helper, Path policyDirectory) {
+    for (Path part : List.of(sessions, helper, policyDirectory)) {
+      if (Files.notExists(part)) {
+        return Optional.of(new SetupProblem(SandboxHostNotReadyReason.NOT_INSTALLED, part, part + " is missing"));
+      }
     }
-    Optional<String> spelling = spelledAsTheKernelResolvesIt(sessions);
-    if (spelling.isPresent()) {
-      return spelling;
-    }
-    Optional<String> reach = reachableOnlyByItsOwner(sessions);
-    if (reach.isPresent()) {
-      return reach;
-    }
-    if (!Files.isExecutable(helper)) {
-      return Optional.of(helper + " is missing or not executable");
-    }
-    Optional<String> ownership = rootOwnedAndOnlyRootWritable(helper);
-    if (ownership.isPresent()) {
-      return ownership;
-    }
-    Optional<String> policyProblem = rootOwnedAndOnlyRootWritable(policyDirectory);
-    if (policyProblem.isPresent()) {
-      return policyProblem;
-    }
-    return contractMismatch(helper);
+    return reachableOnlyByItsOwner(sessions)
+        .map(reach -> new SetupProblem(ownedByAnotherUser(sessions) ? SandboxHostNotReadyReason.INSTALLED_FOR_ANOTHER_USER
+            : SandboxHostNotReadyReason.INSTALLATION_ALTERED, sessions, reach))
+        .or(() -> altered(sessions, writableDirectory(sessions)))
+        .or(() -> altered(sessions, spelledAsTheKernelResolvesIt(sessions)))
+        .or(() -> altered(helper, Files.isExecutable(helper) ? Optional.empty() : Optional.of(helper + " is not executable")))
+        .or(() -> altered(helper, rootOwnedAndOnlyRootWritable(helper)))
+        .or(() -> altered(policyDirectory, rootOwnedAndOnlyRootWritable(policyDirectory)))
+        .or(() -> contractMismatch(helper));
   }
 
-  static Optional<String> contractMismatch(Path helper) {
+  private static Optional<SetupProblem> altered(Path part, Optional<String> what) {
+    return what.map(problem -> new SetupProblem(SandboxHostNotReadyReason.INSTALLATION_ALTERED, part, problem));
+  }
+
+  private static Optional<String> unread(String what, Exception failure) {
+    if (HostToolCheck.lasts(failure)) {
+      return Optional.of(what + ": " + failure);
+    }
+    throw new SandboxEstablishmentException("warden could not check its installation on this machine, because it " + what + ": " + failure
+        + ". Nothing was started", failure);
+  }
+
+  private static Optional<String> writableDirectory(Path directory) {
+    return Files.isDirectory(directory) && Files.isWritable(directory) ? Optional.empty()
+        : Optional.of(directory + " is not a directory this user can write");
+  }
+
+  private static boolean ownedByAnotherUser(Path directory) {
+    try {
+      return (int) Files.getAttribute(directory, "unix:uid") != uidOfThisProcess();
+    } catch (IOException | UnsupportedOperationException _) {
+      return false;
+    }
+  }
+
+  static Optional<SetupProblem> contractMismatch(Path helper) {
     Optional<String> declared;
     try {
       declared = declaredContract(helper);
     } catch (IOException e) {
-      return Optional.of("could not read " + helper + ": " + e);
+      return altered(helper, unread("could not read " + helper, e));
+    } catch (UncheckedIOException e) {
+      return altered(helper, unread("could not read " + helper, e.getCause()));
     }
     if (declared.isEmpty()) {
-      return Optional.of(
-          helper + " predates the contract this library checks for and was installed by an older"
-              + " warden release, so it will refuse the policy this one generates"
-      );
+      return Optional.of(new SetupProblem(SandboxHostNotReadyReason.OTHER_CONTRACT, helper, helper
+          + " predates the contract this library checks for and was installed by an older"
+          + " warden release, so it will refuse the policy this one generates"));
     }
     if (POLICY_HELPER_CONTRACTS.contains(declared.get())) {
       return Optional.empty();
     }
-    return Optional.of(
+    return Optional.of(new SetupProblem(SandboxHostNotReadyReason.OTHER_CONTRACT, helper,
         helper + " declares contract " + declared.get() + ", and this warden release generates"
-            + " policy for contract " + POLICY_HELPER_CONTRACTS
-    );
+            + " policy for contract " + POLICY_HELPER_CONTRACTS, contractNumber(declared.get())));
+  }
+
+  private static OptionalInt contractNumber(String declared) {
+    return CONTRACT_NUMBER.matcher(declared)
+        .matches() ? OptionalInt.of(Integer.parseInt(declared)) : OptionalInt.empty();
   }
 
   private static Optional<String> declaredContract(Path helper) throws IOException {
@@ -203,7 +242,7 @@ final class AppArmorSessionPolicy {
               + " path, or bind-mount the volume onto it"
       );
     } catch (IOException e) {
-      return Optional.of("could not resolve " + directory + ": " + e);
+      return unread("could not resolve " + directory, e);
     }
   }
 
@@ -239,7 +278,7 @@ final class AppArmorSessionPolicy {
       }
       return Optional.empty();
     } catch (IOException | UnsupportedOperationException e) {
-      return Optional.of("could not read the ownership and permissions behind " + directory + ": " + e);
+      return unread("could not read the ownership and permissions behind " + directory, e);
     }
   }
 
@@ -254,7 +293,7 @@ final class AppArmorSessionPolicy {
       }
       return Optional.empty();
     } catch (IOException | UnsupportedOperationException e) {
-      return Optional.of("could not read the ownership of " + path + ": " + e);
+      return unread("could not read the ownership of " + path, e);
     }
   }
 }

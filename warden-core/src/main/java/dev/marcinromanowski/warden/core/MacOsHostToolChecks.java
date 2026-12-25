@@ -22,7 +22,7 @@ final class MacOsHostToolChecks {
           .toString();
       Path target = onTheReadOnlyRootStore(facts, check.walk(name, sessionTool, NO_USER, HostToolContent.MACH_O_FILE));
       if (!target.equals(sessionTool)) {
-        throw HostToolCheck.refused(name, sessionTool, "resolves to " + target + ", and warden starts it by its fixed path");
+        throw HostToolCheck.refused(name, sessionTool, sessionTool, "resolves to " + target + ", and warden starts it by its fixed path");
       }
     }
     return new CheckedMacOsHostTools(
@@ -38,11 +38,11 @@ final class MacOsHostToolChecks {
       try {
         onIt = facts.onTheReadOnlyRootStore(hop);
       } catch (IOException unreadable) {
-        throw HostToolCheck.refused(walked.tool(), walked.given(), "passes through " + hop + ", whose volume cannot be read: "
-            + unreadable);
+        throw HostToolCheck.unreadable(walked.tool(), walked.given(), hop, "passes through " + hop + ", whose volume cannot be read: "
+            + unreadable, unreadable);
       }
       if (!onIt) {
-        throw HostToolCheck.refused(walked.tool(), walked.given(), "passes through " + hop + ", which is not on the read-only volume"
+        throw HostToolCheck.refused(walked.tool(), walked.given(), hop, "passes through " + hop + ", which is not on the read-only volume"
             + " mounted at /, so an access control list warden does not read could let a user change it");
       }
     }
