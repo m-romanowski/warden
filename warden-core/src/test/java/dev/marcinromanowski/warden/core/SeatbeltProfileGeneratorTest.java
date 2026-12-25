@@ -506,6 +506,7 @@ class SeatbeltProfileGeneratorTest {
             "(deny sysctl-read (sysctl-name-prefix \"net.cfil.\"))",
             "(deny sysctl-read (sysctl-name-prefix \"debug.bpf\"))",
             "(deny sysctl-read (sysctl-name-prefix \"net.link.generic.system.get_ports_used\"))",
+            "(deny sysctl-read (sysctl-name-prefix \"kern.memacct\"))",
             "(allow process-info-listpids)"
         );
   }

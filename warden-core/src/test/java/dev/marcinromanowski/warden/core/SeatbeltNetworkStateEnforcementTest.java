@@ -40,6 +40,7 @@ class SeatbeltNetworkStateEnforcementTest {
       "net.cfil.sock_list",
       "debug.bpf_stats"
   );
+  private static final List<String> ASKING_FOR_ARGUMENTS = List.of("kern.memacct");
   private static final List<String> STAYING_OPEN = List.of(
       "kern.skywalk.features",
       "net.link.generic.system.ifcount",
@@ -167,6 +168,7 @@ class SeatbeltNetworkStateEnforcementTest {
           List.of(probe.toString(), denied.toString(), first.token(), second.token()),
           NON_EMPTY,
           ANSWERING,
+          ASKING_FOR_ARGUMENTS,
           STAYING_OPEN
       )
           .flatMap(List::stream)
@@ -202,6 +204,8 @@ class SeatbeltNetworkStateEnforcementTest {
         .containsAllEntriesOf(ProcessInfoCells.expected(outsidePhases, refused, List.of("SYS"), "answers"))
         .containsAllEntriesOf(ProcessInfoCells.expected(outsidePhases, NON_EMPTY, List.of("LEN"), "some"))
         .containsAllEntriesOf(ProcessInfoCells.expected(List.of(INSIDE), bitmaps, List.of("lo0"), "errno=1"))
-        .containsAllEntriesOf(ProcessInfoCells.expected(List.of(INSIDE), refused, List.of("SYS"), "errno=1"));
+        .containsAllEntriesOf(ProcessInfoCells.expected(List.of(INSIDE), refused, List.of("SYS"), "errno=1"))
+        .containsAllEntriesOf(ProcessInfoCells.expected(outsidePhases, ASKING_FOR_ARGUMENTS, List.of("SYS"), "errno=22"))
+        .containsAllEntriesOf(ProcessInfoCells.expected(List.of(INSIDE), ASKING_FOR_ARGUMENTS, List.of("SYS"), "errno=1"));
   }
 }

@@ -318,6 +318,8 @@ for them in its own session. What it inherits at its start is
   port bitmap, the skywalk statistics, the content filter and the packet capture state. The socket
   lists hold unix socket paths, ports and peers of every process and the bitmap holds their ports.
   The other three are denied as the same family, and no row shows what they carry.
+- **`kern.memacct` is denied by name.** The kernel's memory accounting takes arguments from its caller
+  and no payload needs it.
 - **Pid lists stay granted.** They give the pids `kern.proc` gives, and refusing them breaks `lsof`
   on the own pid, listing the own children and flight recordings.
 - **launchd describes no job**: `print`, `dumpstate` and `list` of a job are refused, `managerpid`
@@ -446,7 +448,7 @@ package or of reflection, while every file and network grant is the caller's to 
   it answers 502, because the test's listener sits on a private address the proxy never connects
   to, so the case holds what reaches the egress boundary, not what lies beyond it.
 - **macOS refuses some routes to any sandboxed process.** An AppleEvent asking Finder to open a URL,
-  a `launchctl` job reaching the network or reading a file, and a command file handed to Terminal
+  a job submitted with `launchctl` reaching the network or reading a file, and a command file handed to Terminal
   reach nothing even under `(version 1)(allow default)`, while each works from outside. They are
   kept as experiments of that platform fact, not as evidence for warden's clauses.
 - **What bites you in the routes through an app.** Each case that opens Safari, asks Finder to open a
