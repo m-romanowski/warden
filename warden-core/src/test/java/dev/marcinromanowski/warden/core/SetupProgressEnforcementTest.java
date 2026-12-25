@@ -47,6 +47,7 @@ class SetupProgressEnforcementTest {
   private static final Duration WAKE_CEILING = Duration.ofSeconds(75);
   private static final Duration LONGEST_STEP = Duration.ofMillis(250);
   private static final Duration LONGEST_STARVED_GAP = Duration.ofMillis(617);
+  private static final Duration CAPTURE_HOLD = Duration.ofSeconds(1);
   private static final Duration STARVED_LIMIT = Duration.ofSeconds(120);
   private static final Duration STARVED_REFUSAL = SMALL_BOUND.multipliedBy(LONGEST_STARVED_GAP.toMillis())
       .dividedBy(LONGEST_STEP.toMillis())
@@ -57,6 +58,7 @@ class SetupProgressEnforcementTest {
   private int launches;
   private int servers;
   private final List<Duration> largestGaps = new ArrayList<>();
+  private final List<Duration> captureGaps = new ArrayList<>();
 
   @Test
   void setupThatKeepsTheInitBusyPastSmallPayloadStartIsAcceptedWithItsPayload() throws Exception {
@@ -108,7 +110,7 @@ class SetupProgressEnforcementTest {
     assertThat(wrong)
         .isEmpty();
     assertThat(outcomes)
-        .containsOnlyKeys("accepted, marker, answered");
+        .containsOnlyKeys("accepted, marker, answered the init's lookup");
   }
 
   @Test
@@ -137,13 +139,32 @@ class SetupProgressEnforcementTest {
     List<Process> hogs = hogs(STARVING_HOGS);
     try {
       for (int run = 0; run < RUNS; run++) {
-        outcomes.merge(starved(true, "run " + run, wrong), 1, Integer::sum);
+        outcomes.merge(starved(true, true, "run " + run, wrong), 1, Integer::sum);
       }
     } finally {
       stop(hogs);
     }
     System.out.println("OBSERVED setup stalled on a FUSE server, launcher under SCHED_IDLE and " + STARVING_HOGS + " hogs " + outcomes);
     System.out.println("OBSERVED largest sampling gaps of the starved launcher " + largestGaps);
+    System.out.println("OBSERVED widest gaps of the capture's readings, the launcher stopped for " + CAPTURE_HOLD + " once sampled "
+        + captureGaps);
+
+    assertThat(wrong)
+        .isEmpty();
+    assertThat(outcomes)
+        .containsOnlyKeys("refused, no progress, no marker, stalled");
+  }
+
+  @Test
+  void setupStalledOnFuseServerWhileTheLauncherRunsUnstarvedCountsAllOfItsWallTimeAndIsRefusedAtPayloadStartWithNoPayload()
+      throws Exception {
+    Map<String, Integer> outcomes = new TreeMap<>();
+    List<String> wrong = new ArrayList<>();
+    for (int run = 0; run < RUNS; run++) {
+      outcomes.merge(starved(true, false, "run " + run, wrong), 1, Integer::sum);
+    }
+    System.out.println("OBSERVED setup stalled on a FUSE server, launcher unstarved " + outcomes);
+    System.out.println("OBSERVED widest gaps of the unstarved capture's readings " + captureGaps);
 
     assertThat(wrong)
         .isEmpty();
@@ -158,7 +179,7 @@ class SetupProgressEnforcementTest {
     List<Process> hogs = hogs(STARVING_HOGS);
     try {
       for (int run = 0; run < RUNS; run++) {
-        outcomes.merge(starved(false, "run " + run, wrong), 1, Integer::sum);
+        outcomes.merge(starved(false, true, "run " + run, wrong), 1, Integer::sum);
       }
     } finally {
       stop(hogs);
@@ -166,6 +187,8 @@ class SetupProgressEnforcementTest {
     System.out.println("OBSERVED busy setup of " + MOUNTS + " mounts, launcher under SCHED_IDLE and " + STARVING_HOGS + " hogs "
         + outcomes);
     System.out.println("OBSERVED largest sampling gaps of the starved launcher " + largestGaps);
+    System.out.println("OBSERVED widest gaps of the capture's readings, the launcher stopped for " + CAPTURE_HOLD + " once sampled "
+        + captureGaps);
 
     assertThat(wrong)
         .isEmpty();
@@ -249,16 +272,21 @@ class SetupProgressEnforcementTest {
         return outcome + server.get()
             .stalledNow();
       }
-      return mode.equals(StallingServer.EVERY_TWENTY_SECONDS) ? outcome + server.get()
-          .delayedNow() : outcome + server.get()
-          .answeredOthersNow();
+      if (mode.equals(StallingServer.EVERY_TWENTY_SECONDS)) {
+        return outcome + server.get()
+            .delayedNow();
+      }
+      System.out.println("OBSERVED " + run + " answered " + server.get()
+          .answered());
+      return outcome + server.get()
+          .answeredTheInitsLookupNow();
     } finally {
       server.get()
           .end();
     }
   }
 
-  private String starved(boolean stalled, String run, List<String> wrong) throws IOException, InterruptedException {
+  private String starved(boolean stalled, boolean starving, String run, List<String> wrong) throws IOException, InterruptedException {
     Path probeScratch = Files.createDirectories(scratch.resolve("starved-" + launches++));
     Path served = Files.createDirectories(probeScratch.resolve("served"));
     Path go = probeScratch.resolve("go");
@@ -266,7 +294,7 @@ class SetupProgressEnforcementTest {
         .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"), SetupStopProbe.class.getName(),
         probeScratch.toString(), String.valueOf(stalled ? 0 : MOUNTS), String.valueOf(SMALL_BOUND.toSeconds()),
         String.valueOf(SandboxTimeouts.DEFAULT_PRIVILEGED_COMMAND.toSeconds()), stalled ? served.resolve("dir")
-            .toString() : SetupStopProbe.NONE, stalled ? go.toString() : SetupStopProbe.NONE));
+            .toString() : SetupStopProbe.NONE, stalled ? go.toString() : SetupStopProbe.NONE, SetupStopProbe.NONE));
     Thread watchdog = ProbeTrees.endedAfter(probe, STARVED_LIMIT);
     BufferedReader lines = new BufferedReader(new InputStreamReader(probe.getInputStream(), StandardCharsets.UTF_8));
     Optional<StallingServer> server = Optional.empty();
@@ -285,7 +313,10 @@ class SetupProgressEnforcementTest {
           Files.createFile(go);
         }
         if (line.equals(SetupStopProbe.LAUNCHING)) {
-          initAt = starveOnceTheInitAppears(launcher, run, wrong);
+          initAt = onceTheInitAppears(launcher, starving, run, wrong);
+        }
+        if (line.equals(SetupStopProbe.SAMPLING) && starving) {
+          holdTheSamplingLauncher(launcher, run, wrong);
         }
         if (line.startsWith(SetupStopProbe.OUTCOME)) {
           outcome = line.substring(SetupStopProbe.OUTCOME.length());
@@ -308,22 +339,28 @@ class SetupProgressEnforcementTest {
       return "no outcome";
     }
     Duration decided = Duration.ofNanos(outcomeAt - initAt);
-    if (stalled && (decided.compareTo(SMALL_BOUND.minus(LONGEST_STEP)) < 0 || decided.compareTo(STARVED_REFUSAL) > 0)) {
+    Duration latest = starving ? STARVED_REFUSAL : SMALL_BOUND.plus(MARGIN);
+    if (stalled && (decided.compareTo(SMALL_BOUND.minus(LONGEST_STEP)) < 0 || decided.compareTo(latest) > 0)) {
       wrong.add(run + " was decided " + decided + " after its init appeared, outside " + SMALL_BOUND.minus(LONGEST_STEP) + " to "
-          + STARVED_REFUSAL + ": " + outcome);
+          + latest + ": " + outcome);
     }
     largestGaps.add(Duration.ofMillis(Long.parseLong(outcome.replaceFirst("^.* gap-ms=(\\d+) .*$", "$1"))));
+    captureGaps.add(Duration.ofMillis(Long.parseLong(outcome.replaceFirst("^.* capture-gap-ms=(\\d+) .*$", "$1"))));
     long counted = Long.parseLong(outcome.replaceFirst("^.* counted-ms=(\\d+) .*$", "$1"));
     long wall = Long.parseLong(outcome.replaceFirst("^.* wall-ms=(\\d+) .*$", "$1"));
-    if (counted >= wall) {
+    if (starving && counted >= wall) {
       wrong.add(run + " counted " + counted + " ms of " + wall + " ms of wall time, so no gap of its capture passed a step: " + outcome);
+    }
+    if (!starving && counted != wall) {
+      wrong.add(run + " counted " + counted + " ms of " + wall + " ms of wall time unstarved, so a gap of its capture passed a step: "
+          + outcome);
     }
     String kind = outcome.startsWith("accepted") ? "accepted" : refusalOf(outcome);
     return kind + (outcome.contains(" marker=true") ? ", marker" : ", no marker") + (stalled ? server.map(StallingServer::stalledNow)
         .orElse(", no server") : "");
   }
 
-  private static long starveOnceTheInitAppears(long launcher, String run, List<String> wrong) throws IOException {
+  private static long onceTheInitAppears(long launcher, boolean starving, String run, List<String> wrong) throws IOException {
     long deadline = System.nanoTime() + END_LIMIT.toNanos();
     while (ProcessHandle.of(launcher)
         .stream()
@@ -332,11 +369,23 @@ class SetupProgressEnforcementTest {
       SandboxedPayloadRows.pause(Duration.ofMillis(5));
     }
     long appeared = System.nanoTime();
-    if (TestProcesses.run(List.of("/usr/bin/chrt", "-a", "-i", "-p", "0", String.valueOf(launcher)))
+    if (starving && TestProcesses.run(List.of("/usr/bin/chrt", "-a", "-i", "-p", "0", String.valueOf(launcher)))
         .exitCode() != 0) {
       wrong.add(run + " could not move the launcher to SCHED_IDLE");
     }
     return appeared;
+  }
+
+  private static void holdTheSamplingLauncher(long launcher, String run, List<String> wrong) throws IOException {
+    if (TestProcesses.run(List.of("/bin/kill", "-s", "STOP", "--", String.valueOf(launcher)))
+        .exitCode() != 0) {
+      wrong.add(run + " could not stop the launcher");
+    }
+    SandboxedPayloadRows.pause(CAPTURE_HOLD);
+    if (TestProcesses.run(List.of("/bin/kill", "-s", "CONT", "--", String.valueOf(launcher)))
+        .exitCode() != 0) {
+      wrong.add(run + " could not continue the launcher");
+    }
   }
 
   private static boolean namesAnInit(ProcessHandle handle) {

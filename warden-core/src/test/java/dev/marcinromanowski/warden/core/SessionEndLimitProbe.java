@@ -48,6 +48,9 @@ final class SessionEndLimitProbe {
   private static final List<FileInputStream> HELD = new ArrayList<>();
   private static final List<String> LINES = new CopyOnWriteArrayList<>();
   private static final List<String> LISTINGS = new CopyOnWriteArrayList<>();
+  private static final List<KillAnswer> PIDFD_KILLS = new CopyOnWriteArrayList<>();
+
+  private static volatile boolean limitHeldThroughTheFirstListing;
 
   private static String[] limits;
 
@@ -89,7 +92,8 @@ final class SessionEndLimitProbe {
   }
 
   private static void forced(Path scratch, String name) throws Exception {
-    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.before(_ -> {});
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.openingThrough(real -> SeamedCaptureLaunchHost.opening(real,
+        (_, open) -> killsRecorded(open.get())));
     SandboxLaunchRequest request = request(scratch, name);
     SandboxedProcess process = launcher(host)
         .launch(request);
@@ -107,7 +111,9 @@ final class SessionEndLimitProbe {
         release();
       }
       boolean waited = process.waitFor(Duration.ofSeconds(2));
-      System.out.println("run forced=" + forced + " waitFor=" + waited + " left=" + carriers(host.sessionId()));
+      System.out.println("run forced=" + forced + " waitFor=" + waited + " pidfdKills=" + PIDFD_KILLS.stream()
+          .map(KillAnswer::described)
+          .toList() + " left=" + carriers(host.sessionId()));
     } finally {
       answer(() -> {
         process.close();
@@ -117,7 +123,39 @@ final class SessionEndLimitProbe {
     }
   }
 
+  private static InitPidfd killsRecorded(InitPidfd real) {
+    return new InitPidfd() {
+      @Override
+      public long pid() {
+        return real.pid();
+      }
+
+      @Override
+      public KillAnswer kill() {
+        KillAnswer answer = real.kill();
+        PIDFD_KILLS.add(answer);
+        return answer;
+      }
+
+      @Override
+      public PollOutcome poll() {
+        return real.poll();
+      }
+
+      @Override
+      public void published() {
+        real.published();
+      }
+
+      @Override
+      public void close(PidfdCloseReason why) {
+        real.close(why);
+      }
+    };
+  }
+
   private static void close(Path scratch, String name, int spare) throws Exception {
+    limitHeldThroughTheFirstListing = spare == 0;
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.before(_ -> {})
         .startedAs(outer -> new SeamedKillProcess(outer, Runnable::run, SessionEndLimitProbe::recorded));
     SandboxLaunchRequest request = request(scratch, name);
@@ -172,6 +210,10 @@ final class SessionEndLimitProbe {
   }
 
   private static Stream<ProcessHandle> recorded(Supplier<Stream<ProcessHandle>> listing) {
+    List<FileInputStream> retaken = new ArrayList<>();
+    if (limitHeldThroughTheFirstListing && LISTINGS.isEmpty() && !HELD.isEmpty()) {
+      DescriptorExhaustionProbe.exhaust(retaken);
+    }
     try {
       List<ProcessHandle> handles = listing.get()
           .toList();
@@ -180,6 +222,18 @@ final class SessionEndLimitProbe {
     } catch (RuntimeException failed) {
       LISTINGS.add(FAILED_LISTING);
       throw failed;
+    } finally {
+      for (FileInputStream descriptor : retaken) {
+        closeQuietly(descriptor);
+      }
+    }
+  }
+
+  private static void closeQuietly(FileInputStream descriptor) {
+    try {
+      descriptor.close();
+    } catch (IOException _) {
+      LINES.add("a retaken descriptor did not close");
     }
   }
 

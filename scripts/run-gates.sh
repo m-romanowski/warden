@@ -14,7 +14,7 @@
 set -uo pipefail
 
 TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOG="${TMPDIR:-/tmp}/warden-verify.log"
+LOG="${TREE}/build/run-gates/gradle.log"
 VERDICT_JAR="${TREE}/build-logic/kernel-guard/build/libs/kernel-guard.jar"
 cd "${TREE}" || exit 1
 
@@ -123,6 +123,7 @@ if [[ "$(uname -s)" == "Linux" ]]; then
   fi
 fi
 
+mkdir -p "${TREE}/build/run-gates" || exit 1
 : > "${LOG}"
 if [[ "${platform}" == "MAC" ]]; then
   "${TREE}/scripts/provision-macos-test-payloads.sh" >> "${LOG}" 2>&1

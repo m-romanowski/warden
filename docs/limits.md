@@ -193,11 +193,17 @@ an allow at the resolved name, `/private/var/folders/...` rather than `/var/fold
 itself while the kernel presents the stripped name. warden strips that prefix for a deny and nothing
 strips it for an allow.
 
-> The six `linked root` rows of `SeatbeltDenyEnforcementMatrixTest`, one witness six times over: each
-> states the grants a resolved allow would give, so each fails on macOS while this stands, and the
-> macOS matrix cannot be green until it is resolved.
-> `refusesTheFileWhenTheDenyNamesItThroughTheDataVolumePrefix` holds the deny half of the data volume.
-> Nothing holds the allow half.
+warden does not resolve the allow itself, because a grant that follows a link goes wherever the link points
+at the launch, and a payload of an earlier session can have written a link inside its workspace. An
+`ALLOW_EXCEPTION` through a link is refused for the same reason. An ordinary allow through one is taken and
+opens nothing, so what a caller meets is a payload refused at a path the rule list seems to grant.
+
+> `SeatbeltResolvedSpellingEnforcementTest`:
+> `allowThroughLinkedDirectoryOpensNothingUntilAnAllowNamesTheResolvedDirectoryAndTheDenyHoldsBesideIt`,
+> `allowThroughTheDataVolumePrefixOpensNothingUntilAnAllowNamesTheStrippedPathAndTheDenyHoldsBesideIt`,
+> `refusesTheFileWhenTheDenyNamesItThroughTheDataVolumePrefix` for the deny half of the data volume. The six
+> `linked root` rows of `SeatbeltDenyEnforcementMatrixTest` name the resolved workspace beside the linked one
+> and hold every deny over it.
 
 ## A JVM on its default dual stack has no network on macOS
 

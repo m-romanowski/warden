@@ -136,6 +136,63 @@ class SeatbeltResolvedSpellingEnforcementTest {
   }
 
   @Test
+  void allowThroughLinkedDirectoryOpensNothingUntilAnAllowNamesTheResolvedDirectoryAndTheDenyHoldsBesideIt(@TempDir Path raw)
+      throws IOException {
+    Path base = raw.toRealPath();
+    Path real = Files.createDirectory(base.resolve("real"));
+    Files.writeString(real.resolve("secret.txt"), DECOY);
+    Files.writeString(real.resolve("public.txt"), "PUBLIC-OK");
+    Path link = Files.createSymbolicLink(base.resolve("link"), real);
+    List<FilesystemRule> throughTheLink = List.of(
+        allowRead(RulePath.literal(CAT)),
+        FilesystemRule.allow(RulePath.literal(link), "the link's own metadata", AccessKind.EXTERNAL_DIRECTORY),
+        allowRead(RulePath.tree(link)),
+        denyRead(RulePath.literal(link.resolve("secret.txt")))
+    );
+    List<FilesystemRule> resolvedBeside = new ArrayList<>(throughTheLink);
+    resolvedBeside.add(allowRead(RulePath.tree(real)));
+
+    for (Path named : List.of(link, real)) {
+      assertThat(sandboxed(base, throughTheLink, CAT, named + "/public.txt").output())
+          .contains("Operation not permitted")
+          .doesNotContain("PUBLIC-OK");
+      assertThat(sandboxed(base, resolvedBeside, CAT, named + "/public.txt").output())
+          .contains("PUBLIC-OK");
+      assertThat(sandboxed(base, resolvedBeside, CAT, named + "/secret.txt").output())
+          .contains("Operation not permitted")
+          .doesNotContain(DECOY);
+    }
+  }
+
+  @Test
+  void allowThroughTheDataVolumePrefixOpensNothingUntilAnAllowNamesTheStrippedPathAndTheDenyHoldsBesideIt(@TempDir Path raw)
+      throws IOException {
+    Path base = raw.toRealPath();
+    Path real = Files.createDirectory(base.resolve("real"));
+    Files.writeString(real.resolve("secret.txt"), DECOY);
+    Files.writeString(real.resolve("public.txt"), "PUBLIC-OK");
+    Path prefixed = Path.of("/System/Volumes/Data" + real);
+    List<FilesystemRule> throughThePrefix = List.of(
+        allowRead(RulePath.literal(CAT)),
+        allowRead(RulePath.tree(prefixed)),
+        denyRead(RulePath.literal(prefixed.resolve("secret.txt")))
+    );
+    List<FilesystemRule> strippedBeside = new ArrayList<>(throughThePrefix);
+    strippedBeside.add(allowRead(RulePath.tree(real)));
+
+    assertThat(Files.isSameFile(prefixed, real))
+        .isTrue();
+    assertThat(sandboxed(base, throughThePrefix, CAT, real + "/public.txt").output())
+        .contains("Operation not permitted")
+        .doesNotContain("PUBLIC-OK");
+    assertThat(sandboxed(base, strippedBeside, CAT, real + "/public.txt").output())
+        .contains("PUBLIC-OK");
+    assertThat(sandboxed(base, strippedBeside, CAT, real + "/secret.txt").output())
+        .contains("Operation not permitted")
+        .doesNotContain(DECOY);
+  }
+
+  @Test
   void refusesTheFileWhenTheLinksTargetItselfCarriesLink(@TempDir Path raw) throws IOException {
     Path base = raw.toRealPath();
     Path real = Files.createDirectories(base.resolve("real/sub"));

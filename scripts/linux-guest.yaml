@@ -19,11 +19,17 @@ disk: 20GiB
 mounts:
 - location: "~"
 
+# Lima runs a provision script at every boot. The marker makes the install happen once, at the first
+# boot, so a later start asks no package archive and keeps the versions a validation run measured.
 provision:
 - mode: system
   script: |
     #!/bin/bash
     set -eux -o pipefail
+    marker=/var/lib/warden-guest/packages-installed
+    if [ -e "${marker}" ]; then
+      exit 0
+    fi
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y \
@@ -34,6 +40,8 @@ provision:
       apparmor \
       apparmor-utils \
       rsync
+    install -d -m 0755 /var/lib/warden-guest
+    date -u +%Y-%m-%dT%H:%M:%SZ > "${marker}"
 
 probes:
 - description: "the enforcement toolchain is installed"

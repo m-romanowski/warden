@@ -96,7 +96,7 @@ class PayloadLoaderEnforcementTest {
   }
 
   @Test
-  void outerAndInitBwrapAndOneBridgeWithItsForksHoldTheEnvironmentsDescriptorBeforeThePayloadNeverSocatOrSleepAndNoProcessOnceItRuns()
+  void oneBridgeHoldsTheEnvironmentsDescriptorBeforeThePayloadBesideAtMostBwrapAndItsForksNeverSocatOrSleepAndNoProcessOnceItRuns()
       throws Exception {
     assertHeldOnlyByWardensOwnBeforeThePayloadAndByNoProcessOnceItRuns("descriptors", _ -> link -> link.contains(MEMFD),
         List.of(BWRAP_OUTER, BWRAP_INIT, BRIDGE, FORK_OF_THE_BRIDGE));

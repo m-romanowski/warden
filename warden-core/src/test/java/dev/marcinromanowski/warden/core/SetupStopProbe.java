@@ -23,6 +23,7 @@ final class SetupStopProbe {
   static final String OUTCOME = "outcome ";
   static final String MARKER = "ran";
   static final String PID = "pid ";
+  static final String SAMPLING = "sampling";
   static final String NONE = "-";
   private static final Duration SAMPLING_PAUSE = Duration.ofMillis(5);
 
@@ -40,6 +41,14 @@ final class SetupStopProbe {
       counted = clock.sample();
     }
     return new CountedAndWall(Duration.ofNanos(counted), Duration.ofNanos(readings.getLast() - readings.getFirst()));
+  }
+
+  static Duration widestGap(List<Long> readings) {
+    long widest = 0;
+    for (int reading = 1; reading < readings.size(); reading++) {
+      widest = Math.max(widest, readings.get(reading) - readings.get(reading - 1));
+    }
+    return Duration.ofNanos(widest);
   }
 
   static void main(String[] arguments) throws Exception {
@@ -93,7 +102,14 @@ final class SetupStopProbe {
     System.out.flush();
     long began = System.nanoTime();
     String outcome;
-    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {});
+    SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {})
+        .announcingTheFirstReading(() -> {
+          System.out.println(SAMPLING);
+          System.out.flush();
+        });
+    if (!arguments[6].equals(NONE)) {
+      host.loadingPolicyThrough(Path.of(arguments[6]));
+    }
     try (SandboxedProcess process = new BwrapSandboxedProcessLauncher(TestHostTools.linux(), _ -> {}, host)
         .launch(request)) {
       long returned = System.nanoTime() - began;
@@ -111,6 +127,7 @@ final class SetupStopProbe {
         .toMillis() + " wall-ms=" + counted.wall()
         .toMillis() + " gap-ms="
         + Duration.ofNanos(largestGap.get())
+        .toMillis() + " capture-gap-ms=" + widestGap(host.timeReadings())
         .toMillis() + " marker=" + Files.exists(root.resolve(MARKER)) + " session=" + (host.session() == null ? "none"
         : host.sessionId()));
     System.out.flush();

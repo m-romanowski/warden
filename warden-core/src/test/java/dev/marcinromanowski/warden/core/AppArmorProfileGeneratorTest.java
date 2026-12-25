@@ -10,7 +10,6 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.PathMount;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -20,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -34,7 +32,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 class AppArmorProfileGeneratorTest {
 
   private static final String PROFILE_NAME = "warden-test-profile";
-  private static final String ABSENT = "absent";
   private static final String WORKSPACE_ROOT_PATTERN = "/workspace/**";
   private static final String LINK_PROBE_PATH = "/workspace/target";
   private static final String SOMEWHERE_NO_CLAUSE_GRANTS = "/srv/warden-root";
@@ -1234,24 +1231,15 @@ class AppArmorProfileGeneratorTest {
         .hasMessageContaining("/tmp/handy-helper");
   }
 
-  @ParameterizedTest
-  @MethodSource("theBootstrapPathThisHostDoesNotHave")
+  @ParameterizedTest(allowZeroInvocations = true)
+  @MethodSource("dev.marcinromanowski.warden.core.BootstrapPathsOnThisHost#absent")
   void refusesTheExceptionNamingTheBootstrapPathThisHostDoesNotHave(Path absent) {
-    Path present = Path.of("/usr/share");
     FilesystemRule placeAndRun = rule(
         Set.of(AccessKind.READ, AccessKind.WRITE, AccessKind.EXECUTE),
         RulePath.literal(absent), Decision.ALLOW_EXCEPTION
     );
-    FilesystemRule overThePresentOne = rule(
-        Set.of(AccessKind.READ), RulePath.literal(present.resolve("warden-published-sample.txt")),
-        Decision.ALLOW_EXCEPTION
-    );
     FilesystemRule denyTheGlob = rule(Set.of(AccessKind.READ), RulePath.glob("**/.env*"), Decision.DENY);
 
-    assertThat(present)
-        .isDirectory();
-    assertThat(bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(overThePresentOne, denyTheGlob)))
-        .contains("priority=1 allow " + present.resolve("warden-published-sample.txt") + " r,");
     assertThatThrownBy(() -> bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(placeAndRun, denyTheGlob)))
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("the namespace puts nothing at")
@@ -1264,9 +1252,20 @@ class AppArmorProfileGeneratorTest {
   }
 
   @ParameterizedTest
-  @MethodSource("theBootstrapPathThisHostDoesNotHave")
-  void carriesTheExceptionAtTheDeviceNodeTheKernelFills(Path emptied) {
+  @MethodSource("dev.marcinromanowski.warden.core.BootstrapPathsOnThisHost#present")
+  void carriesTheExceptionUnderTheBootstrapPathThisHostHas(Path present) {
+    Path published = present.resolve("warden-published-sample.txt");
+    FilesystemRule overThePresentOne = rule(Set.of(AccessKind.READ), RulePath.literal(published), Decision.ALLOW_EXCEPTION);
+    FilesystemRule denyTheGlob = rule(Set.of(AccessKind.READ), RulePath.glob("**/.env*"), Decision.DENY);
+
+    assertThat(bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(overThePresentOne, denyTheGlob)))
+        .contains("priority=1 allow " + published + " r,");
+  }
+
+  @Test
+  void carriesTheExceptionAtTheDeviceNodeTheKernelFills() {
     Path node = Path.of("/dev/zero");
+    Path emptied = Path.of("/tmp/zero");
     FilesystemRule denyTheNode = rule(Set.of(AccessKind.READ), RulePath.glob("**/zero"), Decision.DENY);
 
     assertThat(bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List.of(
@@ -1671,34 +1670,6 @@ class AppArmorProfileGeneratorTest {
       sets.add(Set.copyOf(kinds));
     }
     return sets.stream();
-  }
-
-  private static Stream<Path> theBootstrapPathThisHostDoesNotHave() {
-    return Stream.of(theFirstBootstrapPathInSortedOrderThisHostDoesNotHave());
-  }
-
-  private static Path theFirstBootstrapPathInSortedOrderThisHostDoesNotHave() {
-    Map<Path, String> mountPoints = new TreeMap<>();
-    for (Path mountPoint : BwrapArgvGenerator.pathsThisBootstrapMountsOver()) {
-      mountPoints.put(mountPoint, stateOf(mountPoint));
-    }
-    assertThat(mountPoints)
-        .containsValue(ABSENT);
-    return mountPoints.entrySet()
-        .stream()
-        .filter(entry -> entry.getValue()
-            .equals(ABSENT))
-        .map(Map.Entry::getKey)
-        .findFirst()
-        .orElseThrow();
-  }
-
-  private static String stateOf(Path mountPoint) {
-    if (BwrapArgvGenerator.pathsTheKernelFills()
-        .contains(mountPoint)) {
-      return "filled by the kernel";
-    }
-    return Files.exists(mountPoint) ? "present" : ABSENT;
   }
 
   private static String bodyOfTheSessionCarryingTheStackedLabelEveryLoadSupplies(List<FilesystemRule> rules) {

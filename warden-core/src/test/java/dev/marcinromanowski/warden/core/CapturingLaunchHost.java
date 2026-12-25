@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 final class CapturingLaunchHost implements BwrapLaunchHost {
 
@@ -147,21 +148,30 @@ final class CapturingLaunchHost implements BwrapLaunchHost {
     String commandLine = handle.info()
         .commandLine()
         .orElse("");
-    List<String> status;
-    try {
-      status = Files.readAllLines(Path.of("/proc", String.valueOf(handle.pid()), "status"));
-    } catch (IOException | RuntimeException gone) {
-      status = List.of();
-    }
-    return new TermDelivery(handle.pid(), commandLine, mask(status, "SigPnd:"), mask(status, "ShdPnd:"), mask(status, "SigCgt:"));
+    List<String> status = statusOf(handle.pid());
+    OptionalLong pending = mask(status, "SigPnd:");
+    OptionalLong sharedPending = mask(status, "ShdPnd:");
+    OptionalLong withHandler = mask(status, "SigCgt:");
+    OptionalLong ignored = mask(status, "SigIgn:");
+    boolean statusRead = Stream.of(pending, sharedPending, withHandler, ignored)
+        .allMatch(OptionalLong::isPresent);
+    return new TermDelivery(handle.pid(), statusRead, commandLine, pending.orElse(0), sharedPending.orElse(0), withHandler.orElse(0),
+        ignored.orElse(0));
   }
 
-  private static long mask(List<String> status, String field) {
+  private static List<String> statusOf(long pid) {
+    try {
+      return Files.readAllLines(Path.of("/proc", String.valueOf(pid), "status"));
+    } catch (IOException | RuntimeException gone) {
+      return List.of();
+    }
+  }
+
+  private static OptionalLong mask(List<String> status, String field) {
     return status.stream()
         .filter(line -> line.startsWith(field))
-        .map(line -> Long.parseUnsignedLong(line.substring(field.length())
+        .mapToLong(line -> Long.parseUnsignedLong(line.substring(field.length())
             .strip(), 16))
-        .findFirst()
-        .orElse(0L);
+        .findFirst();
   }
 }

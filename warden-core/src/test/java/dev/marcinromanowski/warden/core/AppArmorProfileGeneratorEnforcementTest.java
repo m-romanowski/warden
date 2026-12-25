@@ -1210,33 +1210,51 @@ class AppArmorProfileGeneratorEnforcementTest {
   }
 
   @Test
-  void externalDirectoryPermitsTraversalWhileRefusingTheListing(
+  void externalDirectoryRefusesTheListingAndAddsNoTraversalTheReadThroughItNeeds(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path root = tempDirParameter.toRealPath();
     Path traversed = Files.createDirectory(root.resolve("traversed"));
     Path listed = Files.createDirectory(root.resolve("listed"));
     Files.writeString(traversed.resolve("inside.txt"), "REACHED-THROUGH");
+    Files.writeString(traversed.resolve("beside.txt"), "TOP-SECRET");
     Files.writeString(listed.resolve("inside.txt"), "ALSO-REACHED");
-    List<FilesystemRule> rules = List.of(
-        rule(Set.of(AccessKind.EXTERNAL_DIRECTORY), RulePath.literal(traversed.toString()), Decision.ALLOW),
-        rule(Set.of(AccessKind.READ), RulePath.literal(traversed.resolve("inside.txt")
-            .toString()), Decision.ALLOW),
+    Path readThroughTarget = traversed.resolve("inside.txt");
+    List<FilesystemRule> withoutTheDirectory = List.of(
+        rule(Set.of(AccessKind.READ), RulePath.literal(readThroughTarget.toString()), Decision.ALLOW),
         rule(Set.of(AccessKind.READ), RulePath.literal(listed.toString()), Decision.ALLOW)
     );
+    List<FilesystemRule> rules = new ArrayList<>(withoutTheDirectory);
+    rules.add(rule(Set.of(AccessKind.EXTERNAL_DIRECTORY), RulePath.literal(traversed.toString()), Decision.ALLOW));
 
+    SandboxExecResult readThroughWithoutTheDirectory;
+    try (LoadedAppArmorProfile profile = LoadedAppArmorProfile.load(withoutTheDirectory)) {
+      readThroughWithoutTheDirectory = profile.run(CAT_EXECUTABLE, readThroughTarget.toString());
+    }
     try (LoadedAppArmorProfile profile = LoadedAppArmorProfile.load(rules)) {
-      Path readThroughTarget = traversed.resolve("inside.txt");
       SandboxExecResult readThrough = profile.run(CAT_EXECUTABLE, readThroughTarget.toString());
+      SandboxExecResult readBeside = profile.run(CAT_EXECUTABLE, traversed.resolve("beside.txt")
+          .toString());
       SandboxExecResult listTraversed = profile.run(LIST_EXECUTABLE, traversed.toString());
       SandboxExecResult listRead = profile.run(LIST_EXECUTABLE, listed.toString());
 
+      assertThat(readThroughWithoutTheDirectory.output())
+          .contains("REACHED-THROUGH");
       assertThat(readThrough.output())
           .contains("REACHED-THROUGH");
+      assertThat(readBeside)
+          .matches(outcome -> outcome.exitCode() != 0);
+      assertThat(readBeside.output())
+          .doesNotContain("TOP-SECRET");
       assertThat(listTraversed)
           .matches(outcome -> outcome.exitCode() != 0);
+      assertThat(listTraversed.output())
+          .doesNotContain("inside.txt")
+          .doesNotContain("beside.txt");
       assertThat(listRead)
           .hasFieldOrPropertyWithValue("exitCode", 0);
+      assertThat(listRead.output())
+          .contains("inside.txt");
     }
   }
 

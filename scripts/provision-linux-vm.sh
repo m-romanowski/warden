@@ -61,6 +61,8 @@ limactl shell "${VM}" -- bash -lc '
   echo "bwrap:   $(bwrap --version)"
   echo "parser:  $(apparmor_parser --version | head -n 1)"
   echo "cc:      $(cc --version | head -n 1)"
+  installed="$(cat /var/lib/warden-guest/packages-installed 2> /dev/null)"
+  echo "apt:     ${installed:-no first-boot marker, so this guest installs its packages at every start}"
   echo "policy:  $(ls /usr/local/sbin/warden-apparmor-policy)"
   echo "marker:  $(stat -c "%U %a" /etc/warden-guest) $(cat /etc/warden-guest)"
   echo "userns:  kernel.apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"

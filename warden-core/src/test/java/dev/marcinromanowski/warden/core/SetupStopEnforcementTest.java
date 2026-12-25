@@ -8,7 +8,6 @@ import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,7 +18,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -168,11 +166,16 @@ class SetupStopEnforcementTest {
 
   private String stoppedDuringTheSetup(SetupStop stop, String run, List<String> wrong) throws IOException, InterruptedException {
     Path probeScratch = Files.createDirectories(scratch.resolve("launch-" + launches++));
+    Optional<HeldPolicyLoad> policyLoad = stop.when() == SetupStopTrigger.DURING_POLICY_LOAD
+        ? Optional.of(HeldPolicyLoad.in(probeScratch))
+        : Optional.empty();
     String java = String.join(" ", Path.of(System.getProperty("java.home"), "bin", "java")
         .toString(), "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"), SetupStopProbe.class.getName(),
         probeScratch.toString(), String.valueOf(stop.mounts()), String.valueOf(stop.bound()
             .toSeconds()), String.valueOf(stop.privileged()
-            .toSeconds()), SetupStopProbe.NONE, SetupStopProbe.NONE);
+            .toSeconds()), SetupStopProbe.NONE, SetupStopProbe.NONE, policyLoad.map(HeldPolicyLoad::sudo)
+            .map(Path::toString)
+            .orElse(SetupStopProbe.NONE));
     List<String> command = List.of("/usr/bin/script", "-q", "-e", "-c", "/bin/bash -mc '" + java + " & wait -f $!'", "/dev/null");
     Process probe = TestProcesses.start(command);
     Thread watchdog = ProbeTrees.endedAfter(probe, PROBE_LIMIT);
@@ -189,7 +192,7 @@ class SetupStopEnforcementTest {
           group = line.substring(SetupStopProbe.GROUP.length());
         }
         if (line.equals(SetupStopProbe.LAUNCHING) && group != null) {
-          stoppedAt = stopAndResume(stop, group, run, wrong);
+          stoppedAt = stopAndResume(stop, group, policyLoad, run, wrong);
         }
         if (line.startsWith(SetupStopProbe.OUTCOME)) {
           outcome = line.substring(SetupStopProbe.OUTCOME.length());
@@ -256,13 +259,14 @@ class SetupStopEnforcementTest {
     return "refused other";
   }
 
-  private static long stopAndResume(SetupStop stop, String group, String run, List<String> wrong) throws IOException, InterruptedException {
+  private static long stopAndResume(SetupStop stop, String group, Optional<HeldPolicyLoad> policyLoad, String run, List<String> wrong)
+      throws IOException, InterruptedException {
     if (stop.when() == SetupStopTrigger.BEFORE_BWRAP) {
       SandboxedPayloadRows.pause(BEFORE_THE_STOP);
     } else if (stop.when() == SetupStopTrigger.INIT_AT_TWENTY_TICKS) {
       awaitTheSampledInit(group, wrong, run);
     } else {
-      awaitThePolicyLoad(group, wrong, run);
+      awaitThePolicyLoad(policyLoad.orElseThrow(), wrong, run);
     }
     Optional<InitSample> beforeTheStop = initSample(group);
     System.out.println("OBSERVED before the STOP " + run + " init " + beforeTheStop);
@@ -278,6 +282,10 @@ class SetupStopEnforcementTest {
       wrong.add(run + " did not stop group " + group);
     }
     SandboxedPayloadRows.pause(stop.held());
+    if (policyLoad.isPresent()) {
+      Files.createFile(policyLoad.get()
+          .go());
+    }
     Optional<InitSample> beforeTheContinue = initSample(group);
     System.out.println("OBSERVED before the CONT " + run + " init wchan " + initWchan(group) + " init " + beforeTheContinue);
     if (stop.scope() == SetupStopScope.JOB_LAUNCHER_CONTINUED_FIRST) {
@@ -328,41 +336,17 @@ class SetupStopEnforcementTest {
     }
   }
 
-  private static void awaitThePolicyLoad(String group, List<String> wrong, String run) {
+  private static void awaitThePolicyLoad(HeldPolicyLoad policyLoad, List<String> wrong, String run) throws IOException {
     long deadline = System.nanoTime() + INIT_LIMIT.toNanos();
-    while (!parsingUnder(Long.parseLong(group)) && System.nanoTime() - deadline < 0) {
+    while (!Files.exists(policyLoad.held()) && System.nanoTime() - deadline < 0) {
       SandboxedPayloadRows.pause(Duration.ofMillis(1));
     }
-    if (!parsingUnder(Long.parseLong(group))) {
-      wrong.add(run + " saw no apparmor_parser under the launcher within " + INIT_LIMIT);
+    if (!Files.exists(policyLoad.held())) {
+      wrong.add(run + " saw no privileged command of the policy load held within " + INIT_LIMIT);
+      return;
     }
-  }
-
-  private static boolean parsingUnder(long pid) {
-    Path process = Path.of("/proc", String.valueOf(pid));
-    try {
-      if (Files.readString(process.resolve("comm"))
-          .strip()
-          .equals("apparmor_parser")) {
-        return true;
-      }
-      List<Long> children = new ArrayList<>();
-      try (Stream<Path> tasks = Files.list(process.resolve("task"))) {
-        for (Path task : tasks.toList()) {
-          for (String child : Files.readString(task.resolve("children"))
-              .strip()
-              .split("\\s+")) {
-            if (!child.isEmpty()) {
-              children.add(Long.parseLong(child));
-            }
-          }
-        }
-      }
-      return children.stream()
-          .anyMatch(SetupStopEnforcementTest::parsingUnder);
-    } catch (IOException | UncheckedIOException gone) {
-      return false;
-    }
+    System.out.println("OBSERVED " + run + " privileged command held after its sudo ended, " + Files.readString(policyLoad.held())
+        .strip());
   }
 
   private static Optional<Path> initOf(String group) {

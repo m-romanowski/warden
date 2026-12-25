@@ -32,6 +32,6 @@ record SlowClose(
   boolean termLostBetweenForkAndExec() {
     return sparedPayloadChildren.isEmpty() && !liveTokenChildren.isEmpty() && liveTokenChildren.stream()
         .allMatch(child -> termDeliveries.stream()
-            .anyMatch(delivery -> delivery.pid() == child && delivery.termPendingOrHandlerInstalledWhileStillTheShell()));
+            .anyMatch(delivery -> delivery.pid() == child && delivery.termTakenWhileStillTheShell()));
   }
 }

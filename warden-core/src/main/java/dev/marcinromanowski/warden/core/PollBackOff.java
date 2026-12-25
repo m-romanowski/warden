@@ -21,10 +21,11 @@ final class PollBackOff {
     this.began = clock.getAsLong();
   }
 
-  void pause() {
+  long pause() {
     if (clock.getAsLong() - began >= YOUNG_NANOS) {
       interval = Math.min(interval * 2, LONGEST_NANOS);
     }
     parker.accept(interval);
+    return interval;
   }
 }

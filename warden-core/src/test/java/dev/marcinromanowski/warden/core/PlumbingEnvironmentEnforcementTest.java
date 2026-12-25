@@ -39,6 +39,8 @@ class PlumbingEnvironmentEnforcementTest {
   private static final Set<String> OUTER_ENVIRONMENT = Set.of("PATH", "GLIBC_TUNABLES", "HOME", "PWD");
   private static final Set<String> BRIDGE_ENVIRONMENT = Set.of("PATH", "PWD", "GLIBC_TUNABLES", "HOME");
   private static final Set<String> BRIDGE_CHILD_ENVIRONMENT = Set.of("PATH", "PWD", "HOME");
+  private static final String PLUMBING_PATH = "/usr/bin:/bin";
+  private static final String PLUMBING_TUNABLES = "glibc.rtld.enable_secure=1";
   private static final Set<String> STARTED_BY_THE_EMBEDDING_JVM = Set.of("java", "jspawnhelper", "perl");
   private static final Duration END_LIMIT = Duration.ofSeconds(30);
   private static final Duration SEEN_LIMIT = Duration.ofSeconds(10);
@@ -92,17 +94,25 @@ class PlumbingEnvironmentEnforcementTest {
   }
 
   @Test
-  void gconvModuleOnTheCallersGconvPathLoadsOnlyIntoThePayload() throws Exception {
+  void gconvModuleOnTheCallersGconvPathLoadsOnlyIntoThePayloadAndIconvRefusesItWithoutDyingOfaSignal() throws Exception {
     Path root = root("gconv");
     Path marker = root.resolve("loads");
+    Path exits = root.resolve("iconv-exits");
     Path modules = LoaderProbe.gconvModules(root.resolve("gconv"), marker);
-    String convert = "/usr/bin/iconv -f " + LoaderProbe.GCONV_CHARSET + " -t UTF-8 < /dev/null > /dev/null 2>&1 || true";
+    String convert = "/usr/bin/iconv -f " + LoaderProbe.GCONV_CHARSET + " -t UTF-8 < /dev/null > /dev/null 2>&1; echo $? >> '" + exits
+        + "'";
     int controls = plainExec(root, "GCONV_PATH='" + modules + "' " + convert, marker);
     launch(root, Map.of("GCONV_PATH", modules.toString()), convert + "; /bin/sleep 0.2");
+    List<String> iconvExits = Files.readAllLines(exits);
+    System.out.println("OBSERVED iconv exits outside then inside " + iconvExits);
 
     assertThat(controls)
         .isPositive();
     assertLoadedOnlyIntoThePayload(marker, controls, 1);
+    assertThat(iconvExits)
+        .hasSize(2)
+        .allSatisfy(exit -> assertThat(Integer.parseInt(exit))
+            .isBetween(1, 127));
   }
 
   @Test
@@ -123,42 +133,70 @@ class PlumbingEnvironmentEnforcementTest {
 
   @Test
   void everyPlumbingProcessHoldsOnlyTheFixedEnvironmentAndTheBridgeScriptNoValue() throws Exception {
+    assertThat(System.getenv("PATH"))
+        .isNotNull()
+        .isNotEqualTo(PLUMBING_PATH);
     Path root = root("scan");
+    String home = Files.createDirectories(root.resolve("home"))
+        .toString();
     Map<String, String> caller = callerDecoys();
+    Map<String, String> given = new LinkedHashMap<>(caller);
+    given.put("HOME", home);
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {});
     List<String> wrong = new ArrayList<>();
     Map<String, Set<String>> seen = new TreeMap<>();
+    Map<String, Map<String, String>> plumbing = new TreeMap<>();
+    Map<String, String> payload = new TreeMap<>();
     String script;
     try (SandboxedProcess process = new BwrapSandboxedProcessLauncher(TestHostTools.linux(), _ -> {}, host)
-        .launch(request(root, caller, "/bin/sleep 5", Optional.of(URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT))))) {
+        .launch(request(root, given, "/bin/sleep 5", Optional.of(URI.create("http://127.0.0.1:" + SANDBOX_CONTROL_PLANE_PORT))))) {
       AppArmorSessionProfileNames names = AppArmorSessionProfileNames.of(host.sessionId());
-      awaitThePayload(names);
+      long sleeper = awaitThePayload(names);
       SandboxedPayloadRows.pause(Duration.ofMillis(500));
       script = Files.readString(BwrapSessionStore.SESSIONS_DIRECTORY.resolve(host.sessionId())
           .resolve("session")
           .resolve(BwrapSessionPaths.BRIDGE_SCRIPT_FILE_NAME));
+      environOf(sleeper)
+          .ifPresent(payload::putAll);
       for (long pid : carriers(names)) {
         Optional<Map<String, String>> environment = environOf(pid);
         String exe = exeOf(pid);
-        boolean payload = labelOf(pid)
+        boolean carriesThePayload = labelOf(pid)
             .contains(names.sessionProfile());
         if (environment.isEmpty()) {
           wrong.add("pid " + pid + " " + exe + " environ unreadable");
           continue;
         }
-        Set<String> variables = new TreeSet<>(environment.get()
-            .keySet());
-        seen.merge((payload ? "payload " : "plumbing ") + shortExe(exe, host.sessionId()), variables, (left, right) -> left);
-        if (!payload && !allowedForPlumbing(exe, host.sessionId(), variables)) {
-          wrong.add("plumbing pid " + pid + " " + shortExe(exe, host.sessionId()) + " holds " + variables);
+        String key = (carriesThePayload ? "payload " : "plumbing ") + shortExe(exe, host.sessionId());
+        seen.merge(key, new TreeSet<>(environment.get()
+            .keySet()), (left, right) -> left);
+        if (!carriesThePayload) {
+          plumbing.put(key + " pid " + pid, environment.get());
         }
       }
       process.destroyForcibly();
     }
+    Map<String, String> fixed = Map.of("PATH", PLUMBING_PATH, "GLIBC_TUNABLES", PLUMBING_TUNABLES, "HOME", home, "PWD",
+        root.toString());
+    plumbing.forEach((process, environment) -> wrong.addAll(unexpectedForPlumbing(process, environment, fixed)));
     System.out.println("OBSERVED environ names " + seen);
+    System.out.println("OBSERVED plumbing environ " + plumbing.toString()
+        .replace(host.sessionId(), "ID"));
 
+    assertThat(payload)
+        .containsEntry("HOME", home);
     assertThat(wrong)
         .isEmpty();
+    assertThat(plumbing)
+        .anySatisfy((process, _) -> assertThat(process)
+            .contains("tools/bwrap pid "))
+        .allSatisfy((_, environment) -> assertThat(environment)
+            .containsEntry("PATH", PLUMBING_PATH));
+    assertThat(plumbing.entrySet())
+        .filteredOn(entry -> entry.getKey()
+            .contains("tools/bwrap pid "))
+        .allSatisfy(entry -> assertThat(entry.getValue())
+            .containsEntry("GLIBC_TUNABLES", PLUMBING_TUNABLES));
     assertThat(seen.keySet())
         .anyMatch(key -> key.startsWith("plumbing ") && key.endsWith("tools/bwrap"))
         .anyMatch(key -> key.equals("plumbing " + AppArmorProfileGenerator.BWRAP_BRIDGE_DIRECTORY + "/"
@@ -184,16 +222,25 @@ class PlumbingEnvironmentEnforcementTest {
     return caller;
   }
 
-  private static boolean allowedForPlumbing(String exe, String sessionId, Set<String> variables) {
-    Set<String> unexpected = new TreeSet<>(variables);
-    if (exe.endsWith(sessionId + "/tools/bwrap")) {
-      unexpected.removeAll(OUTER_ENVIRONMENT);
-    } else if (exe.endsWith("/target-shell")) {
-      unexpected.removeAll(BRIDGE_ENVIRONMENT);
+  private static List<String> unexpectedForPlumbing(String process, Map<String, String> environment, Map<String, String> fixed) {
+    Set<String> allowed;
+    if (process.contains("tools/bwrap pid ")) {
+      allowed = OUTER_ENVIRONMENT;
+    } else if (process.contains("/target-shell pid ")) {
+      allowed = BRIDGE_ENVIRONMENT;
     } else {
-      unexpected.removeAll(BRIDGE_CHILD_ENVIRONMENT);
+      allowed = BRIDGE_CHILD_ENVIRONMENT;
     }
-    return unexpected.isEmpty() && variables.contains("PATH");
+    List<String> unexpected = new ArrayList<>();
+    environment.forEach((name, value) -> {
+      if (!allowed.contains(name) || !value.equals(fixed.get(name))) {
+        unexpected.add("plumbing " + process + " holds " + name + "=" + value);
+      }
+    });
+    if (!environment.containsKey("PATH")) {
+      unexpected.add("plumbing " + process + " holds no PATH");
+    }
+    return unexpected;
   }
 
   private Path root(String name) throws IOException {

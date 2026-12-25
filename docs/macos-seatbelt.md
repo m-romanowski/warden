@@ -1569,7 +1569,7 @@ users names its first 8 and counts the rest, so a long list cannot push the verd
 The question names no process because a pid list built from `ProcessHandle.descendants` loses a child that left the
 tree: after a double fork and `setsid` its parent is launchd and no descendant walk reaches it. That has a price. A
 listener on the wildcard address of that port, of any user, costs the payload its life within one poll, and it stays
-running. warden chose that because the answer carries no owner. Destroying the payload is what the guard can do
+running. One that is there before the launch refuses the launch instead, and stays running too. warden chose that because the answer carries no owner. Destroying the payload is what the guard can do
 without being able to tell, and leaving the holder alone is what it must do for the same reason. A payload's listener
 that left the tree ends with the destroy all the same, because the session's cleanup finds the session's processes by
 their signature and not by a walk, so the third query reports nothing listening. The same cleanup ends a child
@@ -1598,13 +1598,16 @@ machine's: while the table is full no process on it can open a socket or connect
 not, and each gets `No buffer space available`. After the holders end, `socket` kept failing for 1.0 to 1.1 s in three
 runs, and opened at once in one other run.
 
-Reports leave the poll thread, and one daemon thread hands them to the consumer. A consumer that blocks can neither
-hold the destroy, nor end the bound, nor blind the guard. While it is blocked the newest 16 reports are kept and older
-ones are dropped, and the next report delivered says how many went. What a consumer throws goes to that thread's
-uncaught exception handler, and nothing thrown inside a poll cancels the schedule.
+The poll thread only appends its reports to the session's diagnostics lines, which
+[major-version-notes.md](major-version-notes.md) describes the delivery of. A consumer that blocks can neither hold
+the destroy, nor end the bound, nor blind the guard. While it is blocked, at most 16 of the reports that can repeat,
+no answer and answers again, wait for it, and one line in the place of the further ones says how many were dropped. A
+report of a violation or of a destroy is not among those 16 and is not dropped for them. A consumer that throws costs
+no later report, and nothing thrown inside a poll cancels the schedule.
 
-`close` ends the guard: once it returns no query of the guard runs, its processes reaped, and no report is delivered,
-and what a blocked consumer has not taken by then is dropped. A second `close`, at the same time or later, returns only
+`close` ends the guard: once it returns no query of the guard runs, its processes reaped, and the guard makes no
+further report. What it reported before that and a blocked consumer has not taken yet is not dropped, it is delivered
+after `close` returned. A second `close`, at the same time or later, returns only
 once the first has finished, the destroy it owes included, however short the close wait. The decision to act and `close` take one lock. A violation judged before `close` takes it
 is acted on, and `close` waits for its reports, the third query's included. One judged after is not acted on, since
 the close stops that tree anyway. warden chose to finish the act over abandoning it because the third report is what
@@ -1695,7 +1698,7 @@ a `long` inside the launch rather than where it was set.
 > `blindTimeEndLineSaysItsTimeCountsFromTheFirstFailedQuery`,
 > `violationJudgedWhileTheCloseRunsIsNeverActedOnWithoutItsReport`,
 > `violationWhoseReportQueryTakesAsLongAsRealOneRacingTheClose`,
-> `reportsWaitingWhenCloseReturnsAreNeverDeliveredAfterItAsTheDocsSay`, `noQueryRunsAndNoReportArrivesAfterCloseReturned`,
+> `reportsWaitingWhenCloseReturnsAreDeliveredAfterItAndNoneIsProducedAfterIt`, `noQueryRunsAndNoReportArrivesAfterCloseReturned`,
 > `thirdQueryRunsTheStatedWaitAfterTheDestroy`, `closeRightAfterTheDestroyWaitsForTheThirdReportNoLongerThanItsStatedBound`,
 > `queryWhoseChildHoldsStderrPastTheExitEndsInsideItsTimeout`,
 > `reportOfferedBeforeTheCloseReachesSlowConsumerBeforeTheCloseReturns`,
@@ -1730,9 +1733,9 @@ a `long` inside the launch rather than where it was set.
 > `wildcardListenerBehindManyDescriptorsCostsTheProcessWithinPolls`, `loopbackListenerBehindManyDescriptorsRunsOn`,
 > `consumerBlockedOnTheFirstFailureReportNeitherEndsTheBoundNorBlindsTheGuard`,
 > `queryOverThousandsOfSocketsAnswersInsideItsTimeoutAndStillSeesTheListener`.
-> `GuardReportsTest`: `reportsArriveInOrderAndFinishingDeliversWhatIsWaiting`,
-> `whileTheConsumerIsBlockedTheOldestAreDroppedAndTheNextReportCountsThem`,
-> `consumerThatThrowsLeavesLaterReportsDelivered`, `statedNumberIsWhatTheReportsKeep`.
+> `GuardReportsTest`: `reportsArriveInOrderAndFinishingLeavesWhatIsAppended`,
+> `whileTheConsumerIsBlockedRepeatingReportsBeyondTheBoundAreCountedInOnePlaceholder`,
+> `consumerThatThrowsLeavesLaterReportsDeliveredByTheDrainer`, `statedNumberIsWhatTheRepeatingClassKeeps`.
 > `SandboxControlPlaneBindGuardEnforcementTest`: `listenerOnTheWildcardFromInsideTheSandboxCostsTheProcess`,
 > `closeWithConsumerBlockedThroughTheActEndsWithinTheDeliveryAllowanceOfItsHandOver`,
 > `listenerOnLoopbackFromInsideTheSandboxRunsOn`, `childListeningOnTheWildcardFromInsideTheSandboxCostsTheWholeTree`,
@@ -1740,7 +1743,7 @@ a `long` inside the launch rather than where it was set.
 > `listenerThatLeftTheTreeFromInsideTheSandboxIsNamedAndTheTreeIsDestroyed`,
 > `consumerFailingOnTheViolationReportStillCostsTheProcessAndCloseIsClean`,
 > `listenerHeldOnlyInUnixSocketMessageFromInsideTheSandboxCostsTheProcess`,
-> `listenerOfAnotherUserOnThePortCostsThePayloadAndStaysRunning`,
+> `listenerOfAnotherUserOnThePortRefusesTheLaunchNamingItAndStaysRunning`,
 > `socketTableFilledToItsCeilingLeavesTheQueryAnsweringInsideItsTimeout`,
 > `reportsOfTheDestroyArriveBeforeCloseRightAfterItReturnsAndBeforeTheProxyStops`.
 > `SandboxTimeoutsTest`: `bindGuardDefaultsAreTheStatedNumbers`,
@@ -1886,7 +1889,7 @@ paths and fails 11 of the 14 embedded rows, against a passing 14-row baseline.
 | J2 | `MacOsMonitorProtocolTest#worldWritableMonitorPipesRefuseBeforePayloadHandover` |
 | J4, J27 | `MacOsMonitorProtocolTest#embeddedKillToleratesMonitorEofAndKeepsTheBackendExitStatus` |
 | J6, J7 | Protocol ERROR and missing CLOSED acknowledgement rows |
-| J8, J9 | `MacOsMonitorHostTest#deadMonitorsLeavePublicWaitAndExitStatusReadable` |
+| J8, J9 | `MacOsMonitorHostTest#deadMonitorsLeavePublicWaitAndExitStatusReadableAndTheCloseReportsTheStopAsaLine` |
 | J10 | `MacOsMonitorProtocolTest#processTreeViewsExcludeIdentifiedHelpersEvenWhenTheyArePayloadChildren` |
 | J11 | `SessionGroupFailureTest#anEndedGroupCannotBeReopenedByBackendLiveness` |
 | J14 | `SessionGroupFailureTest#forceWaitProbesTheGroupWhileWaitingForHandles` |

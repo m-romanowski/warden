@@ -48,6 +48,7 @@ class SessionEndKernelEnforcementTest {
   private static final int LIVE_K_MINIMUM = 17;
   private static final int PROBE_RUNS = 5;
   private static final int SIGKILL_BIT = 1 << 8;
+  private static final long CLOSE_ON_EXEC = 02000000;
   private static final String HELD_PAYLOAD = "/bin/sh -c 'echo ready; while :; do echo x >> ticks; done' & while [ ! -e go ]; do"
       + " /bin/sleep 0.01; done; exit 0";
 
@@ -60,13 +61,13 @@ class SessionEndKernelEnforcementTest {
   void forcedDestroyAloneAtTheDescriptorLimitEndsTheSessionThroughItsPidfd() throws IOException {
     for (int run = 0; run < PROBE_RUNS; run++) {
       assertThat(probe("forced", "forced-" + run))
-          .isEqualTo("run forced=returned waitFor=true left=EMPTY");
+          .isEqualTo("run forced=returned waitFor=true pidfdKills=[SENT] left=EMPTY");
     }
   }
 
   @Test
   void closeAloneAtTheDescriptorLimitReturnsWithinTheGracefulWaitAndLeavesNothing() throws IOException {
-    List<String> measured = measuredCloses("close", SessionEndLimitProbe.FAILED_LISTING);
+    List<String> measured = measuredCloses("close", SessionEndLimitProbe.FAILED_LISTING, true);
 
     assertThat(measured)
         .hasSize(PROBE_RUNS)
@@ -76,13 +77,13 @@ class SessionEndKernelEnforcementTest {
 
   @Test
   void closeAloneWithOneFreeDescriptorListsNothingAndReturnsWithinTheGracefulWaitAndOneSecondAndLeavesNothing() throws IOException {
-    List<String> measured = measuredCloses("closeWithOneFree", "0");
+    List<String> measured = measuredCloses("closeWithOneFree", "0", false);
 
     assertThat(measured)
         .hasSize(PROBE_RUNS);
   }
 
-  private List<String> measuredCloses(String mode, String firstListing) throws IOException {
+  private List<String> measuredCloses(String mode, String firstListing, boolean everySettledRunMeasures) throws IOException {
     List<String> measured = new ArrayList<>();
     List<String> notMeasuring = new ArrayList<>();
     for (int attempt = 0; measured.size() < PROBE_RUNS && attempt < CLOSE_ATTEMPTS; attempt++) {
@@ -99,6 +100,11 @@ class SessionEndKernelEnforcementTest {
               .endsWith(" left=EMPTY"))
           .allSatisfy(result -> assertThat(number(result, "closeMs"))
               .isLessThanOrEqualTo(number(result, "gracefulMs") + CLOSE_MARGIN_MS));
+    }
+    if (everySettledRunMeasures) {
+      assertThat(notMeasuring)
+          .allSatisfy(result -> assertThat(result)
+              .contains(" settled=false "));
     }
     return measured;
   }
@@ -436,29 +442,36 @@ class SessionEndKernelEnforcementTest {
   }
 
   @Test
-  void sessionPidfdIsOpenedCloseOnExec() throws Exception {
+  void sessionPidfdIsOpenedCloseOnExecWhereAnInheritedDescriptorIsNot() throws Exception {
     PidfdBinding binding = LinuxSessionEnds.onThisJvm()
         .binding();
     Process target = TestProcesses.start(List.of("/bin/sleep", token));
     try {
       int descriptor = (int) binding.open(target.pid());
       try {
-        String flags = Files.readAllLines(Path.of("/proc/self/fdinfo", String.valueOf(descriptor)))
-            .stream()
-            .filter(line -> line.startsWith("flags:"))
-            .findFirst()
-            .orElseThrow()
-            .substring("flags:".length())
-            .strip();
+        long pidfdFlags = descriptorFlags(Path.of("/proc/self/fdinfo", String.valueOf(descriptor)));
+        long inheritedFlags = descriptorFlags(Path.of("/proc", String.valueOf(target.pid()), "fdinfo", "0"));
 
-        assertThat(Long.parseLong(flags, 8) & 02000000)
+        assertThat(pidfdFlags & CLOSE_ON_EXEC)
             .isNotZero();
+        assertThat(inheritedFlags & CLOSE_ON_EXEC)
+            .isZero();
       } finally {
         binding.close(descriptor);
       }
     } finally {
       target.destroyForcibly();
     }
+  }
+
+  private static long descriptorFlags(Path fdinfo) throws IOException {
+    return Long.parseLong(Files.readAllLines(fdinfo)
+        .stream()
+        .filter(line -> line.startsWith("flags:"))
+        .findFirst()
+        .orElseThrow()
+        .substring("flags:".length())
+        .strip(), 8);
   }
 
   private String probe(String mode, String name) throws IOException {

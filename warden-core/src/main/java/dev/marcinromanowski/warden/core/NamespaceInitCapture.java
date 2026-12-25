@@ -65,9 +65,13 @@ final class NamespaceInitCapture {
     return new PollBackOff(System::nanoTime, LockSupport::parkNanos);
   }
 
+  CaptureWait newWait(InterruptRecord interrupts) {
+    return new CaptureWait(bound.toNanos(), ceiling.toNanos(), interrupts, pauses.get(), new SampledClock(time, bound));
+  }
+
   SessionEnd capture(Process outer, AppArmorSessionProfileNames names, LineSink diagnostics) {
     InterruptRecord interrupts = new InterruptRecord();
-    CaptureWait wait = new CaptureWait(bound.toNanos(), ceiling.toNanos(), interrupts, pauses.get(), new SampledClock(time, bound));
+    CaptureWait wait = newWait(interrupts);
     try {
       return captureRefusingBeforeTheByte(outer, names, diagnostics, wait);
     } catch (CaptureRefused refused) {

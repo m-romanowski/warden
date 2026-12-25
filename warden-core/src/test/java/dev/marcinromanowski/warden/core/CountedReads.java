@@ -3,14 +3,23 @@ package dev.marcinromanowski.warden.core;
 final class CountedReads implements CharSequence {
 
   private final String line;
-  private long reads;
+  private final long[] counts;
 
   CountedReads(String line) {
+    this(line, new long[2]);
+  }
+
+  private CountedReads(String line, long[] counts) {
     this.line = line;
+    this.counts = counts;
   }
 
   long reads() {
-    return reads;
+    return counts[0];
+  }
+
+  long copies() {
+    return counts[1];
   }
 
   @Override
@@ -20,19 +29,19 @@ final class CountedReads implements CharSequence {
 
   @Override
   public char charAt(int index) {
-    reads++;
+    counts[0]++;
     return line.charAt(index);
   }
 
   @Override
   public CharSequence subSequence(int start, int end) {
-    reads += end - start;
-    return line.subSequence(start, end);
+    counts[0] += end - start;
+    return new CountedReads(line.substring(start, end), counts);
   }
 
   @Override
   public String toString() {
-    reads += line.length();
+    counts[1]++;
     return line;
   }
 }

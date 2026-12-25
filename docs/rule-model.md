@@ -245,9 +245,9 @@ whatever name the kernel presents still ends that way. See [deny-spellings.md](d
 
 **`EXTERNAL_DIRECTORY`** over one exact path is addressable, not listable, and `READ` beside it
 gives a listing. The directories a confined process walks through on the way to an allowed path need
-no grant of it on macOS, where the profile addresses each directory above an ordinary allow itself,
-see [macos-seatbelt.md](macos-seatbelt.md). On an allow it hands out a file's bytes on Linux and its
-metadata alone on macOS.
+no grant of it: on Linux AppArmor mediates no lookup, and on macOS the profile addresses each
+directory above an ordinary allow itself, see [macos-seatbelt.md](macos-seatbelt.md). On an allow it
+hands out a file's bytes on Linux and its metadata alone on macOS.
 
 > `addressesEveryDirectoryFromTheTreeGrantUpToTheFileSystemRootAsDirectoryAlone`, and
 > `SeatbeltAncestorMetadataEnforcementTest.everyShellEntersAndListsItsGrantedRootWithNoAncestorTheCallerWrote`
@@ -266,7 +266,7 @@ still refuses the exclusive lock and leaves the shared one, because the kernel a
 exclusive lock. On macOS locking goes through the descriptor: a deny naming only `LOCK` is refused,
 one naming it beside another kind enforces that kind alone, and an allow naming it grants nothing.
 
-> `externalDirectoryPermitsTraversalWhileRefusingTheListing`,
+> `externalDirectoryRefusesTheListingAndAddsNoTraversalTheReadThroughItNeeds`,
 > `externalDirectoryAloneGrantsFileContentsBecauseAppArmorHasNoMetadataOnlyRead`,
 > `externalDirectoryAloneGrantsFileMetadataAndNotItsContents`,
 > `executeRunsTheBinaryTheBootstrapLocationsDoNotCover`,

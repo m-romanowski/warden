@@ -46,12 +46,29 @@ final class LoaderProbe {
       }
       """;
 
+  private static final String GCONV_ENTRY_POINTS =
+      """
+
+      int gconv_init(void *step) {
+        return 1;
+      }
+
+      int gconv(void *step, void *data, const unsigned char **in, const unsigned char *end, unsigned char **out,
+          unsigned long *irreversible, int flush, int consume) {
+        return 1;
+      }
+      """;
+
   private LoaderProbe() {
   }
 
   static Path library(Path library, Path marker) throws IOException {
+    return library(library, marker, "");
+  }
+
+  private static Path library(Path library, Path marker, String entryPoints) throws IOException {
     Path source = library.resolveSibling(library.getFileName() + ".c");
-    Files.writeString(source, CONSTRUCTOR.formatted(marker));
+    Files.writeString(source, CONSTRUCTOR.formatted(marker) + entryPoints);
     SandboxExecResult compiled = TestProcesses.run(List.of("/usr/bin/cc", "-shared", "-fPIC", "-o", library.toString(), source.toString()));
     if (compiled.exitCode() != 0) {
       throw new IllegalStateException("the probe library did not compile: " + compiled.output());
@@ -61,7 +78,7 @@ final class LoaderProbe {
 
   static Path gconvModules(Path directory, Path marker) throws IOException {
     Files.createDirectories(directory);
-    library(directory.resolve(GCONV_CHARSET + ".so"), marker);
+    library(directory.resolve(GCONV_CHARSET + ".so"), marker, GCONV_ENTRY_POINTS);
     Files.writeString(directory.resolve("gconv-modules"), "module " + GCONV_CHARSET + "// INTERNAL " + GCONV_CHARSET + " 1\n"
         + "module INTERNAL " + GCONV_CHARSET + "// " + GCONV_CHARSET + " 1\n");
     return directory;

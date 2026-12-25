@@ -23,7 +23,8 @@ final class ProbeTrees {
   static void end(Process probe) {
     probe.descendants()
         .forEach(ProcessHandle::destroyForcibly);
-    probe.destroyForcibly();
+    probe.toHandle()
+        .destroyForcibly();
     try {
       probe.waitFor(5, TimeUnit.SECONDS);
     } catch (InterruptedException interrupted) {

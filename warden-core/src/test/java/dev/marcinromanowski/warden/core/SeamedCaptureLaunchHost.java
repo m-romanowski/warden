@@ -6,7 +6,6 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
@@ -30,6 +29,8 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
   private volatile BwrapSession session;
   private volatile Process outer;
   private volatile SessionEnd end;
+  private volatile Runnable firstReading = () -> {};
+  private volatile Path policySudo;
   private final List<Long> timeReadings = new CopyOnWriteArrayList<>();
 
   private SeamedCaptureLaunchHost(UnaryOperator<InitPidfds> pidfds, Consumer<Process> started, Consumer<Process> beforeCapture,
@@ -107,6 +108,16 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
     return this;
   }
 
+  SeamedCaptureLaunchHost announcingTheFirstReading(Runnable announce) {
+    firstReading = announce;
+    return this;
+  }
+
+  SeamedCaptureLaunchHost loadingPolicyThrough(Path sudo) {
+    policySudo = sudo;
+    return this;
+  }
+
   Process outer() {
     return outer;
   }
@@ -151,7 +162,7 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
       Path sudo
   ) {
     beforeLoad.run();
-    kernel.loadPolicy(request, names, sessionPaths, expansion, sudo);
+    kernel.loadPolicy(request, names, sessionPaths, expansion, policySudo == null ? sudo : policySudo);
   }
 
   @Override
@@ -180,8 +191,11 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
             .pid(), new CaptureTiming(() -> {
               long now = System.nanoTime();
               timeReadings.add(now);
+              if (timeReadings.size() == 1) {
+                firstReading.run();
+              }
               return now;
-            }, () -> new PollBackOff(System::nanoTime, LockSupport::parkNanos)));
+            }, NamespaceInitCapture::hostPauses));
     beforeCapture.accept(outer);
     SessionEnd captured = capture.capture(outer, names, diagnostics);
     end = captured;

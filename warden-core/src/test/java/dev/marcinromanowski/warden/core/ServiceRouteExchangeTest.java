@@ -206,6 +206,9 @@ class ServiceRouteExchangeTest {
         .isEmpty()) {
       throw new IllegalStateException(shape + " refused");
     }
+    if (line.copies() > 0) {
+      throw new IllegalStateException(shape + " scan copied the line " + line.copies() + " times, and no count sees work on a copy");
+    }
     return (double) line.reads() / line.length();
   }
 

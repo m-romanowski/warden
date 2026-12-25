@@ -19,10 +19,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -35,7 +33,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 class AppArmorExceptionContainmentEnforcementTest {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(30);
-  private static final String ABSENT = "absent";
   private static final String SEP = "---SEP---";
   private static final String DECOY = "FAKE-DECOY-NOT-REAL-aaaa";
   private static final String RAN = "PAYLOAD-RAN";
@@ -112,8 +109,8 @@ class AppArmorExceptionContainmentEnforcementTest {
         .contains(RAN);
   }
 
-  @ParameterizedTest
-  @MethodSource("theBootstrapPathThisHostDoesNotHave")
+  @ParameterizedTest(allowZeroInvocations = true)
+  @MethodSource("dev.marcinromanowski.warden.core.BootstrapPathsOnThisHost#absent")
   void refusesTheExceptionNamingTheBootstrapPathThisHostDoesNotHave(Path absent) throws IOException {
     Path base = fixtureOutsideEveryPathTheNamespaceMountsOver("absent-bootstrap");
     Path root = Files.createDirectories(base.resolve("ws"));
@@ -127,6 +124,15 @@ class AppArmorExceptionContainmentEnforcementTest {
         .isInstanceOf(SandboxRuleRejectedException.class)
         .hasMessageContaining("the namespace puts nothing at")
         .hasMessageContaining(absent.toString());
+  }
+
+  @Test
+  void carriesTheExceptionUnderTheBootstrapTreeThisHostHas() throws IOException {
+    Path base = fixtureOutsideEveryPathTheNamespaceMountsOver("present-bootstrap");
+    Path root = Files.createDirectories(base.resolve("ws"));
+    List<FilesystemRule> workspaceOnly = List.of(
+        FilesystemRule.allowReadWrite(RulePath.tree(root), "workspace rw, no execute")
+    );
 
     String underTheTreeTheHostHas = run(
         root, "echo " + RAN,
@@ -135,34 +141,6 @@ class AppArmorExceptionContainmentEnforcementTest {
 
     assertThat(underTheTreeTheHostHas)
         .contains(RAN);
-  }
-
-  private static Stream<Path> theBootstrapPathThisHostDoesNotHave() {
-    return Stream.of(theFirstBootstrapPathInSortedOrderThisHostDoesNotHave());
-  }
-
-  private static Path theFirstBootstrapPathInSortedOrderThisHostDoesNotHave() {
-    Map<Path, String> mountPoints = new TreeMap<>();
-    for (Path mountPoint : BwrapArgvGenerator.pathsThisBootstrapMountsOver()) {
-      mountPoints.put(mountPoint, stateOf(mountPoint));
-    }
-    assertThat(mountPoints)
-        .containsValue(ABSENT);
-    return mountPoints.entrySet()
-        .stream()
-        .filter(entry -> entry.getValue()
-            .equals(ABSENT))
-        .map(Map.Entry::getKey)
-        .findFirst()
-        .orElseThrow();
-  }
-
-  private static String stateOf(Path mountPoint) {
-    if (BwrapArgvGenerator.pathsTheKernelFills()
-        .contains(mountPoint)) {
-      return "filled by the kernel";
-    }
-    return Files.exists(mountPoint) ? "present" : ABSENT;
   }
 
   @Test

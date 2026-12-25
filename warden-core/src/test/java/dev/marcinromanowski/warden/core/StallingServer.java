@@ -24,14 +24,22 @@ final class StallingServer {
           print('MOUNT_FAILED', ctypes.get_errno(), flush=True)
           sys.exit(1)
       print('MOUNTED', os.getpid(), flush=True)
-      def tgid(pid):
+      def status(pid):
+          fields = {}
           try:
               for line in open(f'/proc/{pid}/status'):
-                  if line.startswith('Tgid:'):
-                      return int(line.split()[1])
+                  key, _, value = line.partition(':')
+                  fields[key] = value.split()
           except OSError:
-              return -1
-          return -1
+              pass
+          return fields
+      def tgid(pid):
+          fields = status(pid)
+          return int(fields.get('Tgid', ['-1'])[0])
+      def requester(pid):
+          fields = status(pid)
+          return ' '.join([str(pid), fields.get('Tgid', ['-1'])[0], '_'.join(fields.get('Name', ['gone'])),
+                           '/'.join(fields.get('NSpid', ['gone']))])
       def attr(ino):
           return struct.pack('<QQQQQQIIIIIIIIII', ino, 0, 0, 0, 0, 0, 0, 0, 0, 0o40755, 2, 0, 0, 0, 4096, 0)
       def reply(unique, body=b'', error=0):
@@ -54,7 +62,7 @@ final class StallingServer {
               print('DELAYED', opcode, flush=True)
               time.sleep(20)
           if tgid(pid) != jvm and mode == 'answer':
-              print('ANSWERED', opcode, flush=True)
+              print('ANSWERED', opcode, requester(pid), flush=True)
           if opcode == 1:
               reply(unique, struct.pack('<QQQQII', 2, 0, 0, 0, 0, 0) + attr(2))
           elif opcode == 3:
@@ -70,6 +78,7 @@ final class StallingServer {
   private static final String STALLED = "STALLED";
   private static final String DELAYED = "DELAYED";
   private static final String ANSWERED = "ANSWERED";
+  private static final String LOOKUP = "1";
   static final String STALL = "stall";
   static final String ANSWER = "answer";
   static final String EVERY_TWENTY_SECONDS = "every20";
@@ -122,9 +131,24 @@ final class StallingServer {
         .anyMatch(line -> line.startsWith(STALLED)) ? ", stalled" : ", unstalled";
   }
 
-  String answeredOthersNow() {
+  String answeredTheInitsLookupNow() {
     return said.stream()
-        .anyMatch(line -> line.startsWith(ANSWERED)) ? ", answered" : ", not answered";
+        .anyMatch(StallingServer::lookupOfaNamespaceInit) ? ", answered the init's lookup" : ", not answered the init's lookup";
+  }
+
+  List<String> answered() {
+    return said.stream()
+        .filter(line -> line.startsWith(ANSWERED))
+        .toList();
+  }
+
+  private static boolean lookupOfaNamespaceInit(String line) {
+    String[] fields = line.split(" ");
+    if (fields.length != 6 || !fields[0].equals(ANSWERED) || !fields[1].equals(LOOKUP)) {
+      return false;
+    }
+    String[] namespacePids = fields[5].split("/");
+    return namespacePids.length > 1 && namespacePids[0].equals(fields[2]) && namespacePids[namespacePids.length - 1].equals("1");
   }
 
   String delayedNow() {

@@ -20,37 +20,22 @@ if it stopped being true:
 ```
 
 A matrix row is cited by its name beside its test class, and a name in backticks that is not a test
-method is written qualified, such as `SandboxTimeouts.withPrivilegedCommand`, so the check below does
-not read it as one.
+method is written qualified, such as `SandboxTimeouts.withPrivilegedCommand`, so the check of the build
+does not read it as one.
 
 A claim with no test is not written as though it were held. It goes in that document's
 **Claims with no test behind them** section instead, which says what a test would assert and which
 kernel it needs. Those sections are the most useful part of these documents, because they are the
 only place a reader learns what warden has not proved.
 
-Before committing a change here, run the check below. It reads every backticked lowerCamelCase name of
-thirteen characters or more on each page as a test method and lists the ones no test file declares,
-Java or Kotlin, in any test source set of the build, `build-logic` included, so a page you changed
-should print `missing: none`. A name it lists that is not meant as a test, such as a task or a field,
-is spelled wrongly for this contract: write it qualified, as above. The check does not read whether a
-cited test holds the sentence it is cited for.
+The build reads the quotation blocks. A lowerCamelCase name, a `Class.row` or a test class in backticks
+there has to be declared in the test sources of the build, `Class.row` in that class, or
+`:build-logic:test` fails and names it. Three things it does not read: a name outside a quotation block,
+a matrix row or a Kotlin row whose name holds spaces, and whether a cited test holds the sentence it is
+cited for. So a rename is caught, and a row that was rebuilt under a new name still asks for the
+paragraph above it to be read again.
 
-```
-python3 - <<'PY'
-import glob, io, re
-methods = set()
-for path in glob.glob('**/src/test/**/*.java', recursive=True) + glob.glob('**/src/test/**/*.kt', recursive=True):
-    for line in io.open(path, encoding='utf-8'):
-        m = re.match(r'\s*(?:static\s+)?(?:public\s+)?(?:void|fun)\s+([a-zA-Z][A-Za-z0-9]*)\s*\(', line)
-        if m and 'private' not in line:
-            methods.add(m.group(1))
-for doc in sorted(glob.glob('docs/*.md')):
-    cited = set(re.findall(r'`([a-z][A-Za-z0-9]{12,})`', io.open(doc, encoding='utf-8').read()))
-    absent = sorted(n for n in cited if n not in methods)
-    if cited:
-        print(doc, 'cited:', len(cited), 'missing:', absent or 'none')
-PY
-```
+> `DocumentedRowsTest`
 
 ## What does not belong here
 

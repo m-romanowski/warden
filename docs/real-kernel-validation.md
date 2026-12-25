@@ -59,6 +59,11 @@ Creates `warden-linux` from `scripts/linux-guest.yaml` when it does not exist, s
 the AppArmor policy helper and its sudo grant inside it. Safe to re-run. Override the name with
 `WARDEN_LINUX_VM`.
 
+The packages are installed at the guest's first boot only, and a marker in `/var/lib/warden-guest`
+keeps every later start from asking the package archive. A start that upgraded the JDK, bwrap or
+AppArmor between two validation runs would make them measure different guests. Upgrading is a
+deliberate step: remove the marker, or recreate the guest.
+
 Ubuntu 26.04 is deliberate: AppArmor's `priority=` qualifier needs `apparmor_parser` 4.1 or newer, and
 26.04 carries 5.0.2. Lima ships no `ubuntu-26.04` template, which is why the repository carries its
 own. What the guest ends up with, measured:
@@ -437,7 +442,7 @@ every kernel tool start whatever marker a JVM carries.
 > `waitForAnAcceptLoopThatNeverLeavesEndsAtTheDrain`, `drainUnderOneMillisecondCannotMakeCloseWaitForever`,
 > `closeFromTheAcceptThreadsOwnConsumerDoesNotWaitForItself`, `acceptFailingForGoodPausesBetweenItsReports`,
 > `socketFailureWhileOpenIsReportedAndTheLoopKeepsAccepting`, `acceptFailingBecauseTheRelayClosesIsNotReported`,
-> `acceptThreadThatCannotStartClosesBothListenersAndThrows`,
+> `loopThreadThatCannotStartClosesBothListenersEndsTheOtherAndThrows`,
 > `connectionThreadThatCannotStartClosesThatConnectionReportsItAndKeepsAccepting`,
 > `closingAgainOrFromSeveralThreadsReportsStoppedOnce`, `connectionWaitingWhenTheRelayClosesReportsNoFailure`.
 > `SandboxProxyServerDiagnosticsTest`:
@@ -1164,14 +1169,6 @@ exit `2`, while any is not zero, because a leftover would read as a leak of this
 rather than reading as zero, and after a gate counts as a leak. Nothing removes a session
 directory afterwards. A directory removed with its profile still loaded leaves a profile nothing can
 reclaim, so a leak stays where the next run finds it.
-
-The macOS kernel gate's known red rows are the six `linked root` rows of
-`SeatbeltDenyEnforcementMatrixTest`, for the reason [limits.md](limits.md) gives, and
-`nodeStartsWhenTheLogFileLiesOutsideTheGrants`, for the reason [macos-seatbelt.md](macos-seatbelt.md)
-gives. What bites: nothing excludes them, so the macOS half fails on those seven rows every time,
-and with it `./gradlew check`, `verify-both-kernels.sh`, `verify-on-macos-vm.sh` and the macOS job of
-`.github/workflows/check.yml`, the six rows until the data-volume question in limits.md is resolved
-and the seventh until node starts with its log file outside the grants.
 
 ## What cannot be faked
 

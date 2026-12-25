@@ -16,18 +16,38 @@ class SlowCloseTest {
   private static final long TERM = 1L << 14;
 
   @Test
-  void slowCloseIsLostBetweenForkAndExecOnlyWhenItsRecordShowsTermPendingOrHandlerInstalledWhileStillTheShell() {
-    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, SHELL, 0, 0, 0)))
+  void slowCloseIsLostBetweenForkAndExecOnlyWhenItsLiveChildTookTheTermWhileStillTheShellAndDidNotIgnoreIt() {
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, 0, 0, 0, 0)))
+        .isTrue();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, TERM, 0, 0, 0)))
+        .isTrue();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, 0, TERM, 0, 0)))
+        .isTrue();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, 0, 0, TERM, 0)))
+        .isTrue();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, "/usr/bin/sleep " + TOKEN, 0, 0, TERM, 0)))
         .isFalse();
-    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, SHELL, TERM, 0, 0)))
-        .isTrue();
-    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, SHELL, 0, TERM, 0)))
-        .isTrue();
-    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, SHELL, 0, 0, TERM)))
-        .isTrue();
-    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, "/usr/bin/sleep " + TOKEN, 0, 0, TERM)))
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, "/usr/bin/sleep " + TOKEN, 0, 0, 0, 0)))
         .isFalse();
-    assertThat(lostBetweenForkAndExec(new TermDelivery(4243, SHELL, TERM, 0, 0)))
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4243, true, SHELL, TERM, 0, 0, 0)))
+        .isFalse();
+  }
+
+  @Test
+  void slowCloseWhoseLiveChildIgnoredTheTermIsNotLostBetweenForkAndExecEvenWithTheTermPendingWhileBlocked() {
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, 0, 0, 0, TERM)))
+        .isFalse();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, TERM, 0, 0, TERM)))
+        .isFalse();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, true, SHELL, 0, TERM, 0, TERM)))
+        .isFalse();
+  }
+
+  @Test
+  void slowCloseWhoseLiveChildsStatusWentUnreadIsNotLostBetweenForkAndExec() {
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, false, SHELL, 0, 0, 0, 0)))
+        .isFalse();
+    assertThat(lostBetweenForkAndExec(new TermDelivery(4242, false, SHELL, 0, 0, TERM, 0)))
         .isFalse();
   }
 
