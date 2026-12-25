@@ -25,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import org.eclipse.jetty.http.HttpTester;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -175,6 +176,22 @@ class BrokeredStreamTest {
         .endsWith(LAST_CHUNK);
     assertThat(chain.exchangeLines())
         .containsExactly(SUBJECT + " brokered");
+  }
+
+  @Test
+  void answersInTheHooksOwnWords() throws Exception {
+    BrokeredChain chain = chain(BrokeredUpstream.sentinel(SENTINEL, request -> CompletableFuture.completedFuture(
+        BrokeredResponse.of(403, HttpHeaders.of(Map.of("Content-Type", List.of("text/plain")), (name, value) -> true),
+            bytes("wrong key"))), RESPONSES));
+
+    HttpTester.Response response;
+    try (Socket client = chain.socket()) {
+      BrokeredChain.write(client, post());
+      response = HttpTester.parseResponse(HttpTester.from(client.getInputStream()));
+    }
+
+    assertThat(List.of(response.getStatus(), response.get("Content-Type"), response.getContent()))
+        .containsExactly(403, "text/plain", "wrong key");
   }
 
   @Test

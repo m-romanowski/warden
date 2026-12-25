@@ -15,4 +15,5 @@ include(
     ":warden-core",
     ":examples:warden-example-simple",
     ":examples:warden-example-opencode",
+    ":examples:warden-example-broker",
 )

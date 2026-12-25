@@ -1850,13 +1850,17 @@ byte while its answer is open. Once the answer has ended, the hook's body subscr
 and reads nothing more, and a head written before the body ended carries `Connection: close`, so nothing pipelined
 behind an unread body is read.
 
+So a hook that answers at once costs its client a new connection for each request. One that reads the upload
+before it answers keeps the connection.
+
 > `handsTheHookEveryUploadByteAfterItsAnswerHeadWentOutBeforeTheUploadEnded`,
 > `closesTheConnectionOnTheHeadOfaHookThatLeftaMebibyteUnread`,
 > `keepsTheConnectionForTheNextRequestAfteraHookThatReadItsBody`
 
 **Hook code runs on two virtual threads of the exchange, and one outcome decides the response.** The
 exchange thread calls the hook, its future, its body's subscription and each batch, and the upload
-thread reads the request and calls the hook's body subscriber. The discard of an answer that arrives
+thread reads the request and calls the hook's body subscriber. A `BrokeredWriter` runs on a third thread, which the
+exchange thread interrupts and waits for when the exchange ends. The discard of an answer that arrives
 after its exchange ended, a cancel whose subscription arrives on a thread warden does not own, a
 second body subscriber's refusal, and an upload subscribed after the exchange ended each run on a
 short-lived virtual thread that counts against the live call limit until it ends. A cancel whose
@@ -1905,8 +1909,18 @@ and a pending read from one that stops sending, fail at the fixed connector idle
 upstream's timeouts are, so a slow reader is cut and a silent upload answered 408. The dispatcher
 keeps the idle timeout from ending an exchange that waits with nothing pending.
 
+`BrokeredResponse.of` with a byte array answers in the hook's own words, for a refusal for example.
+
+> `ownWordsGoOutAsTheyWereGivenToEverySubscriber`, `answersInTheHooksOwnWords`
+
 A body that fails after the head ends the connection without the last chunk, so the client can tell the answer is
-incomplete.
+incomplete. warden frames every body it brokers over HTTP/1.1 in chunks, also where the connection closes behind the
+answer, because a body that only ends with its connection looks whole when it broke. HTTP/1.0 has no chunks, see
+[limits.md](limits.md#who-can-reach-a-brokered-upstream).
+
+> `wholeAnswerDiffersFromaBrokenOneThoughTheConnectionClosesBehindBoth`,
+> `realClientReadsTheWholeAnswerAndFailsOnTheBrokenOne`, `answerWithoutaBodyNamesNoTransferEncoding`,
+> `refusalOfWardensOwnNamesItsLength`
 
 > `endsTheConnectionWithoutTheLastChunkWhenTheBodyFailsBehindItsFirstBatch`,
 > `endsTheConnectionWithoutTheLastChunkWhenTheBodyFailsWhileItsFirstBatchIsStillWritten`,
@@ -1919,6 +1933,7 @@ timeout passes. Until then the hook's call runs on and holds its live call.
 
 > `answers504WithinTheAnswerTimeoutCancelsTheFutureAndInterruptsaBlockedHook`,
 > `cutsaHookSilentAfterItsHeadWithinTheGapTimeout`,
+> `gapThatPassedAsItsBatchCameCutsNeitherTheNextWaitNorTheDrainingBody`,
 > `delivers200ToaWaitingClientPastTheConnectorIdleTimeout`,
 > `cutsaClientThatStopsReadingAtTheConnectorIdleTimeoutWithTheLineOfTheEndedConnection`,
 > `answers408ToaSilentUploadAndFailsTheHooksSubscriber`
@@ -1936,8 +1951,52 @@ take it any more, or that warden cannot frame, has its body cancelled, which end
 > `discardsTheBodyOfAnAnswerThatArrivesWhileTheCancelIsOnItsWayToTheSentFuture`,
 > `discardsTheBodyOfAnAnswerWardenCannotFrame`, `cancelsTheSendThatFollowedaRenewalAfterTheAnswerTimeout`
 
+**A hook can write its body in plain blocking code.** `BrokeredResponse.writing` sends the head at once and runs a
+`BrokeredWriter` on a virtual thread, from the first batch warden asks for. So the writer of an answer nobody takes,
+of a HEAD, a 204 or a 304 never runs. A write copies its bytes and waits until the batch before it was written to the
+connection. A return ends the body, a throw ends the connection without the last chunk and can lose the last write.
+When the exchange ends first, warden interrupts the writer and holds the live call until it returned. That wait has no
+bound of its own, as for every other code of a hook, and the close does not wait for it.
+
+An interrupted `HttpClient.send` cancels its request, and an interrupted read closes the body. One case is left. An
+answer that arrives between the interrupt and the JDK's own cancel is lost with its body open. Over HTTP/1.1 that is one
+connection. Over HTTP/2 it is one stream whose unread bytes count against the window of the shared connection, and
+`HttpClient.close()` waits for it. The live call limit does not bound the number. A hook that wants it closed uses
+`sendAsync`, waits with `get()`, and on an interrupt cancels the future and, if that came too late, closes the body.
+
+> `writerStartsAtTheFirstRequestAndNeverAfteraCancelBeforeIt`, `writeWaitsForDemandAndCopiesItsBytes`,
+> `closeFlushAndAnEmptyWriteAreNoBatchAndNoEnd`, `throwOfTheWriterEndsTheBodyAsaFailure`,
+> `refusedDemandInterruptsTheWriterAndIsToldBehindTheBatchUnderWay`, `cancelInterruptsTheWriterAndWaitsForItsReturn`, `cancelledWriteThrowsAndSoDoesEveryLaterOne`,
+> `eachWriteReachesTheClientBeforeTheNextAndTheReturnIsTheNormalEnd`,
+> `throwAfteraWriteEndsTheConnectionWithoutTheLastChunkAndWithoutItsText`,
+> `writerOfAnAnswerWithoutaBodyNeverRuns`, `writerOfAnAnswerThatComesTooLateNeverRuns`,
+> `writerThatSwallowsTheInterruptOfTheCloseKeepsItsLiveCallUntilItReturnsAndTheCloseDoesNotWait`
+
+**warden can write a line while the hook is silent.** `withLineInSilence` gives an answer one whole line that the
+exchange thread writes between two whole lines of the body, for example a comment in an event stream while the hook
+waits for its upstream. It goes out only where the last byte written was a line feed, or before the first byte. After a
+carriage return none goes out, because a line feed may follow. A batch that comes while the line is written waits
+behind it. Where a body stays in the middle of a line, none goes out.
+
+The gap timeout runs from the moment the last batch was written. A line neither stops nor restarts it, so a hook that
+is stuck still ends. Once the hook has given a batch, a client that does not read is cut by the connector idle timeout and
+not blamed on the hook. When the hook is silent too, the gap timeout may come first.
+The line is refused for a body with a `Content-Encoding`, where a line feed can stand anywhere. An upstream's stream
+that starts with a byte order mark loses its first line behind any earlier byte, because the mark counts only at the
+very start.
+
+> `answerCarriesNoLineUnlessItWasGivenOneAndThenTheVeryLineAndSilence`, `refusesTextThatIsNotOneWholeLine`,
+> `refusesaSilenceOutsideItsRange`, `refusesTheLineForaCodedBody`,
+> `writesTheLineBeforeTheFirstBatchAndBetweenTwoLinesOfTheBody`, `writesTheLineOnlyBehindaBatchThatEndsWithaLineFeed`,
+> `batchWithoutBytesLeavesTheBodyBetweenTwoLines`, `batchAndEndThatComeWhileTheLineIsWrittenFollowItWhole`,
+> `endThatComesWhileTheLineIsWrittenFollowsItAndNoLineFollowsTheEnd`,
+> `silenceThatPassedAsaBatchCameGivesNoLineBeforeTheNextOne`, `linesDoNotKeepaStuckHookPastTheGapTimeout`, `batchHeldBehindAnUnreadLineKeepsTheGapTimeoutOutOfIt`,
+> `failureOfTheHookWhileTheLineIsWrittenCutsTheAnswer`, `clientThatLeavesInaSilenceEndsTheWriter`,
+> `payloadThatLeavesInaSilenceEndsTheWriter` on both kernels,
+> `closeReturnsWhileaLineIsWrittenAndTheLiveCallComesBackOnceTheWriterReturned`
+
 **A hook that does not end keeps its live call.** A call is live from the hook call until its exchange
-has ended and neither thread is in hook code, so a hook that swallows interrupts holds its count past
+has ended and neither its two threads nor its writer is in hook code, so a hook that swallows interrupts holds its count past
 its 504 and past the close, and new admissions stop while it does. Close ends every
 exchange in flight with `the sandbox proxy closed` and interrupts both threads. An exchange that opens once
 the close has begun ends the same way and never calls its hook. The close first ends every open exchange and

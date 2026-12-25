@@ -22,6 +22,8 @@ import org.eclipse.jetty.http.HttpTester;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class BrokeredTimingTest {
@@ -32,6 +34,7 @@ class BrokeredTimingTest {
   private static final long ONE_SECOND = 1_000;
   private static final long TWO_SECONDS = 2_000;
   private static final int MIB = 1024 * 1024;
+  private static final long WAIT_SECONDS = 10;
   private static final String UNANSWERED = "no answer within the socket timeout";
 
   private final List<AutoCloseable> opened = new CopyOnWriteArrayList<>();
@@ -105,6 +108,56 @@ class BrokeredTimingTest {
     assertThat(body.cancellation()
         .await(1, TimeUnit.SECONDS))
         .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"next wait", "draining body"})
+  void gapThatPassedAsItsBatchCameCutsNeitherTheNextWaitNorTheDrainingBody(String behind) throws Exception {
+    PushedBody body = new PushedBody();
+    CountDownLatch passed = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    opened.add(release::countDown);
+    BrokeredUpstream upstream = BrokeredUpstream.sentinel(SENTINEL, request -> CompletableFuture.completedFuture(
+        BrokeredResponse.of(200, HttpHeaders.of(Map.of(), (name, value) -> true), body)), RESPONSES)
+        .withBodyGapTimeout(Duration.ofSeconds(1));
+    BrokeredChain chain = chain(BrokeredChainSettings.of(List.of(upstream))
+        .withSockets()
+        .withDecisionPause(state -> {
+          if (state == BrokeredState.GAP_PASSED && passed.getCount() > 0) {
+            passed.countDown();
+            awaitQuietly(release);
+          }
+        }));
+    boolean draining = behind.equals("draining body");
+
+    String received;
+    try (Socket socket = chain.socket()) {
+      BrokeredChain.write(socket, "POST http://" + SENTINEL + "/v1/responses HTTP/1.1\r\nHost: " + SENTINEL
+          + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      body.awaitDemand();
+      assertThat(passed.await(WAIT_SECONDS, TimeUnit.SECONDS))
+          .isTrue();
+      body.push(draining ? new byte[32 * MIB] : "first".getBytes(StandardCharsets.UTF_8));
+      if (draining) {
+        readUntil(socket.getInputStream(), "\r\n\r\n");
+        body.complete();
+      } else {
+        readUntil(socket.getInputStream(), "first");
+        body.awaitDemand();
+      }
+      release.countDown();
+      Thread.sleep(300);
+      if (!draining) {
+        body.push("second".getBytes(StandardCharsets.UTF_8));
+        body.complete();
+      }
+      received = restOf(socket.getInputStream());
+    }
+
+    assertThat(received.substring(Math.max(0, received.length() - 64)))
+        .endsWith("0\r\n\r\n");
+    assertThat(chain.exchangeLines())
+        .containsExactly(SUBJECT + " brokered");
   }
 
   @Test
@@ -217,6 +270,15 @@ class BrokeredTimingTest {
     BrokeredChain chain = BrokeredChain.start(settings);
     opened.add(chain);
     return chain;
+  }
+
+  private static void awaitQuietly(CountDownLatch latch) {
+    try {
+      latch.await(WAIT_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread()
+          .interrupt();
+    }
   }
 
   private static CompletableFuture<BrokeredResponse> answered(BatchPublisher body) {

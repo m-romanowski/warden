@@ -133,7 +133,8 @@ than the path they name: they also lock the directories their pattern or path pi
 or removed. What that costs, and how a write deny over a common directory name avoids it, is in
 [docs/rule-model.md](docs/rule-model.md#what-a-deny-or-exception-costs-above-its-target).
 
-Runnable samples live in `examples/warden-example-simple` and `examples/warden-example-opencode`.
+Runnable samples live in `examples/warden-example-simple`, `examples/warden-example-opencode` and
+`examples/warden-example-broker`, whose hook is the one to copy for a brokered upstream.
 
 ## Terminal modes
 
@@ -219,13 +220,14 @@ holds each and the ones nothing holds, is in [docs/limits.md](docs/limits.md).
 - `warden-api` - the public contract: `SandboxedProcessLauncher`, `SandboxedProcess`,
   `SandboxLaunchRequest`, `FilesystemRule`, `RulePath`, `NetworkRule`, `PathMount`,
   `NetworkAskHandler`, `BrokeredUpstream` with `BrokeredRoute`, `BrokeredRequestHandler`, `BrokeredRequest`
-  and `BrokeredResponse`, and the host tool types `LinuxHostTools` and `MacOsHostTools`. Its one
+  and `BrokeredResponse` with `BrokeredWriter`, and the host tool types `LinuxHostTools` and `MacOsHostTools`. Its one
   platform rule is the request's refusal on macOS of `DYLD_` and `MallocStackLogging` names, both
   inherited and in the caller's own environment map, held by `SandboxLaunchRequestHostRefusalTest`.
 - `warden-core` - the implementation: `OsSandboxedProcessLauncher`, profile generation, the loopback
   forward proxy, network-namespace bridging.
 - `examples/warden-example-simple` - a minimal runnable sample, also exercised as a regression test.
 - `examples/warden-example-opencode` - a heavier sample sandboxing a real third-party CLI.
+- `examples/warden-example-broker` - a hook that holds the credential, with a local fake service.
 
 ## Dependencies
 

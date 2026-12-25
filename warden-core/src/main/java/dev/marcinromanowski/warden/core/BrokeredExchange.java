@@ -4,8 +4,10 @@ import dev.marcinromanowski.warden.api.BrokeredRequest;
 import dev.marcinromanowski.warden.api.BrokeredResponse;
 import dev.marcinromanowski.warden.api.BrokeredUpstream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -18,6 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.eclipse.jetty.http.HttpHeader;
+import org.eclipse.jetty.http.HttpHeaderValue;
 import org.eclipse.jetty.http.HttpMethod;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.server.Request;
@@ -31,6 +34,7 @@ final class BrokeredExchange {
   private static final Runnable WOKEN = () -> {
   };
   private static final Flow.Subscription FINISHED = BrokeredDiscard.unrequested();
+  private static final byte LINE_FEED = '\n';
   private static final BrokeredOutcome DONE = new BrokeredOutcome(BrokeredState.DONE, 0, "");
 
   private final Request request;
@@ -51,6 +55,7 @@ final class BrokeredExchange {
   private final LinkedBlockingQueue<Runnable> events = new LinkedBlockingQueue<>();
   private final Object interrupts = new Object();
   private Runnable ending;
+  private Object openGap;
   private int parts = 2;
   private boolean finishing;
   private boolean uploadRetired;
@@ -60,11 +65,17 @@ final class BrokeredExchange {
   private volatile Thread uploadThread;
   private volatile Scheduler.Task answerTimer;
   private volatile Scheduler.Task gapTimer;
+  private volatile Scheduler.Task silenceTimer;
   private CompletableFuture<BrokeredResponse> future;
   private boolean responseTaken;
   private Flow.Publisher<List<ByteBuffer>> heldBody;
   private Flow.Subscription subscription;
   private boolean owed;
+  private Optional<ByteBuffer> silenceLine = Optional.empty();
+  private Duration silence;
+  private Optional<ByteBuffer> heldBatch = Optional.empty();
+  private boolean betweenLines = true;
+  private long silences;
   private boolean writing;
   private boolean bodyEnded;
   private boolean finished;
@@ -170,6 +181,10 @@ final class BrokeredExchange {
     }
     responseTaken = true;
     heldBody = answer.body();
+    silenceLine = answer.lineInSilence()
+        .map(line -> ByteBuffer.wrap(line.getBytes(StandardCharsets.UTF_8)));
+    silence = answer.silenceBeforeTheLine()
+        .orElse(null);
     boolean bodiless = HttpMethod.HEAD.is(request.getMethod()) || answer.status() == HttpStatus.NO_CONTENT_204
         || answer.status() == HttpStatus.NOT_MODIFIED_304;
     exchanges.beforeDecision(BrokeredState.HEAD);
@@ -182,6 +197,8 @@ final class BrokeredExchange {
       response.setStatus(answer.status());
       BrokeredFields.respond(answer.headers(), upstream.keptResponseFields(), response.getHeaders());
       if (!bodiless) {
+        response.getHeaders()
+            .put(HttpHeader.TRANSFER_ENCODING, HttpHeaderValue.CHUNKED);
         response.write(false, BufferUtil.EMPTY_BUFFER, onTheExchange(this::subscribeToBody, this::writeFailed));
       } else if (move(BrokeredOutcome.HEAD, DONE)) {
         ending = this::writeTheEnd;
@@ -218,7 +235,8 @@ final class BrokeredExchange {
 
   private void subscribeToBody() {
     owed = true;
-    gapTimer = timer(this::gapTimedOut, upstream.bodyGapTimeout());
+    awaitTheNextBatch();
+    awaitSilence();
     if (outcome.get() != BrokeredOutcome.HEAD) {
       return;
     }
@@ -260,8 +278,8 @@ final class BrokeredExchange {
 
   private void requestBatch() {
     owed = true;
-    cancel(gapTimer);
-    gapTimer = timer(this::gapTimedOut, upstream.bodyGapTimeout());
+    awaitTheNextBatch();
+    awaitSilence();
     if (outcome.get() != BrokeredOutcome.HEAD) {
       return;
     }
@@ -274,20 +292,68 @@ final class BrokeredExchange {
       return;
     }
     owed = false;
-    cancel(gapTimer);
+    takeTheGapBack();
+    takeTheSilenceBack();
     ByteBuffer copy = answerOf(() -> copied(batch));
     if (copy == null) {
       hookFailed();
       return;
     }
+    if (copy.hasRemaining()) {
+      betweenLines = copy.get(copy.limit() - 1) == LINE_FEED;
+    }
+    if (writing) {
+      heldBatch = Optional.of(copy);
+      return;
+    }
+    write(copy, this::batchWritten);
+  }
+
+  private void write(ByteBuffer bytes, Runnable written) {
     writing = true;
     jetty.lock();
     try {
       if (outcome.get() == BrokeredOutcome.HEAD) {
-        response.write(false, copy, onTheExchange(this::batchWritten, this::writeFailed));
+        response.write(false, bytes, onTheExchange(written, this::writeFailed));
       }
     } finally {
       unlockAndEnd(Runnable::run);
+    }
+  }
+
+  private void awaitSilence() {
+    takeTheSilenceBack();
+    if (silenceLine.isPresent()) {
+      long awaited = silences;
+      silenceTimer = timer(() -> {
+        exchanges.beforeDecision(BrokeredState.SILENCE_PASSED);
+        events.add(() -> writeTheLine(awaited));
+      }, silence);
+    }
+  }
+
+  private void takeTheSilenceBack() {
+    silences++;
+    cancel(silenceTimer);
+  }
+
+  private void writeTheLine(long awaited) {
+    if (awaited == silences && owed && !writing && !bodyEnded && betweenLines) {
+      write(silenceLine.orElseThrow()
+          .duplicate(), this::lineWritten);
+    }
+  }
+
+  private void lineWritten() {
+    writing = false;
+    if (heldBatch.isPresent()) {
+      ByteBuffer held = heldBatch.get();
+      heldBatch = Optional.empty();
+      write(held, this::batchWritten);
+    } else if (bodyEnded) {
+      endBody();
+    } else {
+      awaitSilence();
     }
   }
 
@@ -313,7 +379,8 @@ final class BrokeredExchange {
   }
 
   private void bodyComplete() {
-    cancel(gapTimer);
+    takeTheGapBack();
+    takeTheSilenceBack();
     if (subscription == null || bodyEnded) {
       hookFailed();
       return;
@@ -362,8 +429,36 @@ final class BrokeredExchange {
         this::onaThreadOfItsOwn);
   }
 
-  private void gapTimedOut() {
-    decide(null, new BrokeredOutcome(BrokeredState.CUT, 0, RefusalReason.BROKERED_GAP), this::onaThreadOfItsOwn);
+  private void awaitTheNextBatch() {
+    Object gap = new Object();
+    waitForTheGap(gap);
+    gapTimer = timer(() -> gapTimedOut(gap), upstream.bodyGapTimeout());
+  }
+
+  private void takeTheGapBack() {
+    waitForTheGap(null);
+  }
+
+  private void waitForTheGap(Object gap) {
+    cancel(gapTimer);
+    jetty.lock();
+    try {
+      openGap = gap;
+    } finally {
+      unlockAndEnd(Runnable::run);
+    }
+  }
+
+  private void gapTimedOut(Object gap) {
+    exchanges.beforeDecision(BrokeredState.GAP_PASSED);
+    jetty.lock();
+    try {
+      if (openGap == gap) {
+        decide(null, new BrokeredOutcome(BrokeredState.CUT, 0, RefusalReason.BROKERED_GAP));
+      }
+    } finally {
+      unlockAndEnd(this::onaThreadOfItsOwn);
+    }
   }
 
   private void onaThreadOfItsOwn(Runnable timedOut) {
@@ -475,6 +570,7 @@ final class BrokeredExchange {
     finished = true;
     cancel(answerTimer);
     cancel(gapTimer);
+    cancel(silenceTimer);
     if (future != null && !responseTaken) {
       abandon();
     }

@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -28,6 +29,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -134,6 +137,37 @@ class BrokeredLaunchEnforcementTest {
             "HTTP POST http://" + SENTINEL + "/v1/other refused=403 no brokered route matches",
             "CONNECT " + SENTINEL + ":443 refused=403 a reserved name is brokered over plain http only"
         );
+  }
+
+  @Test
+  void payloadThatLeavesInaSilenceEndsTheWriter() throws Exception {
+    CountDownLatch interrupted = new CountDownLatch(1);
+    BrokeredUpstream silent = BrokeredUpstream.sentinel(SENTINEL, request -> CompletableFuture.completedFuture(
+        BrokeredResponse.writing(200, HttpHeaders.of(Map.of(), (name, value) -> true), body -> {
+          CompletableFuture<?> never = new CompletableFuture<>();
+          try {
+            never.get();
+          } catch (InterruptedException left) {
+            interrupted.countDown();
+          }
+        })
+            .withLineInSilence(BrokeredResponse.MINIMUM_SILENCE, ": waiting\n")), RESPONSES);
+    Path workspace = workspace("leaves");
+    SandboxLaunchRequest request = request(workspace, "curl -s -N -m 4 -d x -o 'WORKSPACE/body' http://" + SENTINEL
+        + "/v1/responses;" + HELD)
+        .brokeredUpstream(silent)
+        .build();
+    boolean endedWhileThePayloadRan;
+    try (SandboxedProcess process = launch(new CopyOnWriteArrayList<>(), request)) {
+      awaitReady(workspace);
+      endedWhileThePayloadRan = interrupted.await(READY_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+      released(process, workspace);
+    }
+
+    assertThat(Files.readString(workspace.resolve("body")))
+        .startsWith(": waiting\n");
+    assertThat(endedWhileThePayloadRan)
+        .isTrue();
   }
 
   @Test

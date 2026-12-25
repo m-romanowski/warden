@@ -103,7 +103,8 @@ tasks.named<Test>("test") {
       objects.newInstance<FixtureLibraries>().apply {
         property.set("fixture.documentation.rows")
         libraries.from(
-            listOf("src", "kernel-guard/src", "../warden-api/src", "../warden-core/src", "../examples/warden-example-simple/src")
+            listOf("src", "kernel-guard/src", "../warden-api/src", "../warden-core/src", "../examples/warden-example-simple/src",
+                "../examples/warden-example-broker/src")
                 .map { sources -> layout.projectDirectory.dir("$sources/test") },
         )
       },

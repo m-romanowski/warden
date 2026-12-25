@@ -39,6 +39,10 @@ final class PushedBody implements Flow.Publisher<List<ByteBuffer>> {
     subscriber.onNext(List.of(ByteBuffer.wrap(batch)));
   }
 
+  void complete() {
+    subscriber.onComplete();
+  }
+
   void fail(Throwable failure) {
     subscriber.onError(failure);
   }

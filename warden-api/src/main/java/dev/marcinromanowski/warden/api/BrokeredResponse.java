@@ -3,9 +3,11 @@ package dev.marcinromanowski.warden.api;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.function.Function;
@@ -19,6 +21,9 @@ import java.util.function.Function;
  */
 public final class BrokeredResponse {
 
+  /** The shortest silence after which a line can be written. */
+  public static final Duration MINIMUM_SILENCE = Duration.ofSeconds(1);
+
   private static final int LOWEST_STATUS = 200;
   private static final int HIGHEST_STATUS = 599;
   private static final String PSEUDO_FIELD = ":";
@@ -26,14 +31,17 @@ public final class BrokeredResponse {
   private final int status;
   private final HttpHeaders headers;
   private final Flow.Publisher<List<ByteBuffer>> body;
+  private final Optional<SilenceLine> silence;
 
-  private BrokeredResponse(int status, HttpHeaders headers, Flow.Publisher<List<ByteBuffer>> body) {
+  private BrokeredResponse(int status, HttpHeaders headers, Flow.Publisher<List<ByteBuffer>> body, Optional<SilenceLine> silence) {
     if (status < LOWEST_STATUS || status > HIGHEST_STATUS) {
       throw new IllegalArgumentException("status " + status + " is outside 200 to 599, which warden can frame");
     }
     this.status = status;
     this.headers = checked(Preconditions.nonNull(headers, "headers"));
     this.body = Preconditions.nonNull(body, "body");
+    this.silence = silence;
+    silence.ifPresent(line -> line.refuseaCodedBody(this.headers));
   }
 
   /**
@@ -47,7 +55,53 @@ public final class BrokeredResponse {
    *     value with CR, LF or NUL
    */
   public static BrokeredResponse of(int status, HttpHeaders headers, Flow.Publisher<List<ByteBuffer>> body) {
-    return new BrokeredResponse(status, headers, body);
+    return new BrokeredResponse(status, headers, body, Optional.empty());
+  }
+
+  /**
+   * An answer in the hook's own words. The fields describe this body, so do not take {@code Content-Encoding},
+   * {@code Content-Type}, {@code ETag} or a digest over from another answer.
+   *
+   * @param status the status, from 200 to 599
+   * @param headers the fields, whose HTTP/2 pseudo-fields are dropped
+   * @param body the whole body, copied
+   * @return the answer
+   * @throws IllegalArgumentException as {@link #of(int, HttpHeaders, Flow.Publisher)} does
+   */
+  public static BrokeredResponse of(int status, HttpHeaders headers, byte[] body) {
+    return new BrokeredResponse(status, headers, new BytesBody(Preconditions.nonNull(body, "body")), Optional.empty());
+  }
+
+  /**
+   * An answer whose body {@code writer} writes. The head goes out at once, so the status and the fields are final before the writer
+   * runs, and what goes wrong later can only be told in the body. Each subscription to {@link #body()} runs the writer once, from the
+   * first request on, and a cancel waits for its return.
+   *
+   * @param status the status, from 200 to 599
+   * @param headers the fields, whose HTTP/2 pseudo-fields are dropped
+   * @param writer writes the body
+   * @return the answer
+   * @throws IllegalArgumentException as {@link #of(int, HttpHeaders, Flow.Publisher)} does
+   */
+  public static BrokeredResponse writing(int status, HttpHeaders headers, BrokeredWriter writer) {
+    return new BrokeredResponse(status, headers, new WrittenBody(Preconditions.nonNull(writer, "writer")), Optional.empty());
+  }
+
+  /**
+   * This answer with one whole line that warden writes between two whole lines of the body whenever the hook gave nothing for
+   * {@code after}. It is never written inside a line, so the body is text in lines, uncoded, and a body that stays in the middle of a
+   * line gets none. A line does not count as the hook's, so the body gap timeout still ends a hook that is stuck, and a silence as long
+   * as that timeout never gives a line. An event stream takes {@code ": waiting\n"}, which its readers ignore. There a bare
+   * {@code "\n"} would end a half event, while it is a harmless filler between lines of JSON. Do not forward the payload's
+   * {@code Accept-Encoding}, or the upstream's bytes come coded.
+   *
+   * @param after from {@link #MINIMUM_SILENCE} to {@link BrokeredUpstream#MAXIMUM_BODY_GAP_TIMEOUT}
+   * @param line the line, with exactly one line feed at its end and no carriage return
+   * @return the answer with that line
+   * @throws IllegalArgumentException for another silence or line, or when the fields name a {@code Content-Encoding}
+   */
+  public BrokeredResponse withLineInSilence(Duration after, String line) {
+    return new BrokeredResponse(status, headers, body, Optional.of(new SilenceLine(after, line)));
   }
 
   /**
@@ -100,6 +154,24 @@ public final class BrokeredResponse {
       }
     });
     return answer;
+  }
+
+  /**
+   * The line warden writes in a silence of the hook, empty without one.
+   *
+   * @return the line
+   */
+  public Optional<String> lineInSilence() {
+    return silence.map(SilenceLine::line);
+  }
+
+  /**
+   * The silence after which that line is written, empty without one.
+   *
+   * @return the silence
+   */
+  public Optional<Duration> silenceBeforeTheLine() {
+    return silence.map(SilenceLine::after);
   }
 
   /**
