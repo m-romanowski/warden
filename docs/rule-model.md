@@ -94,7 +94,8 @@ A pattern matches names, and a name stops naming the same bytes once something m
 deny or exception, whatever kinds it names, `EXECUTE` and `LOCK` included, also locks the directories
 its pattern pins against being renamed or removed, and against being created at that name, on Linux for every
 pinned directory and on macOS where it is one exact path. Why the lock does not look at the deny's
-kinds is in [decisions.md](decisions.md).
+kinds is in [decisions.md](decisions.md). A deny that names `WRITE` alone can give the lock up, see
+[below](#a-write-deny-whose-directories-may-move).
 
 A pattern over a directory's contents never covers the directory itself, on either platform, beyond
 the read and, on macOS, the metadata an ordinary allow derives for it above. So a deny over
@@ -130,6 +131,80 @@ pins nothing.
 > `keepsPinningBelowTheSegmentThePatternLeavesWildcard`,
 > `namesEveryShallowerReadingTheRecursiveGlobItselfMisses`,
 > `locksNoDirectoryWhoseRenameCarriesTheDeniedPathNowhere`
+
+## A write deny whose directories may move
+
+A `WRITE` deny over a pattern holds the files it covers wherever they are, and also files that somebody
+puts there while the session runs. For that it locks every directory with a name the pattern spells.
+`**/locked/inner/**` locks each directory named `locked`, at any depth, whether something below it is
+covered or not. With a rare name that costs nothing. With a common one it costs ordinary work:
+
+- **On Linux no directory of that name can be made, moved or removed,** because the kernel's write letter
+  covers all three. `git clone`, `checkout`, `stash -u`, `clean` and `worktree add` of a tree that holds
+  one fail, and so do unpacking, updating or removing a package with one, compiling into one, and copying
+  or removing a tree with one. Files of that name are left alone.
+- **On macOS one can be made, and neither moved nor removed.**
+
+`FilesystemRule.lettingItsDirectoriesMove()` gives the lock up for one rule. The rule still refuses every
+write to what it covers, but **a covered file can then be moved out of the rule with its directory,
+changed there and moved back.** On Linux the payload can then also give a prepared directory the free name
+`locked` by a plain rename, where the lock leaves it only a link. Two things stay locked: the directory of a
+`/**` rule itself, `inner` here, because the rule covers it, and a directory that the pattern names exactly,
+such as `/w/project` in `/w/project/*/locked/file`. Look at the rest of the list as well: beside an `EXECUTE`
+allow over the same pattern the payload can prepare a program in a directory of another name, move it to the
+covered place and run it there.
+
+**A common name: exact paths, and a pattern beside them whose directories may move.**
+
+```java
+FilesystemRule.deny(RulePath.literal("/w/project/locked/inner/policy"), "policy", AccessKind.WRITE)
+FilesystemRule.deny(RulePath.glob("**/locked/inner/**"), "policy", AccessKind.WRITE).lettingItsDirectoriesMove()
+```
+
+An exact path holds the file, its place and every directory above it, and nothing can be put in the place of
+any of them, a link included. That is true of the path as the machine resolves it, so write what `toRealPath()`
+returns. A link in front of it that the payload may write is not held, see
+[limits.md](limits.md#a-pattern-holds-a-file-only-an-exact-path-holds-a-place). The rule costs nothing elsewhere,
+but a directory above the path that is missing cannot be made by the payload, on macOS either. So it does not
+fit a place that the payload is to make itself. A place that comes into being after the launch, such as a new
+checkout, has the pattern alone.
+
+**A rare name, one that no ordinary work makes: deny the name itself and what is below it.**
+
+```java
+FilesystemRule.deny(RulePath.glob("**/.name"), "policy", AccessKind.WRITE)
+FilesystemRule.deny(RulePath.glob("**/.name/**"), "policy", AccessKind.WRITE)
+```
+
+The payload can make nothing of that name anywhere, neither a file, a directory nor a link, and cannot move or
+remove one, so its own content never stands at such a path, a free one included. Both rules are needed for a
+directory: the first alone leaves the files in it writable, the second alone leaves a link of that name open. A
+directory above is not held, so it can be moved with everything in it, and two such places can be swapped.
+
+The choice is refused where the rule is built for:
+
+- a deny that names another kind, also beside `WRITE`. Behind a moved directory a file denied for `READ` or
+  `EXTERNAL_DIRECTORY` shows what it hides, one denied for `EXECUTE` runs and one denied for `LOCK` takes its
+  lock
+- a rule that grants
+- a pattern that names no directory above what it covers other than by an exact path. An exact path is there
+  to hold its place, `**/*.rules` holds no directory, and in `**/locked/**` the only directory named is the
+  one the rule covers
+
+Where another rule names the same directory without the choice, the directory stays locked.
+
+> `writeDeniedFileTakesNoWriteAfterRename`,
+> `directoriesOfThePinnedNameAreOrdinaryOnlyWhereTheyMayMove`,
+> `gitCloneBringsDirectoryOfThePinnedNameWhereItCanBeMade`,
+> `writeDeniedFileIsChangedOnceDirectoryThatMayMoveTookItOutOfTheRule`,
+> `payloadPutsItsOwnContentAtPathOnceTheDirectoryMayMove`,
+> `exactPathBesidePatternWhoseDirectoriesMayMoveHoldsTheFileItsPlaceAndEveryDirectoryAbove`,
+> `refusesToLetTheDirectoriesMoveWhereTheDenyNamesAnotherKind`,
+> `refusesToLetTheDirectoriesMoveWhereThePatternNamesNoneAboveWhatItCovers`,
+> `anotherRuleThatNamesTheSameDirectoryStillHoldsIt`,
+> `directoryThatThePatternNamesExactlyStaysWhereTheOthersMayMove`. The rare name is the shape
+> `THE_NAME_ITSELF_AND_WHAT_IS_BELOW` of `hostNeverReadsWhatThePayloadWroteAtTheDeniedPath` and
+> `hostNeverReadsWhatThePayloadPutInsideTheNamedDirectory`
 
 ## Why a lock that reaches everywhere is refused rather than carried
 
@@ -224,6 +299,12 @@ bootstrap grants is refused, because that grant would cover the mount with no ru
 
 ## Claims with no test behind them
 
+- **The list of ordinary work that the lock refuses on Linux.** It was measured once, on Ubuntu with kernel
+  7.0.0 and parser 5.0.2. Held are `git clone`, `mkdir`, a rename to the name and a removal. A test would run
+  the other commands beside the same ones under a rule whose directories may move.
+- **A movable directory beside an `EXECUTE` allow over the same pattern.** That the payload runs what it moved
+  to the covered place follows from the clauses. A test would run a prepared program there under the rule in
+  both forms.
 - **`EXECUTE` alone runs a native binary, and a script needs `READ` beside it.** Neither kernel
   mediates its own image load as a file read, while an interpreter opens a script like any file.
   Only the profile text is held. A test would grant `EXECUTE` alone over a compiled binary and over a

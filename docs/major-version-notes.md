@@ -11,14 +11,23 @@ an exception whose path is above another one. What stays open is in
 [limits.md](limits.md#the-directories-above-an-exception). A rule list without an exception behaves as
 before.
 
-A deny pattern that spells a directory, such as `**/config/pmd`, puts a lock on every directory named
-`config`, at any depth, while an exact path puts one only on the directories above it. No directory of
-that name can be renamed, and on Linux none can be created either, so `mkdir node_modules/x/config` fails
-there and works on macOS. That is not new in this release. What such a lock is for is in
+**New in this release:** a deny pattern that spells a directory, such as `**/locked/inner/**`, puts a lock on
+every directory named `locked`, at any depth, while an exact path puts one only on the directories above it.
+No directory of that name can be renamed or removed, and on Linux none can be created either, so
+`mkdir node_modules/x/locked` fails there and works on macOS. In 4.0.0 one `mv` of that directory took a
+covered file out of the rule. What such a lock is for is in
 [rule-model.md](rule-model.md#what-a-deny-or-exception-costs-above-its-target).
 
+With a common directory name that lock refuses ordinary work, `git clone` on Linux included. A deny that names
+`WRITE` alone can give it up with `FilesystemRule.lettingItsDirectoriesMove()`. Name the places that matter by
+their exact paths beside it, see [rule-model.md](rule-model.md#a-write-deny-whose-directories-may-move).
+`FilesystemRule` has a fifth component for that, `patternDirectories`. The constructor with four arguments
+stays and holds the directories. A record pattern over the rule needs the fifth component, and a stored rule read
+back through the constructor with five arguments needs a value for it, since `null` is refused.
+
 > `directoryThePatternSpellsCannotBeMovedAwayFromItsDeny`,
-> `unrelatedDirectoryOfThatNameStaysWhereItIsAndOnLinuxCannotBeMade`
+> `unrelatedDirectoryOfThatNameStaysWhereItIsAndOnLinuxCannotBeMade`,
+> `gitCloneBringsDirectoryOfThePinnedNameWhereItCanBeMade`
 
 On Linux a session loads four AppArmor profiles, and a payload's label has a fourth member,
 `warden-denies-<id>`. A launcher in an AppArmor profile of its own needs its `signal` rule for that label

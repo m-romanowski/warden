@@ -2,10 +2,12 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.tuple;
 
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.PatternDirectories;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxRuleRejectedException;
 import java.io.IOException;
@@ -382,6 +384,37 @@ class ResolvedDenySpellingsTest {
 
     assertThatCode(() -> patternsOf(denyRead(RulePath.tree(base.resolve("here")))))
         .isInstanceOf(SandboxRuleRejectedException.class);
+  }
+
+  @Test
+  void everySpellingKeepsTheChoiceToLetTheDirectoriesMove(@TempDir Path raw) throws IOException {
+    Path base = raw.toRealPath();
+    Path real = Files.createDirectory(base.resolve("real"));
+    Files.createSymbolicLink(base.resolve("link"), real);
+    FilesystemRule held = FilesystemRule.deny(RulePath.glob(RulePath.quote(base + "/link") + "/*/locked/file"), REASON, AccessKind.WRITE);
+
+    assertThat(everySpellingThisMachinePresents(List.of(held.lettingItsDirectoriesMove())))
+        .extracting(rule -> rule.target()
+            .pattern(), FilesystemRule::patternDirectories)
+        .containsExactly(
+            tuple(base + "/link/*/locked/file", PatternDirectories.MOVABLE),
+            tuple(real + "/*/locked/file", PatternDirectories.MOVABLE)
+        );
+  }
+
+  @Test
+  void ruleThatHoldsTheDirectoriesDerivesItsOwnSpellingBesideOneThatLetsThemMove(@TempDir Path raw) throws IOException {
+    Path base = raw.toRealPath();
+    Path real = Files.createDirectory(base.resolve("real"));
+    Files.createSymbolicLink(base.resolve("link"), real);
+    FilesystemRule held = FilesystemRule.deny(RulePath.glob(RulePath.quote(base + "/link") + "/*/locked/file"), REASON, AccessKind.WRITE);
+
+    assertThat(everySpellingThisMachinePresents(List.of(held.lettingItsDirectoriesMove(), held)))
+        .filteredOn(rule -> rule.target()
+            .pattern()
+            .startsWith(real.toString()))
+        .extracting(FilesystemRule::patternDirectories)
+        .containsExactly(PatternDirectories.MOVABLE, PatternDirectories.HELD);
   }
 
   private static List<String> patternsOf(FilesystemRule rule, Set<Path> kept) {

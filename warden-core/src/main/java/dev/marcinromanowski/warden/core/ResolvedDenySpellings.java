@@ -55,7 +55,7 @@ final class ResolvedDenySpellings {
     Map<RulePath, FilesystemRule> otherSpellingsOfExceptions = new LinkedHashMap<>();
     Set<List<Object>> alreadyMediated = new HashSet<>();
     for (FilesystemRule rule : rules) {
-      alreadyMediated.add(effectOf(rule, rule.target()));
+      alreadyMediated.add(effectOf(rule));
     }
     for (FilesystemRule rule : rules) {
       try {
@@ -69,8 +69,9 @@ final class ResolvedDenySpellings {
           continue;
         }
         for (RulePath form : canonicalForms(rule, namesTheNamespaceKeeps)) {
-          if (alreadyMediated.add(effectOf(rule, form))) {
-            derived.add(new FilesystemRule(form, rule.accessKinds(), rule.decision(), rule.reason()));
+          FilesystemRule overTheForm = rule.withTarget(form);
+          if (alreadyMediated.add(effectOf(overTheForm))) {
+            derived.add(overTheForm);
           }
         }
       } catch (UnresolvableTarget undecidable) {
@@ -131,8 +132,8 @@ final class ResolvedDenySpellings {
         .foldsIntoDeny();
   }
 
-  private static List<Object> effectOf(FilesystemRule rule, RulePath target) {
-    return List.of(rule.decision(), rule.accessKinds(), target);
+  private static List<Object> effectOf(FilesystemRule rule) {
+    return List.of(rule.decision(), rule.accessKinds(), rule.target(), rule.patternDirectories());
   }
 
   private static List<RulePath> canonicalForms(FilesystemRule rule, Set<Path> namesTheNamespaceKeeps) {

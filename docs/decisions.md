@@ -37,7 +37,10 @@ is wider than a reader expects, and it stays, because both ways of narrowing it 
   route to the program, and one rename of its directory ran it
 
 Whether a given lock buys anything is a question about the whole rule list, which one rule cannot
-answer. The open cost this leaves is recorded in [deny-spellings.md](deny-spellings.md).
+answer. So warden never leaves it out by itself. A caller can, for a deny that names `WRITE` alone, because
+only the caller knows whether another rule relies on the same lock, see
+[rule-model.md](rule-model.md#a-write-deny-whose-directories-may-move). The open cost this leaves is recorded
+in [deny-spellings.md](deny-spellings.md).
 
 An exception also pins every directory above its exact path. The filename-only deny `**/.env` pins
 nothing, so without that another directory could take the place of the exception's parent or

@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import dev.marcinromanowski.warden.api.Decision;
 import dev.marcinromanowski.warden.api.FilesystemRule;
+import dev.marcinromanowski.warden.api.PatternDirectories;
 import dev.marcinromanowski.warden.api.RulePath;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,7 +27,11 @@ record AncestorLock(RulePath directory, List<FilesystemRule> pinnedBy) {
     if (rule.decision() == Decision.ALLOW) {
       return;
     }
+    boolean movable = rule.patternDirectories() == PatternDirectories.MOVABLE;
     for (RulePath directory : spelling.pinnedAncestorDirectories()) {
+      if (movable && !directory.namesOneExactPath()) {
+        continue;
+      }
       pinned.computeIfAbsent(directory, _ -> new ArrayList<>())
           .add(rule);
     }

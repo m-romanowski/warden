@@ -26,6 +26,42 @@ of a file denied by its name alone succeeds, and the file stays denied at its ne
 > `fileDeniedByItsNameAloneNeverYieldsItsBytesThroughNameThePatternDoesNotMatch`,
 > `macOsLinkAndClonePreserveTheDeniedFilesAccessAtAnException`
 
+## A pattern holds a file, only an exact path holds a place
+
+A `WRITE` deny over a pattern keeps the program from changing a file it covers. What a process outside the
+sandbox finds at a path is another question, and there a pattern leaves four things open:
+
+- **Own content at a path where nothing was.** For `**/locked/inner/**` the payload makes `inner` and the file
+  in a directory of another name and gives that directory the name `locked`, by a rename on macOS and by a
+  symbolic link on both platforms. Under a rule whose directories may move the rename works on Linux as well.
+  The path then reads as the payload's file. A free name inside an existing `locked` can be filled the same way
+  where the pattern spells further directories, and on both platforms by a link where a `/**` rule covers that
+  directory.
+- **The directory above can be moved.** `mv app aside` takes `app/locked/inner/policy` along. The file stays
+  covered at its new place, but its old path is empty, and after `mkdir app` the name `locked` is free there.
+  A process that takes a missing file for a missing rule loses the rule.
+- **Two places that the pattern covers can be swapped,** by moving the directories above them.
+- **Under a rule whose directories may move, the file itself can be changed,** see
+  [rule-model.md](rule-model.md#a-write-deny-whose-directories-may-move).
+
+A deny over the exact path closes all four for that path, because it locks every directory above it. So name the
+paths that a process outside the sandbox trusts exactly, and **as the machine resolves them,** with
+`toRealPath()`. warden locks the path as it is written and as it resolves to its end, and nothing in between:
+
+- **Two links behind each other in a tree that the payload may write,** `first -> second -> real`, with the deny
+  over `first/locked/inner/policy`. No rule names `second`, so the payload turns it to a directory of its own, and
+  the path then reads as the payload's file. The file at its resolved path stays as it was.
+- **One link, on macOS.** The payload can remove it and put nothing in its place, so the path ends empty. On
+  Linux the link stays.
+
+> `payloadPutsItsOwnContentAtPathWhereTheNameOfTheDirectoryWasFree`,
+> `payloadPutsItsOwnContentAtFreeNameInsideTheNamedDirectory`,
+> `writeDeniedFileTakesNoWriteAfterRename`, `payloadSwapsTwoPlacesThatTheSamePatternCovers`,
+> `hostNeverReadsWhatThePayloadWroteAtTheDeniedPath` for what stays closed,
+> `exactPathBesidePatternWhoseDirectoriesMayMoveHoldsTheFileItsPlaceAndEveryDirectoryAbove`,
+> `payloadReplacesTheSecondOfTwoLinksInFrontOfAnExactPathThatNamesTheFirst`,
+> `linkInFrontOfAnExactPathIsNeverReplacedAndOnMacOsCanBeRemoved`
+
 ## The directories above an exception
 
 The payload cannot rename, remove, replace or create a directory above an exception, whatever else

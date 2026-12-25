@@ -232,4 +232,95 @@ class FilesystemRuleTest {
     assertThat(rule.accessKinds())
         .containsExactly(AccessKind.READ);
   }
+
+  @ParameterizedTest
+  @EnumSource(Decision.class)
+  void holdsItsDirectoriesUnlessTheCallerLetsThemMove(Decision decision) {
+    assertThat(new FilesystemRule(RulePath.literal("/w/locked/file"), Set.of(AccessKind.WRITE), decision, "policy"))
+        .hasFieldOrPropertyWithValue("patternDirectories", PatternDirectories.HELD);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "**/locked/inner/**",
+      "**/locked/inner/deep/**",
+      "**/lock*/inner/**",
+      "**/locked/*/deep/file",
+      "**/locked/file",
+      "**/locked/*/**",
+      "/w/*/locked/file"
+  })
+  void letsTheDirectoriesOfThePatternMoveForTheDenyThatNamesWriteAlone(String pattern) {
+    RulePath target = RulePath.glob(pattern);
+
+    assertThat(FilesystemRule.deny(target, "policy", AccessKind.WRITE)
+        .lettingItsDirectoriesMove())
+        .isEqualTo(new FilesystemRule(target, Set.of(AccessKind.WRITE), Decision.DENY, "policy", PatternDirectories.MOVABLE));
+  }
+
+  @Test
+  void letsTheDirectoriesOfThePatternMoveForTheAskThatFoldsIntoDeny() {
+    FilesystemRule ask = new FilesystemRule(RulePath.glob("**/locked/file"), Set.of(AccessKind.WRITE), Decision.ASK, "policy");
+
+    assertThat(ask.lettingItsDirectoriesMove())
+        .hasFieldOrPropertyWithValue("decision", Decision.ASK)
+        .hasFieldOrPropertyWithValue("patternDirectories", PatternDirectories.MOVABLE);
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = AccessKind.class, mode = EnumSource.Mode.EXCLUDE, names = "WRITE")
+  void refusesToLetTheDirectoriesMoveWhereTheDenyNamesAnotherKind(AccessKind kind) {
+    RulePath target = RulePath.glob("**/locked/file");
+    FilesystemRule alone = FilesystemRule.deny(target, "policy", kind);
+    FilesystemRule besideWrite = FilesystemRule.deny(target, "policy", AccessKind.WRITE, kind);
+
+    assertThatThrownBy(alone::lettingItsDirectoriesMove)
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasMessageContaining("name WRITE alone")
+        .hasMessageContaining("**/locked/file");
+    assertThatThrownBy(besideWrite::lettingItsDirectoriesMove)
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasMessageContaining("name WRITE alone")
+        .hasMessageContaining(kind.name());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Decision.class, names = {"ALLOW", "ALLOW_EXCEPTION"})
+  void refusesToLetTheDirectoriesMoveWhereTheRuleGrants(Decision decision) {
+    FilesystemRule grant = new FilesystemRule(RulePath.literal("/w/locked/file"), Set.of(AccessKind.WRITE), decision, "grant");
+
+    assertThatThrownBy(grant::lettingItsDirectoriesMove)
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasMessageContaining("only a deny holds");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/w/locked/file", "/w/locked/**", "/w/locked/*.rules", "**/*.rules", "**/locked/**"})
+  void refusesToLetTheDirectoriesMoveWhereThePatternNamesNoneAboveWhatItCovers(String pattern) {
+    FilesystemRule deny = FilesystemRule.deny(RulePath.glob(pattern), "policy", AccessKind.WRITE);
+
+    assertThatThrownBy(deny::lettingItsDirectoriesMove)
+        .isInstanceOf(SandboxRuleRejectedException.class)
+        .hasMessageContaining("nothing would be freed")
+        .hasMessageContaining(pattern);
+  }
+
+  @Test
+  void keepsTheChoiceOverAnotherTargetThatStillNamesDirectoryByPattern() {
+    FilesystemRule movable = FilesystemRule.deny(RulePath.glob("/link/*/locked/file"), "policy", AccessKind.WRITE)
+        .lettingItsDirectoriesMove();
+
+    assertThat(movable.withTarget(RulePath.glob("/real/*/locked/file")))
+        .isEqualTo(new FilesystemRule(RulePath.glob("/real/*/locked/file"), Set.of(AccessKind.WRITE), Decision.DENY, "policy",
+            PatternDirectories.MOVABLE));
+    assertThat(movable.withTarget(RulePath.literal("/real/a/locked/file")))
+        .hasFieldOrPropertyWithValue("patternDirectories", PatternDirectories.HELD);
+  }
+
+  @Test
+  void holdsTheDirectoriesOverAnotherTargetWhereTheRuleHeldThem() {
+    assertThat(FilesystemRule.deny(RulePath.glob("/link/*/file"), "policy", AccessKind.WRITE)
+        .withTarget(RulePath.glob("/real/*/file")))
+        .hasFieldOrPropertyWithValue("patternDirectories", PatternDirectories.HELD);
+  }
 }

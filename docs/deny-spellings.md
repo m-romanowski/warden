@@ -54,6 +54,20 @@ before changing the rule.
 > `refusesTheChainThisMachineWillNotFollowToTheEnd`, `refusesTheSymbolicLinkLoop`,
 > `refusesTheLaunchWhenPathComponentWillNotResolve`
 
+## Another case or Unicode form of the name
+
+On a macOS volume that keeps case without telling it apart, `locked` and `LOCKED` are one directory, and so
+are the composed and the decomposed form of an accented name. Seatbelt folds both before it matches, so warden
+derives no spelling for them. On macOS 26.6.2 a `WRITE` deny holds an existing file written or moved through
+another spelling, and a free name made in another spelling, for a pattern and for an exact path. A resolver can
+therefore disagree with the caller about a spelling that does enforce, which is the second reason the expansion
+adds rather than replaces. On Linux another case is another name.
+
+> `coveredFileIsHeldUnderEverySpellingOfItsName` and
+> `freeNameTakesNoContentOfThePayloadInAnotherSpelling` of `SeatbeltFoldedSpellingEnforcementTest`. For warden's
+> own profile name `profileReachedThroughEverySpellingTheVolumeFoldsToIsRefusedWhereTheSiblingRuns` and
+> `payloadCreatesNoEntryOfTheProfileOrProbePrefixInAnySpellingWhereTheNearMissIsCreatedAndTheNextOverBudgetLaunchSweepsAndStarts`
+
 ## The reverse direction: what the namespace presents
 
 This is the direction a caller does not expect, and on Linux a rule missing it is carried and
@@ -183,9 +197,7 @@ Each is a cost an existing rule list carries without asking for it.
   directory. A pattern's derived spellings keep the tail as written, separator included, which
   `carriesTheDirectoryNameTheTrailingSeparatorSpells` holds. A test would deny `<link>/` through a
   linked directory and assert which names the derived clauses cover.
-- **Seatbelt folds case and unicode normalisation before matching**, so a resolver can disagree with
-  the caller about a spelling that does enforce, which is the second reason the expansion adds
-  rather than replaces. For warden's own profile name the fold is held in tart by
-  `profileReachedThroughEverySpellingTheVolumeFoldsToIsRefusedWhereTheSiblingRuns` and
-  `payloadCreatesNoEntryOfTheProfileOrProbePrefixInAnySpellingWhereTheNearMissIsCreatedAndTheNextOverBudgetLaunchSweepsAndStarts`.
-  No test denies a caller's file in one case and reads it in another.
+- **A `READ` deny in another case or Unicode form at the bytes of a file.** The rows for the fold deny
+  `WRITE`, and for `READ` only the metadata of a directory denied in another case is held
+  (`callerDenyOverAnAncestorOutranksItsAddressWhicheverOrderTheRulesCameIn`). Both kinds are carried by
+  the same form of clause. A test would deny `READ` over `locked/key` and read `LOCKED/key`.

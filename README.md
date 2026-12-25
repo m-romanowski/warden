@@ -130,7 +130,7 @@ What bites callers, each covered where it belongs:
 
 A deny beats every allow it overlaps wherever either is written. A deny and an exception each cost more
 than the path they name: they also lock the directories their pattern or path pins against being renamed
-or removed. What that costs is in
+or removed. What that costs, and how a write deny over a common directory name avoids it, is in
 [docs/rule-model.md](docs/rule-model.md#what-a-deny-or-exception-costs-above-its-target).
 
 Runnable samples live in `examples/warden-example-simple` and `examples/warden-example-opencode`.
