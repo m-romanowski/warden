@@ -341,14 +341,14 @@ bootstrap grants is refused, because that grant would cover the mount with no ru
   Only the profile text is held. A test would grant `EXECUTE` alone over a compiled binary and over a
   script, and assert the first runs and the second does not, on both kernels.
 - **An unpaired surrogate in a pattern is not refused where the rule is built.** The parser refuses a
-  double quote and a NUL and nothing else of the kind. On a `DENY`, an `ASK` or an `ALLOW_EXCEPTION`
-  the spelling expansion turns an exact path, or a pattern's literal directory prefix up to the last
-  separator before its first wildcard, into a `Path`, and the launch fails with an
-  `InvalidPathException` because the JDK cannot encode it. On an `ALLOW`, and anywhere from the
-  segment holding the first wildcard on, it reaches the translators: AppArmor's escaper encodes it
-  as UTF-8, which replaces it with `?`, so the clause names a path holding a literal `?`, and on
-  macOS the profile cannot be written and the launch fails. A test
-  would build a rule over a pattern holding one and assert a refusal at the API.
+  double quote and a NUL and nothing else of the kind. In an exact path, or in a pattern's literal
+  directory prefix up to the last separator before its first wildcard, the launch fails with an
+  `InvalidPathException`, whatever the effect of the rule, because the JDK cannot encode it as a
+  `Path`. From the segment holding the first wildcard on, it reaches the profile, where the JDK writes
+  it as `?`. On Linux the clause then names a path holding a literal `?`. On macOS the `?` stands in a
+  regular expression and makes the character before it optional. Either way a deny does not hold the
+  name that was meant. A test would build a rule over a pattern holding one and assert a refusal at
+  the API.
 - **The cost side of these shapes at the kernel.** That `**/.ssh/id_rsa` misses a linked `.ssh`
   while `**/id_rsa*` reaches it, that the `/w/*` lock refuses `mkdir`, `rmdir` and `rename` of every
   directory directly under `/w` on Linux, that a `<ws>/**` lock would leave the workspace unable to

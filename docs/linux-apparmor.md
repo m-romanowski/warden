@@ -1140,10 +1140,11 @@ Each is in the code and nothing fails when it stops being true.
 
 - **Every wording of sudo's refusal that warden knows but the floor's own for a user without any grant.** `SudoGrantTest`
   holds that warden reads them, not that a sudo writes them. A wording warden does not know keeps the failure of the load.
-- **The profile includes `abstractions/ssl_certs`.** Only `abstractions/base` is asserted. Without
-  the trust store the individual certificates are reachable through a granted tree while the
+- **A TLS client finds the trust store.** `ruleSetWithoutAnyExceptionKeepsItsStoredTextOnBothPlatforms`
+  holds the include of `abstractions/ssl_certs` as profile text and not what it opens. Without the
+  trust store the individual certificates are reachable through a granted tree while the
   concatenated bundle a TLS client opens is not, and the failure names nothing actionable. A test
-  would assert the include and complete a TLS handshake inside the sandbox.
+  would complete a TLS handshake inside the sandbox.
 - **What the two included abstractions grant.** They are the distribution's, and reads they grant
   over system configuration are readable with no rule naming them. A machine that extends the
   abstraction's home-directory list grows a private region warden's own denies do not cover.

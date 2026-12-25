@@ -17,6 +17,9 @@ Read this before you call a session closed.
   [reads it out](#a-path-blacklist-cannot-follow-an-inode).
 - **A grant over what your own programs load later gives the payload those programs**, see
   [What the host runs later](#what-the-host-runs-later).
+- **A payload makes no POSIX shared memory and no named semaphore** under the grants of warden alone. `shm_open` and `sem_open` fail, with `EACCES` on
+  Linux and `EPERM` on macOS, so the locks of Python's `multiprocessing` do not work. System V objects work on Linux inside
+  the session and are refused on macOS.
 
 **On macOS**
 
@@ -28,6 +31,17 @@ Read this before you call a session closed.
   he is, so such a program reaches the hosts the session's rules allow, has your `NetworkAskHandler` asked and gets the
   answers of a [brokered upstream](#who-can-reach-a-brokered-upstream). On Linux the proxy is a Unix socket that only your
   user and root can reach.
+- **A payload cannot serve a TCP port of its own and connect to it.** It may bind the port of the `controlPlaneHint` and no
+  other, and connect to the proxy's port and no other. A program that starts a local server for itself, a test suite or a
+  development server for example, fails there and runs on Linux, where a session has a loopback interface of its own. A Unix
+  socket in `WARDEN_SOCKET_DIR` works.
+- **A payload can start and stop the launchd jobs of your user.** A job that you have registered runs outside the sandbox,
+  whoever starts it. A job that a payload disables stays off after the session. Registering a job is refused inside. What
+  else launchd lets a payload change about a job was not measured. See also
+  [What the host runs later](#what-the-host-runs-later).
+- **A hard link that the payload made before a file got its denied name reads the file out.** Many programs save by writing a
+  new file and renaming it. While that file has a name the payload may read, it can link it. A deny over the directory in
+  which the new file is made closes this. On Linux every hard link that was tried was refused.
 - **Setuid programs do not run**, `/bin/ps`, `top` and `sudo` among them, in any macOS sandbox and whatever the rules say. A
   script that calls `ps` fails there and runs on Linux.
 
@@ -37,12 +51,23 @@ Read this before you call a session closed.
   listens. A payload that may write a directory reaches every service that listens on a socket in it. So grant and mount no
   directory that holds one, `/run/docker.sock` first of all, which gives the payload the machine. On macOS a payload reaches
   only the sockets of its own session.
+- **A payload cannot trace a process or read its environment, not even its own child's.** `strace`, `gdb` and
+  `/proc/<pid>/environ` of another process fail with `EACCES`. macOS lets a payload read the variables of its own session.
+- **Every ended session leaves kernel memory that only a reboot frees**, about 125 KB and 45 inodes. The kernel keeps them
+  when an AppArmor profile is removed. Ten thousand sessions cost more than 1 GB.
 
 > `payloadUnderTheSessionProfileIsRefusedTheExecOfaSetuidProgramWhileItsCopyWithoutTheBitRuns` for `/bin/ps`,
 > `anyClientThatReachesTheProxyGetsTheHooksAnswerWithoutTheKeyOfThePayload` for the open proxy,
-> `anotherSandboxedSessionCannotRepointThisSessionsDirectoryAtAnOutsideSocket` for the sockets on macOS. That a macOS child
+> `anotherSandboxedSessionCannotRepointThisSessionsDirectoryAtAnOutsideSocket` for the sockets on macOS,
+> `refusesaDirectConnectionToAnotherLoopbackPortOrAnAddressOfThisMachineOffLoopback` for the refused connection,
+> `pinsNetworkBindToTheExactGivenPortWithNoAddressWildcard` for the port it may bind, as profile text,
+> `everyPeerAnswersaPayloadAsItDidWhenItsLabelHeldThreeNames` for tracing a child and the environment of the parent,
+> `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet` for System V. That a macOS child
 > outlives the close and reaches the port later, and that a payload on Linux reaches a listener outside through a granted
 > path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
+> No test holds the launchd jobs and the link made before the rename, both measured on macOS 26.6. No test holds the refused
+> `shm_open` and `sem_open`, measured on Ubuntu 26.04 and macOS 26. No test holds the kernel
+> memory either. It was measured on Ubuntu 26.04 with kernel 7.0 and three profiles for each session, a session has four now.
 
 ## Too many rules
 

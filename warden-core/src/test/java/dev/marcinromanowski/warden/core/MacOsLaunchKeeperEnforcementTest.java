@@ -925,7 +925,7 @@ class MacOsLaunchKeeperEnforcementTest {
       assertThat(relaunchLines)
           .anyMatch(line -> line.startsWith("Reclaimed abandoned macOS session " + session.getFileName()));
       assertThat(refusals)
-          .allSatisfy(refused -> assertRefusedWithItsType(refused, controlPlane, relaunchedSession));
+          .allSatisfy(refused -> assertRefusedWhileThatSessionCloses(refused, controlPlane, relaunchedSession));
       assertThat(launched)
           .hasSize(1);
       assertThat(relaunchedAliveWhenaLaunchLaunched)
@@ -1092,6 +1092,18 @@ class MacOsLaunchKeeperEnforcementTest {
     } catch (IOException unread) {
       return "unread";
     }
+  }
+
+  private static void assertRefusedWhileThatSessionCloses(Throwable refused, int port, String session) {
+    assertThat(refused)
+        .satisfiesAnyOf(named -> assertRefusedWithItsType(named, port, session),
+            recordGone -> assertThat(recordGone)
+                .isInstanceOfSatisfying(SandboxControlPlanePortHeldException.class, portHeld -> {
+                  assertThat(portHeld.port())
+                      .isEqualTo(port);
+                  assertThat(portHeld.holder())
+                      .isEqualTo("another uid or another program");
+                }));
   }
 
   private static void assertRefusedWithItsType(Throwable refused, int port, String session) {

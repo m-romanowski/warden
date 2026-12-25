@@ -24,10 +24,18 @@ class DocumentedRowsTest {
 
   private fun rowsNobodyDeclares(page: File, rows: Map<String, Set<String>>): List<String> =
       quotationBlock.findAll(page.readText())
-          .flatMap { block -> inBackticks.findAll(block.value) }
-          .map { name -> name.groupValues[1] }
-          .filter { name -> rowOrTestClass.matchEntire(name)?.let { cited -> !declared(cited, rows) } ?: false }
+          .flatMap { block -> undeclaredIn(block.value, rows) { true } }
           .map { name -> "${page.name}: $name" }
+          .toList()
+
+  private fun testsNobodyDeclares(task: File, rows: Map<String, Set<String>>): List<String> =
+      undeclaredIn(task.readText(), rows) { cited -> cited.groupValues[1].endsWith("Test") || cited.groupValues[3].isNotEmpty() }
+          .map { name -> "${task.name}: $name" }
+
+  private fun undeclaredIn(text: String, rows: Map<String, Set<String>>, isRead: (MatchResult) -> Boolean): List<String> =
+      inBackticks.findAll(text)
+          .map { name -> name.groupValues[1] }
+          .filter { name -> rowOrTestClass.matchEntire(name)?.let { cited -> isRead(cited) && !declared(cited, rows) } ?: false }
           .toList()
 
   private fun declared(cited: MatchResult, rows: Map<String, Set<String>>): Boolean {
@@ -83,6 +91,26 @@ class DocumentedRowsTest {
             "page.md: GoneTest.holdsTheFirst",
             "page.md: GoneTest",
         )
+  }
+
+  @Test
+  fun `every test class a task of the backlog names, alone or with a row, is declared in the test sources`() {
+    val rows = rowsByClassIn(filesOf("fixture.documentation.rows"))
+    val tasks = filesOf("fixture.backlog.pages")
+
+    assertThat(tasks.map { task -> task.name })
+        .contains("README.md", "TEMPLATE.md")
+    assertThat(tasks.flatMap { task -> testsNobodyDeclares(task, rows) })
+        .isEmpty()
+  }
+
+  @Test
+  fun `reports a renamed row and a class that is gone anywhere in a task, and no name without its test class`(@TempDir directory: File) {
+    val task = directory.resolve("task.md")
+    task.writeText("Run `FirstTest.holdsTheFirst`, `FirstTest.heldTheFirst` and `GoneTest`.\n`heldTheFirst`, `Timeouts.closeWait`\n")
+
+    assertThat(testsNobodyDeclares(task, mapOf("FirstTest" to setOf("holdsTheFirst"))))
+        .containsExactly("task.md: FirstTest.heldTheFirst", "task.md: GoneTest")
   }
 
   @Test

@@ -59,6 +59,9 @@ apply(from = "gradle/assertion-descriptions.gradle.kts")
 
 tasks.named<Test>("test") {
   useJUnitPlatform()
+  inputs.files(fileTree("../docs"), fileTree("../backlog"))
+      .withPropertyName("namesOfThePages")
+      .withPathSensitivity(PathSensitivity.RELATIVE)
   jvmArgs(
       "--add-opens=java.base/java.lang=ALL-UNNAMED",
       "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
@@ -101,8 +104,15 @@ tasks.named<Test>("test") {
         property.set("fixture.documentation.pages")
         libraries.from(
             layout.projectDirectory.file("../README.md"),
+            layout.projectDirectory.file("../SECURITY.md"),
             fileTree(layout.projectDirectory.dir("../docs")) { include("**/*.md") },
         )
+      },
+  )
+  jvmArgumentProviders.add(
+      objects.newInstance<FixtureLibraries>().apply {
+        property.set("fixture.backlog.pages")
+        libraries.from(fileTree(layout.projectDirectory.dir("../backlog")) { include("*.md") })
       },
   )
   jvmArgumentProviders.add(
