@@ -38,13 +38,14 @@ public interface SandboxedProcess extends AutoCloseable {
   void destroy();
 
   /**
-   * Sends a kill to the process and its descendants and returns without waiting for them to end.
-   * On Linux it kills the sandbox's pid-namespace init, whose end makes the kernel end every other
-   * process of the namespace, and a process of the namespace can run until the kernel has ended it,
-   * so it may still be running when this returns. {@link
-   * #waitFor(Duration)} returns true once every one has ended. On macOS a double-forked child, and
-   * any child of a direct process that exited before this call, has launchd as its parent, so the
-   * kill does not reach it and {@link #waitFor(Duration)} returns true while it may still run.
+   * Kills the process and every other process of the session. On Linux it kills the sandbox's pid-namespace init and
+   * returns without waiting: the kernel then ends the rest, and {@link #waitFor(Duration)} returns true once every one has
+   * ended. On macOS it also kills those that left the process tree, looks again until it finds none, and waits for that
+   * within a bound. There {@link #waitFor(Duration)} follows the direct process alone, and a child that forks and exits
+   * faster than one look can stay unseen.
+   *
+   * @throws SandboxEndUnconfirmedException on macOS, when processes of the session were left at the bound or could not be
+   *     read. A later call looks again
    */
   void destroyForcibly();
 

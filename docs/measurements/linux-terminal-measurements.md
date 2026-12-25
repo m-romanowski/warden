@@ -1,11 +1,14 @@
 # Linux launcher terminal measurements
 
+Measurements of single days on single machines, kept as they were taken and not maintained. What warden claims
+today is on the other pages of `docs/`.
+
 ## Public terminal API
 
 The measurements below precede public stop-state/group-resume control. The updated control
 regressions are prepared and await a new guest run. Earlier fixture SIGCONT is not their verdict.
 
-Round 7 runs `LinuxTerminalEnforcementTest#thePublicTerminalContractIsHeldByTheLinuxLauncher`
+The run took `LinuxTerminalEnforcementTest#thePublicTerminalContractIsHeldByTheLinuxLauncher`
 through the public `OsSandboxedProcessLauncher` and `SandboxLaunchRequest` API. The provisioned
 guest has Linux 7.0.0-42, OpenJDK 25.0.4.1, bubblewrap 0.11.1 and Python 3.14.4. Its eleven rows
 include nine public EMBEDDED launches, a NONE launch from a JVM with a controlling terminal,
@@ -40,8 +43,8 @@ and group leader. The controller validates and resumes the actual foreground gro
 Zero namespace values alone do not establish ownership.
 
 Linux EMBEDDED supplies stream and PTY attachment. The embedder owns window-size delivery,
-continue requests and terminal-state management. The new [public embedded control](embedded-terminal-control.md)
-provides stop state and group resume. Its six focused rows pass in Lima on Linux 7.0.0-42. The
+continue requests and terminal-state management. The new [public embedded control](../embedded-terminal-control.md)
+provides stop state and group resume. Its six focused rows pass in the Linux guest on Linux 7.0.0-42. The
 selected terminal matrix passes 88/88, with no skips/errors. Warden adds no Linux terminal restoration:
 the raw and close rows keep their altered modes, while Vim and less restore theirs. These rows
 do not establish JVM-death cleanup, detached unobserved descendants or Vim suspend/resume.
@@ -75,7 +78,7 @@ not interruption of an active model operation.
 
 ## Historical measurements before the public terminal API
 
-The Linux launcher at `560ef3d` was exercised in the provisioned `warden-linux` guest with Linux
+The Linux launcher was exercised in Linux guest with Linux
 7.0.0-38, OpenJDK 25.0.4.1, bubblewrap 0.11.1, Python 3.14.4 and Vim 9.1. These are measurements of
 the earlier Linux behavior. They are separate from the public API regressions above.
 
@@ -164,9 +167,9 @@ as evidence for the current launch API.
 
 ## Latest selected regression after terminal fixes
 
-On `38007fc`, the selected Linux terminal matrix passes 93/93 with no skips/errors, including
+The selected Linux terminal matrix passes 93/93 with no skips/errors, including
 five forced native-zombie handovers. This follows an 88-case run that caught a fast less exit
 during terminal preflight. A saved zombie/reaped identity now resolves only after actual backend
 completion within one 500 ms bound. Changed identities and unfinished backends still refuse.
-The [embedded control documentation](embedded-terminal-control.md) describes the model and
+The [embedded control documentation](../embedded-terminal-control.md) describes the model and
 before/after native regressions. This selected run does not stand in for all post-merge gates.

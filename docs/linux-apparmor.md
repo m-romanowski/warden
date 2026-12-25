@@ -199,6 +199,23 @@ the JDK lists `/proc` as empty, without a failure, and the close returns within 
 leaves nothing. That it waits the whole graceful time and then kills the init through its pidfd is held by no test.
 With no free descriptor every close and a forced destroy leave nothing, and a close whose first listing fails returns
 before its graceful wait ends.
+A confirmed end whose release left something behind throws `SandboxCleanupIncompleteException`, which names the resources
+and carries the failures as suppressed. A close whose end is not confirmed remembers them, and the first confirmed close
+names them, once. A later close kills and looks again while the end is not confirmed. Of the release it retries only the
+proxy, and only while its stop fails. A scan that throws an exception keeps the session, tells every closer so with its line,
+and its `SandboxEndScanOutcome` carries the exception. An `Error` from the scan is thrown. The closing thread delivers its
+lines after the close, so a consumer sees them with the verdict decided. When closes overlap, the last of them to end
+delivers the lines they share. A close from inside the same close, on its thread, throws `IllegalStateException`, and one from
+the delivery of its lines repeats the verdict.
+
+> `BwrapSandboxedProcessCleanupTest`: `eachReleaseStepFailsUnderItsOwnResource`,
+> `failureOfAnUnconfirmedCloseIsRememberedAndSurfacesAtTheFirstConfirmedClose`,
+> `proxyStopStillRunningIsRunAgainByEachLaterCloseUntilItStops`,
+> `closeFromTheDeliveryOfItsOwnLinesRepeatsTheVerdictWithoutRunningAgain`.
+> `BwrapSandboxedProcessVerdictTest`: `scanThatThrowsKeepsTheSessionWithTheKeptLineForEveryCloserAndTheOutcomeCarriesTheThrowable`,
+> `scanThatThrowsAnErrorRethrowsItOnceTheLockIsClosed`, `consumerOfTheProxysStopLineSeesTheVerdictAlreadyDecided`,
+> `consumerThatJoinsCloseOnAnotherThreadFromItsLineDoesNotDeadlock`
+
 `destroy()` throws none of them and keeps the caller's interrupt status, so a caller who never calls `close()` or
 `destroyForcibly()` after it never sees them. Anything else the destroy thread threw, an `Error` included, comes from
 the call that stops the thread and never reaches the uncaught handler. A `close()` after `destroy()` continues the

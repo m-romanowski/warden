@@ -44,7 +44,7 @@ included, and `CommentPolicyTest` holds the first two failures as the report ren
 | javadoc on a `public` or `protected` declaration of a public type | 8 lines of prose, not counting blank lines or `@` tag blocks |
 | every other comment, in main and in tests alike | none |
 
-Exported javadoc keeps a budget because it ships to Maven Central in the javadoc jar and is what a
+Exported javadoc keeps a budget because it ships in the javadoc jar of a release and is what a
 caller reads in an IDE. 8 lines leaves the API's own terse javadoc alone, most of it one line long,
 and refuses the blocks that had grown into essays.
 

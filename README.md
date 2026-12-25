@@ -4,12 +4,12 @@ An OS-level process sandbox for JVM host applications: kernel-enforced filesyste
 network-egress confinement for a subprocess you launch, using each platform's own native
 sandboxing primitive - Seatbelt (`sandbox-exec`) on macOS, AppArmor and `bwrap` on Linux.
 
-## What it is
+You give warden a list of filesystem rules and a list of network hosts, and it launches your command
+under them. The kernel enforces the rules, so the process does not have to cooperate.
 
-warden wraps `ProcessBuilder`-style process launches in a real, kernel-enforced sandbox. You give it
-a filesystem allow/deny rule list and a network host allowlist, and it launches your command inside a
-boundary the sandboxed process cannot see past, bypass or influence - not a convention the process is
-expected to cooperate with.
+**Coming from 4.0.0?** Start with [Moving from 4.0.0 to 5.0.0](docs/major-version-notes.md).
+
+## Is it for you
 
 Good fit: any JVM application that runs untrusted or semi-trusted subprocesses and needs real
 isolation - agent tool execution, plugin sandboxes, CI job runners, anything that shells out to code
@@ -18,179 +18,250 @@ it does not fully trust.
 Not a fit: multi-tenant container or VM-level isolation. warden confines one process tree on the
 existing kernel. It does not virtualize one.
 
+What it does not hold, to know before you rely on it. [docs/limits.md](docs/limits.md) has the full list.
+
+- The payload runs as your user, on both systems. The rules hold it, not an account of its own.
+- On macOS a child that forks and exits very fast can outlive `close()`, still under its profile.
+- On macOS every program on the machine can use the session's proxy port while the session lives.
+- On Linux a Unix socket in a path you grant, `/run/docker.sock` for example, is a way out past the proxy.
+- A second hard link to a denied file reads it out, on both systems.
+
 How it differs from the alternatives:
 
-- it is a JVM library embedded in the host process, with Jetty, ICU4J and the `slf4j-api` Jetty
-  brings as its runtime dependencies, where most tools in this space ship a separate CLI with its own
-  language ecosystem
+- it is a JVM library embedded in the host process, where most tools in this space ship a separate CLI with
+  its own language ecosystem
 - it uses the OS primitives directly rather than a container runtime, so there is no daemon and the
   confinement is per process rather than per container
-- on Linux it does genuine per-session AppArmor profile stacking rather than globally unconfining the
-  namespace-creation binary, which is the shortcut that reopens the gap for every process on the
-  machine - see [docs/decisions.md](docs/decisions.md)
-- **name every host tool by its absolute path.** warden searches no `PATH`. Each tool and every
-  directory on the way must be root-owned with no group or world write, and every symbolic link it
-  passes through must be root-owned, its mode not read, checked at every launch. A root-owned sticky
-  directory such as `/tmp` passes before an entry that root or the launching user owns. On Linux
-  `bwrap`, `socat`, `sleep` and the shell may instead come from a tree the launching user owns when
-  the embedder gives their sha256, which warden checks on the bytes it copies. There too neither the
-  file nor a directory on the way may have group or world write, which Ubuntu's umask of 0002 gives to both. On macOS every hop of
-  both tools and of the fixed `/usr/bin/getconf` must lie on the read-only volume mounted at `/`, and
-  warden starts the file each one resolves to -
-  [docs/linux-apparmor.md](docs/linux-apparmor.md#the-host-tools) and
-  [docs/macos-seatbelt.md](docs/macos-seatbelt.md#the-host-tools-and-the-profile)
-- its egress control leaves no route out except its own proxy, so a subprocess that ignores
-  `HTTP_PROXY` still reaches nothing: on Linux a network namespace whose only way out is the relay
-  warden builds, on macOS a profile that lets outbound traffic reach the proxy's loopback port alone -
-  see [docs/network-egress.md](docs/network-egress.md)
+- on Linux every session gets AppArmor profiles of its own, rather than a globally unconfined
+  namespace-creation binary, which reopens the gap for every process on the machine - see
+  [docs/decisions.md](docs/decisions.md)
+- network traffic has one route out, warden's own proxy, so a subprocess that ignores `HTTP_PROXY` still
+  reaches no host - see [docs/network-egress.md](docs/network-egress.md)
 - a payload can use a service without holding its credential: it sends plain http to a sentinel host, and
   a hook of yours outside the sandbox adds the credential and answers -
   [docs/network-egress.md](docs/network-egress.md#a-brokered-upstream)
 
-## Requirements
+## What you need
 
-- JDK 25. Building warden also runs Gradle itself on JDK 25, pinned in
-  `gradle/gradle-daemon-jvm.properties`, because the build's kernel guard loads in Gradle's own JVM
-- macOS, or Linux on amd64 or arm64 with AppArmor and `bwrap`. warden starts a Linux sandbox through a static
-  program it carries for those two architectures only, so on any other the launch refuses, naming `os.arch` - see
-  [docs/network-egress.md](docs/network-egress.md)
-- building warden-core needs zig 0.17.1 for the build host, as `zig-<arch>-<os>-0.17.1.tar.xz` in
-  `<Gradle user home>/caches/warden-toolchains/zig/0.17.1/`. It is pinned by sha256 for aarch64-macos, aarch64-linux
-  and x86_64-linux, the build refuses any other archive and downloads nothing
-- on macOS a payload starts under a session monitor that the system `/usr/bin/perl` runs through `/usr/bin/env`. Both,
-  with `/usr/bin/true`, `/bin/ls` and `/bin/chmod`, are checked at every launch like `/usr/bin/getconf`, and a missing
-  one refuses the launch before anything starts
-- on Linux, one root-owned install step per machine before any session can launch:
-  `sudo ./scripts/install-apparmor-policy.sh "$(whoami)"` - see
-  [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md). It needs `/usr/bin/perl`, and
-  `/usr/bin/systemd-run` for an unload from outside the host's initial pid namespace
-- upgrading to helper contract 7: an older release refuses to launch until it is upgraded too, and a session still
-  live from a release before contract 5 is reclaimed only by an unload from the host's initial pid namespace, so upgrade with no
-  live session. Every holder of a warden helper grant on the host is trusted like the user warden runs as
-- a container that cannot reach the host's systemd keeps the sessions it did not launch until an unload from the host
-  reclaims them. A restarted container keeps the sessions of its previous pid namespace the same way, and no host sweep
-  lists a container's private store
-- on Linux and macOS, native access for warden: start the JVM with `--enable-native-access=ALL-UNNAMED`, or
-  `--enable-native-access=dev.marcinromanowski.warden.core` with warden on the module path. warden ends a Linux
-  sandbox through a pidfd of its init, and `OsSandboxedProcessLauncher` refuses at construction without it. On macOS
-  the launch reads its uid for the session directory and the proxy holds its port on the wildcard addresses through
-  the foreign function API, and each refuses without it before it links anything. Both platforms refuse under
-  `--illegal-native-access=allow` too
+| | |
+| --- | --- |
+| JDK | 25 |
+| macOS | tested on macOS 26 on arm64. Nothing to install, warden uses the system's own tools |
+| Linux | tested on Ubuntu 26.04. amd64 or arm64, with AppArmor and the packages below. An exception to a deny needs `apparmor_parser` 4.1 or newer, which Ubuntu 24.04 does not have |
 
-## Using it
+Another release may work. The launch refuses what it can tell it does not support, and nothing runs unconfined.
 
-```java
-Path workspace = Files.createTempDirectory("warden-")
-    .toRealPath();
-Files.writeString(workspace.resolve("allowed.txt"), "readable");
+## Get it
 
-SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "cat allowed.txt")
-    .sandboxRoot(workspace)
-    .workingDirectory(workspace.toFile())
-    .logFile(workspace.resolve("out.log").toFile())
-    .allowFilesystem(RulePath.tree(workspace), "the workspace", AccessKind.READ, AccessKind.WRITE)
-    .denyFilesystem(RulePath.glob("**/.env"), "credential material", AccessKind.READ)
-    .allowNetwork("api.example.com", "the one host this payload may reach")
-    .build();
+The jars are attached to the [releases](https://github.com/m-romanowski/warden/releases) on GitHub, there is no Maven
+repository. A release carries no dependency metadata, so your build names what warden needs at run time too:
 
-HostTools tools = LinuxHostTools.builder()
-    .sudo(Path.of("/usr/bin/sudo"))
-    .bwrap(Path.of("/usr/bin/bwrap"))
-    .socat(Path.of("/usr/bin/socat"))
-    .sleep(Path.of("/usr/bin/sleep"))
-    .shell(Path.of("/bin/sh"))
-    .build();
-// on macOS: MacOsHostTools.builder().sandboxExec(Path.of("/usr/bin/sandbox-exec")).netstat(Path.of("/usr/sbin/netstat")).build()
+```kotlin
+repositories {
+  mavenCentral()
+  ivy {
+    url = uri("https://github.com/m-romanowski/warden/releases/download")
+    patternLayout { artifact("v[revision]/[module]-[revision](-[classifier]).[ext]") }
+    metadataSources { artifact() }
+    content { includeGroup("dev.marcinromanowski") }
+  }
+}
 
-try (SandboxedProcess process = new OsSandboxedProcessLauncher(tools).launch(request)) {
-  process.waitFor(Duration.ofSeconds(20));
+dependencies {
+  implementation("dev.marcinromanowski:warden-api:5.0.0")
+  implementation("dev.marcinromanowski:warden-core:5.0.0")
+  runtimeOnly("com.ibm.icu:icu4j:79.1")
+  runtimeOnly("org.eclipse.jetty:jetty-server:12.1.12")
+  runtimeOnly("org.eclipse.jetty:jetty-proxy:12.1.12")
+  runtimeOnly("org.eclipse.jetty:jetty-unixdomain-server:12.1.12")
 }
 ```
 
-What bites callers, each covered where it belongs:
+Without Gradle, put both jars and every library the four last lines bring, their own dependencies too, into one directory.
+Then JDK 25 runs a source file against them: `java --enable-native-access=ALL-UNNAMED --class-path 'lib/*' FirstLaunch.java`.
 
-- **resolve your paths** with `toRealPath()`. Both kernels match the one name they resolve a path to,
-  so a rule written in another spelling of the same object mediates nothing. On macOS an `ALLOW`
-  written through a link grants nothing at all, and the data-volume prefix is a shape
-  `toRealPath()` cannot resolve away - [docs/limits.md](docs/limits.md)
-- **every path the process touches needs a grant**. The log file is the launching JVM's to open, and
-  on Linux a test holds that output reaches one in the host's temp directory, outside the sandbox root
-  and every rule. No macOS test holds the same
-- **a path outside the sandbox root needs a mount on Linux**, where the sandbox starts from an empty
-  filesystem - [docs/rule-model.md](docs/rule-model.md)
-- **a brokered upstream does not deny the real host.** Put `denyNetwork` for the host your hook talks to
-  ahead of every rule that would allow it, and return no answer that holds the credential -
+Both modules always have the same version. Without one of the last four the build compiles and the first rule or the
+first launch fails with a `NoClassDefFoundError`.
+
+> `DocumentedVersionsTest` holds that these are the versions warden is built with
+
+## Set up a Linux machine
+
+Once for each machine, and again whenever you raise warden's version. macOS needs no such step.
+
+1. Install the tools:
+
+   ```
+   sudo apt install bubblewrap socat apparmor
+   ```
+
+2. Fetch the install script **of the version you use**, or take it from `scripts/` of a checkout of that tag:
+
+   ```
+   curl -fsSLO https://raw.githubusercontent.com/m-romanowski/warden/v5.0.0/scripts/install-apparmor-policy.sh
+   ```
+
+3. Read it, then run it with the name of the user your JVM runs as. That is not always you, and not root:
+
+   ```
+   sudo sh install-apparmor-policy.sh "$(whoami)"
+   ```
+
+It creates warden's directories under `/var/lib/warden`, installs one root-owned helper that loads a session's AppArmor
+profiles, and lets that user run this one command through sudo without a password. It needs `/usr/bin/perl`, and
+`/usr/bin/systemd-run` for sessions started in containers, both of which Ubuntu has. A machine is set up for one user
+and one version: another user, or a warden that needs another version of the helper, is refused with a message that says
+so. Upgrade with no session open. Containers, and what the helper may do, are in
+[docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md).
+
+## A first launch
+
+The JVM needs native access, on both systems: `--enable-native-access=ALL-UNNAMED`, or
+`--enable-native-access=dev.marcinromanowski.warden.core` with warden on the module path. In a Gradle application:
+
+```kotlin
+application {
+  mainClass = "FirstLaunch"
+  applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+}
+```
+
+```java
+import dev.marcinromanowski.warden.api.AccessKind;
+import dev.marcinromanowski.warden.api.HostTools;
+import dev.marcinromanowski.warden.api.LinuxHostTools;
+import dev.marcinromanowski.warden.api.MacOsHostTools;
+import dev.marcinromanowski.warden.api.RulePath;
+import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxedProcess;
+import dev.marcinromanowski.warden.core.OsSandboxedProcessLauncher;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+
+public final class FirstLaunch {
+
+  public static void main(String[] args) throws Exception {
+    Path workspace = Files.createTempDirectory("warden-").toRealPath();
+    Files.writeString(workspace.resolve("allowed.txt"), "readable\n");
+    Files.writeString(workspace.resolve(".env"), "TOKEN=secret\n");
+    Path log = workspace.resolve("out.log");
+
+    SandboxLaunchRequest request = SandboxLaunchRequest.command("/bin/sh", "-c", "cat allowed.txt; cat .env")
+        .sandboxRoot(workspace)
+        .workingDirectory(workspace.toFile())
+        .logFile(log.toFile())
+        .allowFilesystem(RulePath.tree(workspace), "the workspace", AccessKind.READ, AccessKind.WRITE)
+        .denyFilesystem(RulePath.glob("**/.env"), "credential material", AccessKind.READ)
+        .allowNetwork("api.example.com", "the one host this payload may reach")
+        .build();
+
+    try (SandboxedProcess process = new OsSandboxedProcessLauncher(hostTools()).launch(request)) {
+      process.waitFor(Duration.ofSeconds(20));
+    }
+    System.out.print(Files.readString(log));
+  }
+
+  static HostTools hostTools() {
+    if (System.getProperty("os.name").startsWith("Mac")) {
+      return MacOsHostTools.builder()
+          .sandboxExec(Path.of("/usr/bin/sandbox-exec"))
+          .netstat(Path.of("/usr/sbin/netstat"))
+          .build();
+    }
+    return LinuxHostTools.builder()
+        .sudo(Path.of("/usr/bin/sudo"))
+        .bwrap(Path.of("/usr/bin/bwrap"))
+        .socat(Path.of("/usr/bin/socat"))
+        .sleep(Path.of("/usr/bin/sleep"))
+        .shell(Path.of("/bin/sh"))
+        .build();
+  }
+}
+```
+
+It works when the output has `readable` and, in place of the token, a refusal of `cat`: `Permission denied` on Linux,
+`Operation not permitted` on macOS. Three lines that start with `SLF4J(W):` come from Jetty where no logging provider is
+present, and are harmless.
+
+If the launch throws instead, the message says what is missing. `SandboxHostNotReadyException.reason()` and
+`SandboxRuleRejectedException.reason()` say it to a program, and
+[the table of refusals](docs/major-version-notes.md#what-refuses-your-launch-and-what-to-do) what to do.
+
+The host tools are named by you, because warden searches no `PATH`. It checks each one at every launch: nobody but root
+may be able to change it or a directory on the way. On Linux `bwrap`, `socat`, `sleep` and the shell may instead come
+from a tree of your own user when you give their sha256 with `LinuxHostToolsBuilder.copied` - see
+[docs/linux-apparmor.md](docs/linux-apparmor.md#the-host-tools) and
+[docs/macos-seatbelt.md](docs/macos-seatbelt.md#the-host-tools-and-the-profile).
+
+## Your own payload: what bites
+
+- **a program outside `/bin` and `/usr/bin` needs `EXECUTE`.** Add
+  `.allowFilesystem(RulePath.literal(program), "the payload", AccessKind.READ, AccessKind.EXECUTE)`, and the same for
+  every tool it starts. On Linux the library trees run too
+- **a path outside the sandbox root needs a mount on Linux**, `mountReadOnly` or `mountReadWrite`, beside its rule. The
+  sandbox starts from an empty filesystem there - [docs/rule-model.md](docs/rule-model.md#mounts)
+- **a payload inherits sixteen variables and no more**, `PATH` and `HOME` among them. Name a key, `JAVA_HOME` or `TMPDIR`
+  with `inheritEnvironment` - [docs/network-egress.md](docs/network-egress.md#what-a-payloads-environment-holds)
+- **a deny beats every allow it overlaps**, wherever either is written. Only `exceptFilesystem`, over one exact path, gets
+  a file out of a deny. A deny and an exception also lock directories above their target against being moved -
+  [docs/rule-model.md](docs/rule-model.md#what-a-deny-or-exception-costs-above-its-target)
+- **resolve your paths** with `toRealPath()`. On macOS an allow written through a symbolic link opens nothing, and the
+  prefix `/System/Volumes/Data` is a shape `toRealPath()` cannot take away - [docs/limits.md](docs/limits.md)
+- **say whether you mean a glob or a path.** `RulePath.glob`, `RulePath.literal` and `RulePath.tree` are separate because
+  only you know which - [docs/rule-model.md](docs/rule-model.md)
+- **a JVM as the payload has no network on macOS** unless it prefers IPv4 -
+  [docs/limits.md](docs/limits.md#a-jvm-on-its-default-dual-stack-has-no-network-on-macos)
+- **setuid programs such as `ps` do not run in a macOS sandbox**
+- **a brokered upstream does not deny the real host.** Put `denyNetwork` for the host your hook talks to ahead of every
+  rule that would allow it, and return no answer that holds the credential -
   [docs/network-egress.md](docs/network-egress.md#a-brokered-upstream)
-- **say whether you mean a glob or a path.** `RulePath.glob`, `RulePath.literal` and `RulePath.tree`
-  are separate because only you know which - [docs/rule-model.md](docs/rule-model.md)
-- **a payload inherits only the listed variables.** A payload gets none of the launching JVM's
-  environment beyond the names in `SandboxLaunchRequest.DEFAULT_INHERITED_ENVIRONMENT_VARIABLES`.
-  Name anything else it needs with `SandboxLaunchRequestBuilder.inheritEnvironment`, a key, a
-  toolchain home or `TMPDIR` among them -
-  [docs/network-egress.md](docs/network-egress.md#what-a-payloads-environment-holds)
+- **close every session.** `close()` ends the payload and releases the ports and profiles, and throws when it could not
 
-A deny beats every allow it overlaps wherever either is written. A deny and an exception each cost more
-than the path they name: they also lock the directories their pattern or path pins against being renamed
-or removed. What that costs, and how a write deny over a common directory name avoids it, is in
-[docs/rule-model.md](docs/rule-model.md#what-a-deny-or-exception-costs-above-its-target).
+The log file is the launching JVM's to open. On Linux a test holds that output reaches one outside the sandbox root and
+every rule, and no macOS test holds the same.
 
-Runnable samples live in `examples/warden-example-simple`, `examples/warden-example-opencode` and
-`examples/warden-example-broker`, whose hook is the one to copy for a brokered upstream.
+## Terminals
 
-## Terminal modes
+By default a payload has no terminal: `TerminalMode.NONE` starts it detached, with its output in the log file.
 
-Requests default to `TerminalMode.NONE`. That mode starts a detached session with pipe stdin
-and the required stdout/stderr log. It does not borrow the embedder's terminal.
+- **`.terminalMode(TerminalMode.INHERIT)`** hands your terminal to a program such as Vim or less, on macOS only. The log
+  file is not used, and your JVM must not touch the terminal meanwhile. Linux refuses it, because Ctrl-C would reach the
+  JVM too - [docs/macos-seatbelt.md](docs/macos-seatbelt.md#interactive-terminals)
+- **`.embeddedTerminal(starter)`** starts the payload on a PTY of yours, pty4j for example. Your starter gets the prepared
+  command, environment and working directory and returns the `Process`. On Linux it needs kernel 6.9 -
+  [docs/embedded-terminal-control.md](docs/embedded-terminal-control.md)
+- **`.allowOwnPtyReadingUsersTerminals(true)`** lets a payload make PTYs of its own, on Linux only and beside a
+  `READ` and `WRITE` grant over `/dev`. macOS refuses the launch in every mode
 
-Select `.terminalMode(TerminalMode.INHERIT)` for a terminal application such as Vim or less.
-On macOS the command inherits descriptors 0–2, and `logFile` is optional and unused. The launch
-refuses without a controlling terminal. The embedder must not read, write or change that terminal
-while the payload uses it. The [terminal contract](docs/macos-seatbelt.md#interactive-terminals)
-describes stop pass-through and its TOSTOP and external STOP limits. Linux currently refuses
-INHERIT because its shared foreground group can deliver Ctrl-C to the launcher JVM.
+An interrupt of the thread that calls `launch` refuses the launch until the payload is handed over and changes nothing
+after that. So a task that you cancel closes what its own launch returned.
 
-Use `.embeddedTerminal(starter)` for an embedder-owned PTY. The public `EmbeddedTerminalStarter`
-receives an immutable `EmbeddedTerminalLaunch` containing the fully prepared command, complete
-environment and working directory. Start those with your PTY backend and return its `Process`
-with its native `pid()`. Warden does not require the backend to implement `toHandle()`.
-A pty4j backend can pass those fields to its process builder and retain the resulting PTY's
-streams and resize API. On macOS the backend must create a session leader and attach terminal
-standard streams. Warden keeps the proxy in the embedding JVM. The
-[Linux terminal contract](docs/linux-terminal-measurements.md#public-terminal-api) records the
-same public backend route and its terminal-state and continue-delivery limits. On Linux warden's
-payload loader makes the payload's own process group and gives it the terminal's foreground once the
-launch lets it go, then execs the shell named by `LinuxHostTools.shell`, any POSIX shell, which execs
-the command. That shell runs with `-c`, not interactive, so it reads no interactive startup file,
-though bash still sources a `BASH_ENV` that the caller put into the payload's environment. No shell
-remains around the application, and Ctrl-Z stops it. On Linux an EMBEDDED session ends with the JVM
-only when the backend's fork ends with it, as `EmbeddedTerminalStarter` describes.
+## Building from the source
 
-An interrupt of the thread that calls `launch` before the payload is handed over refuses the launch
-with `SandboxLaunchInterruptedException` and leaves nothing behind. On Linux no payload has run by
-then. On macOS the payload starts under its profile once the session's monitor enrolled its root,
-before the handover, so a payload that already started is stopped. One that arrives after the
-handover changes nothing. A `Future.cancel(true)` that lands after the handover drops the process
-the launch returned, and `CompletableFuture.cancel(true)` never interrupts its worker at all, so an
-embedder that cancels a launch task closes what that task's launch returned, from inside the task.
+- Gradle itself runs on JDK 25 too, pinned in `gradle/gradle-daemon-jvm.properties`
+- warden-core needs zig 0.17.1 for its Linux loader, on macOS as well, and the build downloads nothing. Place the archive
+  for your machine, `aarch64-macos`, `aarch64-linux` or `x86_64-linux`, into your Gradle user home once:
 
-Payload-created PTYs require the separate, default-off option
-`.allowOwnPtyReadingUsersTerminals(true)`, accepted with every terminal mode. On macOS its price
-includes access to other terminals of this user opened after launch, including consuming their
-input. Existing terminal names are excluded except the terminal supplied to an attached launch.
-This option has [outstanding kernel release conditions](docs/macos-terminal-verification.md);
-the implementation is ready for verification, not cleared for release. See also the
-[major-version compatibility notes](docs/major-version-notes.md).
+  ```
+  mkdir -p ~/.gradle/caches/warden-toolchains/zig/0.17.1
+  curl -fsSL -o ~/.gradle/caches/warden-toolchains/zig/0.17.1/zig-aarch64-macos-0.17.1.tar.xz \
+    https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+  ```
 
-## Running the tests
+  The build checks its sha256 and refuses any other archive.
 
-```
-./gradlew build
-./gradlew check
-```
+Then the samples run with `./gradlew :examples:<name>:run`, on Linux after the set-up above:
 
-`check` additionally runs every real-kernel enforcement test, because clause text is not evidence
-that a rule enforces. Those tests load real profiles and run attack payloads against them, so locally
-they run in two guests and never on the development host:
+- [`warden-example-simple`](examples/warden-example-simple/README.md) - the smallest one, also a regression test
+- [`warden-example-broker`](examples/warden-example-broker/README.md) - a hook that holds the credential, the one to copy
+- [`warden-example-opencode`](examples/warden-example-opencode/README.md) - a real third-party CLI
+
+### Running the tests
+
+`./gradlew test` runs what needs no sandbox. `./gradlew build` and `./gradlew check` also run every real-kernel
+enforcement test, because clause text is not evidence that a rule enforces. Those load real profiles and run attack
+payloads against them, so locally they run in two guests and never on the development host:
 
 ```
 brew install lima
@@ -204,62 +275,45 @@ Prerequisites, guest contents, exit codes and troubleshooting are in
 [docs/real-kernel-validation.md](docs/real-kernel-validation.md). `./gradlew :warden-core:benchmark`
 runs the cost measurements.
 
-## Limitations
+## Modules and dependencies
 
-Each one is a case where a rule list that looks enforced is not. The full list, with the test that
-holds each and the ones nothing holds, is in [docs/limits.md](docs/limits.md).
+- `warden-api` - the public contract: `SandboxedProcessLauncher`, `SandboxedProcess`, `SandboxLaunchRequest`, the rules
+  `FilesystemRule`, `RulePath`, `NetworkRule` and `PathMount`, `NetworkAskHandler`, `BrokeredUpstream` and its types, and
+  the host tool sets. Its one platform rule is the request's refusal on macOS of `DYLD_` and `MallocStackLogging` names,
+  held by `SandboxLaunchRequestHostRefusalTest`
+- `warden-core` - the implementation, `OsSandboxedProcessLauncher`: profile generation, the loopback forward proxy, the
+  bridge into the Linux network namespace
 
-- a second hard link to a denied file reads it out, on both platforms
-- an `ALLOW` written through a symbolic link grants nothing on macOS
-- a declared mount can reach a denied region under a second name
-- AppArmor cannot mediate metadata, so a read deny there hides bytes and names and not `stat`
-- no claim about file locking on macOS is held by the test suite
-- the set of primitives a deny has to lock is discovered rather than enumerated
-
-## Modules
-
-- `warden-api` - the public contract: `SandboxedProcessLauncher`, `SandboxedProcess`,
-  `SandboxLaunchRequest`, `FilesystemRule`, `RulePath`, `NetworkRule`, `PathMount`,
-  `NetworkAskHandler`, `BrokeredUpstream` with `BrokeredRoute`, `BrokeredRequestHandler`, `BrokeredRequest`
-  and `BrokeredResponse` with `BrokeredWriter`, and the host tool types `LinuxHostTools` and `MacOsHostTools`. Its one
-  platform rule is the request's refusal on macOS of `DYLD_` and `MallocStackLogging` names, both
-  inherited and in the caller's own environment map, held by `SandboxLaunchRequestHostRefusalTest`.
-- `warden-core` - the implementation: `OsSandboxedProcessLauncher`, profile generation, the loopback
-  forward proxy, network-namespace bridging.
-- `examples/warden-example-simple` - a minimal runnable sample, also exercised as a regression test.
-- `examples/warden-example-opencode` - a heavier sample sandboxing a real third-party CLI.
-- `examples/warden-example-broker` - a hook that holds the credential, with a local fake service.
-
-## Dependencies
-
-**Jetty** (`org.eclipse.jetty`) - the loopback forward proxy and the Linux Unix-domain-socket bridge
-are built on `jetty-server`, `jetty-proxy` and `jetty-unixdomain-server` rather than hand-rolled
-socket relays. Apache-2.0 and EPL-2.0 dual-licensed.
+**Jetty** (`org.eclipse.jetty`) - the forward proxy and the Linux Unix-domain-socket bridge are built on `jetty-server`,
+`jetty-proxy` and `jetty-unixdomain-server` rather than hand-rolled socket relays. Apache-2.0 and EPL-2.0 dual-licensed.
 
 **ICU4J** (`com.ibm.icu:icu4j`) - warden-api turns a host name into its ASCII form through ICU's
 UTS 46 processing (`CanonicalHost`), so a rule and a request meet in one spelling, held by
 `CanonicalHostTest`. warden-core turns ASCII labels back into Unicode to fold the spellings a network
 deny covers (`NetworkDenySpellings`), held by `NetworkRuleResolverTest`. Unicode License.
 
-**SLF4J** (`org.slf4j:slf4j-api` 2.0.17) - Jetty brings it, and warden declares no logging
-dependency of its own. An embedder with no SLF4J provider on its class path gets three `SLF4J(W):`
-lines on standard error the first time Jetty asks for a logger, and Jetty's own log lines are then
-dropped. An embedder who wants them supplies a provider. No test holds this. MIT License.
-
-[OpenCode](https://opencode.ai) is not a dependency. It is the third-party CLI
-`examples/warden-example-opencode` targets.
+**SLF4J** (`org.slf4j:slf4j-api`) - Jetty brings it, and warden declares no logging dependency of its own. Without a
+provider on your class path Jetty's own log lines are dropped. No test holds this. MIT License.
 
 ## Documentation
 
+To use warden:
+
 - [docs/rule-model.md](docs/rule-model.md) - the one document a caller has to read
-- [docs/deny-spellings.md](docs/deny-spellings.md) - canonical names, and why a deny is carried in
-  more than one spelling
+- [docs/limits.md](docs/limits.md) - what the sandbox and a path-based policy do not hold
+- [docs/major-version-notes.md](docs/major-version-notes.md) - from 4.0.0 to 5.0.0, and every refusal
+- [docs/network-egress.md](docs/network-egress.md) - the proxy, the bridges, the environment and the broker
+- [docs/embedded-terminal-control.md](docs/embedded-terminal-control.md) - a payload on your own PTY
+- [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md) - the privileged install step
+
+How it works:
+
 - [docs/linux-apparmor.md](docs/linux-apparmor.md) - AppArmor and bwrap
 - [docs/macos-seatbelt.md](docs/macos-seatbelt.md) - Seatbelt and SBPL
-- [docs/network-egress.md](docs/network-egress.md) - the proxy, the bridges and the decision path
-- [docs/limits.md](docs/limits.md) - what a path-based policy cannot do
+- [docs/macos-session-ownership.md](docs/macos-session-ownership.md) - how macOS finds and ends a session's processes
+- [docs/deny-spellings.md](docs/deny-spellings.md) - canonical names, and why a deny is carried in
+  more than one spelling
 - [docs/decisions.md](docs/decisions.md) - what was tried, what it cost, what was rejected
-- [docs/linux-apparmor-policy.md](docs/linux-apparmor-policy.md) - the privileged install step
 - [docs/real-kernel-validation.md](docs/real-kernel-validation.md) - how the gate runs
 - [docs/comment-policy.md](docs/comment-policy.md) - why the code carries no comments
 
@@ -274,12 +328,9 @@ git config core.hooksPath .githooks
 Both the hook and the CI check run `scripts/validate-commit-message.sh`, so there is nothing to keep
 in sync between local and CI enforcement.
 
+The notes of a release are written from these headers by `scripts/release-notes.sh`, so a header says what a
+user gets.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
-
-macOS consumers must enable JDK native access for warden-core (on the classpath:
-`--enable-native-access=ALL-UNNAMED`). Launch refuses before payload exec if native identity and
-sandbox inspection are unavailable. See [macOS session ownership and recovery](docs/macos-session-ownership.md)
-for process lifetime, recovery after JVM death, the probabilistic membership bound and measured ABI.
-The Gradle example applications include this JVM setting.

@@ -1,14 +1,14 @@
 # Embedded terminal stop and continuation
 
-The operator selected this contract: only INHERIT passes payload stops to the external shell's JVM
+The contract: only INHERIT passes payload stops to the external shell's JVM
 job. EMBEDDED retains an independent PTY owned by the embedder. Stopping a TUI there does not stop
 the JVM or its proxy. An interactive shell started inside that PTY owns its own job control and fg.
 
 The six `EmbeddedTerminalControlEnforcementTest` rows, four direct public-control rows and two
-inner-shell rows, pass on Linux and on macOS (Lima and tart, at `c3690e7c`). On macOS the
+inner-shell rows, pass on Linux and on macOS. On macOS the
 inner shell continues its job because every session's signal scope is `same-sandbox`. The missed
-INHERIT continuation has a deterministic regression and a measured fix. Measurements and limits
-are below.
+INHERIT continuation has a deterministic regression and a measured fix. What single runs showed is in
+[measurements/embedded-terminal-control.md](measurements/embedded-terminal-control.md).
 
 | Mode | Stop/resume interface | Shell fg |
 | --- | --- | --- |
@@ -56,6 +56,16 @@ invalidates later resume requests and requests continuation of a verified stoppe
 TERM. Failure there must not skip remaining termination, proxy release or session cleanup. The
 existing bounded force path still applies. It does not solve unobserved detached descendants.
 
+warden never calls `isAlive`, `destroy`, `destroyForcibly`, `waitFor` or `exitValue` on the starter's `Process` from its own
+release work, a failed or abandoned launch included. It reads the backend's end itself, through a pidfd on Linux and the
+kernel's process table on macOS, and counts an exited, unreaped backend as ended. The consumer's own `isAlive`, `exitCode` and
+`waitFor` still reach that `Process`, and reaping stays with the consumer. So a failed Linux launch names bwrap's exit status
+only when it is known without reaping, and a macOS monitor that refuses before exec reports "status unread" in place of its
+exit code.
+
+> `BwrapSandboxedProcessVerdictTest.releaseWorkNeverCallsTheConsumersProcess`,
+> `OsSandboxedProcessDeliveryTest`: `releaseWorkNeverCallsTheConsumersProcess`, `consumersOwnIsAliveStillReachesTheDelegate`
+
 The embedder still owns PTY streams and window-size delivery. Stop/resume does not turn a GUI or
 web embedder into an external shell job. Applications must cooperate with their own signal and
 terminal-mode handling. The new kernel probes save/compare modes across continuation and restore
@@ -66,7 +76,7 @@ them on exit/TERM. The existing raw-mode limit rows remain separate.
 macOS uses the existing system-Perl monitor, with no new helper. It reads the root's public
 `proc_bsdinfo` state and validates PID, birth time, group and foreground ownership. The local SDK
 compile-time layout check confirms size 136 and the field offsets. Live state and group
-continuation passed the direct Tart rows. Saved stopped modes are restored before group CONT.
+continuation passed the direct rows in the macOS guest. Saved stopped modes are restored before group CONT.
 Unknown foreground jobs are reported UNAVAILABLE rather than resuming an unverified group. An inner shell handles its own
 jobs. Terminal queries use a separate, sequenced reply queue and a 500 ms reply deadline, so a
 late state reply cannot acknowledge a later resume or consume a legacy group-signal reply.
@@ -94,7 +104,7 @@ java --enable-native-access=ALL-UNNAMED ...
 ```
 
 A missing native capability or a rejected syscall refuses continuation rather than falling back
-to unsafe signalling. The arm64 path passed in Lima on Linux 7.0.0-42. This does not verify
+to unsafe signalling. The arm64 path passed on Linux 7.0.0-42. This does not verify
 every supported ABI/kernel. The host unit tests inject signal leases and proc data and do not execute this native path.
 
 ## Verification
@@ -114,47 +124,10 @@ Two additional rows run interactive bash inside the embedded PTY with both self-
 with a same-run unconfined positive control. A typed inner fg must resume the application group.
 Those do not substitute for the four wrapper-free public-control rows.
 
-Run the focused Linux rows only after Lima assignment:
-
-```sh
-./scripts/verify-terminal-round7.sh linux-embedded-control
-```
-
-Then run `linux` and `linux-real-tui` separately. Use `macos-embedded-control` for the six
-macOS rows and `macos` for its wider selected matrix. VM assignment is required before each use.
-The historical two red external-fg EMBEDDED rows are replaced by these approved-contract rows. Their measurements remain in the
-handoff. INHERIT's external fg rows remain unchanged.
-
 Host regressions include fake-proc stopped/running and ownership checks, PID reuse after lease
 acquisition, failed/unavailable observations, public close invalidation and cleanup after CONT
 refusal. Fake-monitor tests cover state/resume, refusal, timeout and stale replies across terminal
 and legacy group commands. These models and syntax/layout checks cannot establish kernel behavior.
-
-## Guest results, 2026-11-10
-
-- Linux on `90966f2`: selected matrix 88/88, no skips/errors, including the six control rows.
-  On `9093271`, the focused six pass again after fixture corrections. The TERM fixture now waits
-  for its child before exiting, so EOF cannot race and replace the child's TERM observation.
-- macOS on `bd7ecfe`, `e939e1e` and final `0b2237e`: four direct public-control rows pass.
-  Both unconfined inner-shell controls pass on `e939e1e`. Their sandbox counterparts fail. Kernel logs identify bash's
-  SIGCONT to its child as denied by `(target self)`. No fixture CONT replaces it. Existing
-  `SeatbeltSignalScopeEnforcementTest` rows pass: same-sandbox permits child/setsid-grandchild
-  signals and refuses both a second sandbox session and an outside process. The operator
-  confirmed that grants at `7fa1a6d` already defaults every public-launcher session to
-  `same-sandbox` through package-private settings. These two public rows await V7 and keep
-  their same-run positive controls, with no fixture CONT or extra public grant.
-- Wider macOS selection on `e939e1e`: 224 positions, 220 passed, three failed, one fish skip.
-  Besides the two inner-shell failures, INHERIT/suspend issued outer fg but recorded neither
-  CONT nor KEY before timeout cleanup. A separate repeat of all 25 inherited scenarios plus
-  the two signal-scope rows passed 27/27. That repeat does not erase the missed continuation.
-  That revision remained unresolved. The later forced-race correction below supersedes that status.
-
-The inner-shell fixture compares exact terminal settings while bash executes a plain read after
-fg and before shell exit. This avoids measuring readline's intentional editing modes at its prompt
-and macOS terminal revocation after session-leader exit. Direct rows compare after payload exit.
-The earlier Claude Code/OpenCode failures are superseded by the `d58af36` bootstrap and isolated
-Claude `--bare` fixture. See the [real-app results](linux-real-tui-verification.md).
-These selected runs are not the complete post-merge kernel gates or the required reviews.
 
 ## Signal-scope regression not yet written
 
@@ -169,23 +142,16 @@ no public API, replace neither public success row and count no cleanup CONT as f
 
 ## Immediate foreground return correction
 
-`63fd3f0` reproduces the missed INHERIT continuation without changing the baseline monitor:
-the test delays the resumer until actual shell fg has already returned the launcher group to
-the foreground. The baseline records the correct foreground but never delivers payload CONT
+One test reproduces the missed INHERIT continuation: it delays the resumer until actual shell fg has
+already returned the launcher group to the foreground. Without the correction the monitor records the correct foreground but never delivers payload CONT
 or the next key. This confirms a missed handoff observation, rather than a failed shell fg.
 
-`103df76` has the existing system-Perl sentinel use `POSIX::SigAction` with `SA_SIGINFO` to report
+The system-Perl sentinel uses `POSIX::SigAction` with `SA_SIGINFO` to report
 the kernel's CONT sender. A positive user-signal sender different from the recorded resumer can
 supplement the handoff acknowledgement, only while the launcher owns the foreground. Unknown
 sender information is a hint, and the resumer's own CONT cannot authorize payload continuation.
 The resumer identity is retained after reaping so a late report is still classified correctly.
 The private pipe uses buffered fixed-size frames. No new process or native ABI layout was added.
-
-The same regression passes after the fix, and ten independent launches pass on `0f867ca`.
-The wider `103df76` macOS selection reports 225 positions: 222 passed, the two pre-V7 inner-shell
-rows failed, one fish skip. INHERIT, own-CONT/no-shell, bg, foreground, terminal lifetime and
-restoration rows pass. These results resolve this identified missed-handoff regression. They do
-not resolve unobserved detached ancestry, the V7 dependency or all future timing scenarios.
 
 ## Linux native exit during handover
 
@@ -229,8 +195,10 @@ cannot do this inside the pid namespace, where the outer's session and group rea
 > `payloadOnTheTerminalReadsNoInteractiveStartupFileUnderaPosixShell`,
 > `payloadOnTheTerminalReadsNoInteractiveStartupFileButTheBashEnvItsCallerGaveUnderBash`
 
+That shell runs with `-c` and reads no interactive startup file, though bash sources a `BASH_ENV` the caller put into the
+payload's environment. No shell remains around the application.
+
 The root identity remains the backend session leader. State/resume follows the verified current
-foreground group, as it already did for inner shell jobs. The normal Linux matrix passes 93/93,
-including all six control rows, on this revision. The native terminal probe additionally checks
+foreground group, as it already did for inner shell jobs. The native terminal probe checks
 that TTIN/TTOU reach the application with default dispositions. `NONE` and `EMBEDDED` run the
 same shell line.

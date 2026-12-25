@@ -9,11 +9,12 @@ public interface SandboxedProcessLauncher {
    * over refuses the launch with {@link SandboxLaunchInterruptedException}, and one after it changes nothing.
    *
    * @throws SandboxEstablishmentException if the sandbox cannot be established - never falls
-   *     back to running the command unsandboxed. A refusal of something the request names, such as a
-   *     rule or a mount, raises its subclass {@link SandboxRuleRejectedException}, an interrupt before the
-   *     handover raises {@link SandboxLaunchInterruptedException}, and no launch-time refusal raises any
-   *     other type. An environment variable warden sets itself never reaches a launch, because the
-   *     request refuses it when it is built
+   *     back to running the command unsandboxed. What a caller can act on has a subclass: {@link
+   *     SandboxHostNotReadyException} for a machine that has to be set up, {@link SandboxRuleRejectedException} for a
+   *     rule, a mount or the root, {@link SandboxLaunchInterruptedException} for an interrupt before the handover, and
+   *     on macOS {@link SandboxControlPlanePortHeldException} and {@link SandboxShuttingDownException}
+   * @throws java.nio.file.InvalidPathException if a rule names a path the JDK cannot encode, an unpaired surrogate for
+   *     example. What the diagnostics consumer throws on a line of the launch refuses it too and comes out as it is
    */
   SandboxedProcess launch(SandboxLaunchRequest request) throws SandboxEstablishmentException;
 

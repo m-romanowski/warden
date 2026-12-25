@@ -1,12 +1,15 @@
 # macOS process ownership measurements
 
-This historical round 7 prototype tested a fixed allow/deny pair. Its permissions predicate
+Measurements of single days on single machines, kept as they were taken and not maintained. What warden claims
+today is on the other pages of `docs/`.
+
+This historical prototype tested a fixed allow/deny pair. Its permissions predicate
 produced a real false positive for an unrelated sandbox and was rejected. The replacement uses
 a birth filter and 64 independently sampled permission bits. See
-[session ownership and recovery](macos-session-ownership.md). The measurements below describe
+[session ownership and recovery](../macos-session-ownership.md). The measurements below describe
 the rejected pair, not the replacement implementation.
 
-All measurements below used the assigned Tart guest, macOS 26.6.2 (25G83), arm64, uid 501.
+All measurements below used a macOS guest, macOS 26.6.2 (25G83), arm64, uid 501.
 The observer was an ordinary unsandboxed JVM without additional entitlements or root.
 These are measurements of that OS build, not a public macOS API guarantee.
 
@@ -40,8 +43,7 @@ same permission tuple as the actual session:
 | Public Warden payload | 14726 | 213463 | 570789 | 1 | 0 | 1 | yes |
 | Unrelated sandboxed fixture | 14677 | 213414 | 570628 | 1 | 0 | 1 | yes |
 
-The allowed marker ended in `ma-fd79d1f987cc48aeb87007fbaa0775dd`. The denied marker ended in
-`mb-931628d23814413db650526d61115b01`. Both observations bracketed their queries with native
+The allowed marker's name ended in `d` and the denied one's in `1`. Both observations bracketed their queries with native
 identity checks. Repeating identity and membership checks after STOP would still select the
 unrelated process: its identity and policy remain unchanged.
 
@@ -83,7 +85,7 @@ with the original token and sent no KILL. No natural recheck mismatches were obs
 measures a controlled stale-token case, not forced real PID reuse. Signal zero returns EINVAL
 through this interface and cannot replace a `kill(pid, 0)` probe.
 
-A later Tart row showed the stale version arising without any reuse. A failed start read its
+A later macOS guest row showed the stale version arising without any reuse. A failed start read its
 monitor at PID version 101347 and native unique ID 44176. The monitor then exec'd perl and read
 as version 101348 under the same unique ID, and every TERM and KILL sent to 101347 returned ESRCH
 while the monitor kept running. The unique ID outlives an exec and the version does not. So the
@@ -108,9 +110,7 @@ for a different ownership design. Relevant primary declarations are in Apple's
 [process information implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c)
 and WebKit's [Sandbox SPI declarations](https://github.com/WebKit/WebKit/blob/main/Source/WTF/wtf/spi/darwin/SandboxSPI.h).
 
-The source and raw XML for these exploratory probes remain in the local round 7 artifacts under
-`.tmp/round7-marker-owner`, including the orchestrator result brief. They are separate from the
-committed runtime and its release verification. The next ownership mechanism must establish
+The source and raw reports of these exploratory probes are not in the repository. The next ownership mechanism must establish
 which processes belong to the session before it can authorize their termination.
 
 The historical identity query used argument zero and omitted zombies. A missing root in that

@@ -40,7 +40,8 @@ a check and the open. That profile has no attachment, so it attaches to no execu
 A body containing no brace cannot close the block the helper opened, so every profile declaration in
 the file handed to the parser is one the helper wrote. An include is textual, so the include allowlist
 names the exact abstractions warden emits rather than a pattern over a directory the helper does not
-own, which could bring in a brace without writing one. `apparmor_parser -N` over the assembled file is
+own, which could bring in a brace without writing one. A body over 1 MiB is refused, which bounds how many rules a launch can
+have, see [limits.md](limits.md#too-many-rules). `apparmor_parser -N` over the assembled file is
 a backstop that has to name exactly the four expected profiles. It is not the boundary, because it
 reports a profile's name and not its attachment.
 
@@ -253,6 +254,13 @@ the job continues, and the launch would fail with its policy's outcome unknown
 A helper still running once the counted time reaches the timeout is timed out as before
 (`commandStillRunningOnceItsCountedWaitReachesPrivilegedCommandIsTimedOutAfterOneStepOfTheGap`).
 
+The input is written on a thread of its own, so a helper that never reads it is timed out too
+(`commandThatNeitherReadsNorEndsIsTimedOutWithItsInputUnwritten`), also where the kill does not free the input
+(`commandWhoseChildHoldsTheInputIsTimedOutWithoutWaitingForTheChild`). A helper or sudo that ends before it read the
+whole input is answered with its exit and its words (`commandThatEndsBeforeItReadItsInputIsAnsweredWithItsExitAndItsWords`).
+An exit of 0 without the whole input fails the launch, which unloads what the helper may have loaded
+(`exitOfZeroBeforeTheWholeInputWasTakenIsNoSuccess`).
+
 ## Claims with no test behind them
 
 - **What the helper's own reasons rest on**: that the parser follows a symbolic link in a path it is
@@ -261,9 +269,5 @@ A helper still running once the counted time reaches the timeout is timed out as
   refusals and the profile names it loads, not these.
 - **sudo-rs refuses a wildcard in a command argument.** That is the reason the helper exists. A test
   would install a sudoers line with one on a machine running sudo-rs and assert `visudo` rejects it.
-- **The command timeout bounds a helper that hangs.** A test would need a privileged command that
-  hangs on demand.
 - **The output drain keeps a helper that answers early from deadlocking against a full pipe.** A test
   would need a body larger than a pipe buffer.
-- **The body is written before the timeout starts.** A helper that never reads its input leaves that
-  write blocked once the pipe is full, with no bound of its own.

@@ -46,6 +46,12 @@ paragraph above it to be read again.
 - **a restatement of the code.** If a sentence only says what the next five lines say, delete it
 - **a semicolon.** Commas and full stops instead, in every document and commit message here
 
+## Measurements
+
+[measurements/](measurements/) holds logs of single runs. Nobody maintains them, and no page rests a claim on one without
+saying so. The build reads their quotation blocks and links like those of every other page, so a row that is renamed is
+renamed there too.
+
 ## Why the code carries no comments
 
 [comment-policy.md](comment-policy.md) has the rule and the case that produced it: two files stating

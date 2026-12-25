@@ -53,7 +53,7 @@ and already has permission to signal that user's processes. This mechanism does 
 an isolation boundary against that actor. A payload cannot discard its inherited Seatbelt profile.
 
 The earlier fixed allow/deny pair is rejected. Its unrelated name-dependent policy produced a
-real false positive. See [the historical measurement](macos-process-ownership-measurements.md).
+real false positive. See [the historical measurement](measurements/macos-process-ownership-measurements.md).
 The birth filter and independently sampled 64-bit signature replace that predicate.
 
 > `MacOsSessionMembershipTest#olderProcessesAreRejectedBeforeAnySandboxQuery`,
@@ -119,6 +119,11 @@ its effective UID and unique ID may come from two processes that held the pid on
   member cannot reach another effective UID, so this refuses rather than counting a silent mismatch.
   The same pid under another effective UID with another unique ID is a process that reused the pid,
   and it ends as a silent mismatch.
+- The refusals read as follows. At the deadline "macOS session cleanup did not reach an empty session before its deadline",
+  then "signalled [pid=N]" for the members its last scan signalled, "found a stale token for [pid=N]", and the processes it
+  could not decide. With sightings alone, or after them, "macOS verified session process " and each one by pid and unique ID
+  as "changed its effective uid from A to B", "changed its signature under a verified process identity" or "refused its KILL
+  with errno=N".
 - Any other failure of either read refuses, as does an `EPERM` for the enrolled root at launch,
   where the root has not been released to exec. A refusal during cleanup carries every sighting
   recorded before it.
@@ -152,6 +157,18 @@ cleanup against sustained process creation.
 > `MacOsSessionReaperTest#processThatTookTheMembersPidBeforeThePreKillReadGetsNoSignalAndCountsAsaMismatch`,
 > `MacOsSessionReaperTest#memberWhoseEveryTokenIsStaleEndsAtTheDeadlineAndKeepsAnInterruptThatArrived`,
 > `MacOsSessionReaperTest#killRefusalIsReportedAfterTheOnlySignalSent`
+
+A failed EMBEDDED start reports a process monitor that its cleanup did not end. The start's failure carries a suppressed
+`SandboxEstablishmentException`, "macOS process monitor pid=P uniqueId=U did not end after the failed start's stop". Where
+warden could not read the monitor from the kernel it falls back to a `ProcessHandle`, which reads an exited, unreaped process
+as alive, and says "could not confirm that macOS process monitor pid=P ended after the failed start's stop". A signal to that
+monitor that macOS refuses with an errno other than `ESRCH` adds "macOS refused signal N to pid=P uniqueId=U with errno=E",
+once for each signal and errno. When the read of the monitor is refused, warden signals the version its last answered read saw
+and reports any errno of that signal, `ESRCH` included. A change of the monitor's effective uid, by a set-uid image for
+example, does not count as its end.
+
+> `ProcInfoBackendExitTest.failedMonitorStartWhoseMonitorOutlivesItsStopReportsThatMonitor`,
+> `MacOsEmbeddedFailedStartEnforcementTest.sandboxedPayloadThatExecsSetUidImageEndsByItsCloseOrTheCloseReportsIt`
 
 Each session has one owner-only, single-link record `D/m-owner-v1`, held through one locked channel.
 A second same-JVM open is rejected before opening the inode: closing any other descriptor to

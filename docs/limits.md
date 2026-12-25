@@ -1,14 +1,64 @@
 # Limits
 
-What a path-based policy cannot do, what the two platforms do differently, and which of warden's own
-claims nothing holds. A limit is here because a caller who does not know it would believe a rule
-enforces something it does not. Each platform page carries the limits that belong to one kernel only.
+What the sandbox does not hold, what a path-based policy cannot do, what the two platforms do differently, and which
+of warden's own claims nothing holds. A limit is here because a caller who does not know it would believe something is
+enforced that is not. Each platform page carries the limits that belong to one kernel only.
+
+## What the sandbox does not hold
+
+Read this before you call a session closed.
+
+**On both systems**
+
+- **The payload runs as your user.** A session has no account of its own. The files a payload makes belong to you, and
+  nothing but the policy keeps it from what you may read. It is held against the payload and not against your other programs:
+  one that runs as you outside the sandbox can interfere with a session.
+- **The rules hold names, not contents.** A second hard link to a denied file
+  [reads it out](#a-path-blacklist-cannot-follow-an-inode).
+- **A grant over what your own programs load later gives the payload those programs**, see
+  [What the host runs later](#what-the-host-runs-later).
+
+**On macOS**
+
+- **A process can outlive `close()`.** warden finds the processes of a session by listing them. A member that forks a child
+  and exits faster than one look at it, about half a millisecond, can leave that child running, and the close returns
+  without a word. The child keeps its profile. The proxy's port is free again by then, and where a later proxy or program
+  takes that port, the child may reach it. On Linux the kernel ends every process of a session with its namespace.
+- **The proxy's port is open to every program on the machine while the session lives**, of every user. It asks nobody who
+  he is, so such a program reaches the hosts the session's rules allow, has your `NetworkAskHandler` asked and gets the
+  answers of a [brokered upstream](#who-can-reach-a-brokered-upstream). On Linux the proxy is a Unix socket that only your
+  user and root can reach.
+- **Setuid programs do not run**, `/bin/ps`, `top` and `sudo` among them, in any macOS sandbox and whatever the rules say. A
+  script that calls `ps` fails there and runs on Linux.
+
+**On Linux**
+
+- **A Unix socket in a granted path is a way out past the proxy.** The rules decide by the path of a socket and not by who
+  listens. A payload that may write a directory reaches every service that listens on a socket in it. So grant and mount no
+  directory that holds one, `/run/docker.sock` first of all, which gives the payload the machine. On macOS a payload reaches
+  only the sockets of its own session.
+
+> `payloadUnderTheSessionProfileIsRefusedTheExecOfaSetuidProgramWhileItsCopyWithoutTheBitRuns` for `/bin/ps`,
+> `anyClientThatReachesTheProxyGetsTheHooksAnswerWithoutTheKeyOfThePayload` for the open proxy,
+> `anotherSandboxedSessionCannotRepointThisSessionsDirectoryAtAnOutsideSocket` for the sockets on macOS. That a macOS child
+> outlives the close and reaches the port later, and that a payload on Linux reaches a listener outside through a granted
+> path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
+
+## Too many rules
+
+A launch with very many rules is slow, and past a bound it is refused. On Linux the policy helper takes
+at most 1 MiB of policy text. 2753 denies over exact paths fit into it, starting in 53 s, and 3003 do not. The refusal of a
+longer text says `session profile body is too large`. On macOS
+the bound is a time: warden lets the system apply the profile once before the payload starts and gives it
+`SandboxTimeouts.macOsProfileCheck`, 10 s by default. A launch with 4003 rules started in 15 s and one with 6003 was refused.
+An embedding application measured these numbers, they depend on the length of the paths, and no test holds them. One pattern in place of many exact paths is the way out, see
+[rule-model.md](rule-model.md#writing-a-credential-blacklist).
 
 ## A path blacklist cannot follow an inode
 
-**An existing second hard link to a denied file reads it out, on both platforms.** The deny covers
-a name, and the bytes come back through the other one. Why this is accepted rather
-than closed is in [decisions.md](decisions.md).
+**An existing second hard link to a denied file reads it out, on both platforms**, and it is written through that
+link where the other name may be written. The deny covers a name, and the bytes are the same behind the other one. Why
+this is accepted rather than closed is in [decisions.md](decisions.md).
 
 > `AppArmorDenyEnforcementMatrixTest` and `SeatbeltDenyEnforcementMatrixTest`, row
 > `a second hard link beside the region`
@@ -238,7 +288,8 @@ and a local route that neither names is not seen. See "Resolve once, validate, t
 
 The session's proxy asks no client who it is, so a program outside every sandbox that reaches it and names the
 sentinel gets the hook's answer. It does not see the credential, but it uses it. On macOS the proxy is a TCP port
-on loopback, open to every program of every local user while the session lives. On Linux it is a Unix socket in the
+on loopback, open to every program of every local user while the session lives, see
+[What the sandbox does not hold](#what-the-sandbox-does-not-hold). On Linux it is a Unix socket in the
 session's directory, which only its owner may enter, so it is open to the programs of the same user and to root.
 The remedy is a placeholder the hook compares, see
 [network-egress.md](network-egress.md#a-brokered-upstream).
@@ -393,9 +444,9 @@ primitive nobody has found passes it, and so does a shape outside that alphabet 
 
 Each one is a behaviour a reader could reasonably assume is held. None is.
 
-- **That no process of a macOS session outlives its close.** The payload runs as the user who launched
-  it, and a member that forks and exits faster than one membership check can leave a running child, see
-  [macos-session-ownership.md](macos-session-ownership.md#claims-with-no-test-behind-them).
+- **That no process of a macOS session outlives its close.** It is not so, see
+  [above](#what-the-sandbox-does-not-hold) and
+  [macos-session-ownership.md](macos-session-ownership.md#claims-with-no-test-behind-them) for the measurement.
 - **That the payload cannot make any hard link on Linux.** Three Linux runs refused hard links
   from a read-denied file and a granted neighbour, both in the workspace and in another granted
   directory on the same mount. Linking the denied file succeeded outside the sandbox, and creating a

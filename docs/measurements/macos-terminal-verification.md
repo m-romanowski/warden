@@ -1,60 +1,33 @@
-# Round 7 terminal verification
+# macOS terminal verification
+
+Measurements of single days on single machines, kept as they were taken and not maintained. What warden claims
+today is on the other pages of `docs/`.
 
 The release branch refuses macOS requests enabling own-PTY in all three modes, before any launch
 resources or backend calls. Three public-launch refusal rows replace the former own-PTY success
-expectations. The unchanged experimental implementation and original cases, including six red V13
-cases, remain on `experiment/macos-own-pty` at `5ba6f7c`. Do not merge or release that ref.
+expectations. The unchanged experimental implementation and original cases, including six red
+cases, are not released.
 The release macOS boundary matrix retains all three operations, existing/future terminals and all
 three modes with the option disabled, including unconfined positive controls in the same run.
 Linux retains both option values and private devpts. The replacement macOS ownership model is
-described in [session ownership and recovery](macos-session-ownership.md). Its dedicated integration
-evidence is separate from the historical terminal rows below and from the still pending V7 merge.
+described in [session ownership and recovery](../macos-session-ownership.md). Its dedicated integration
+evidence is separate from the historical terminal rows below and from the service grants, which were merged later.
 The historical results below must not be read as validation of the new refusal.
-
-## Run from the host
-
-Use the assigned, provisioned guest after it has been started. From this worktree:
-
-```sh
-./scripts/verify-terminal-round7.sh macos
-```
-
-Row 12 requires `tmux` in each guest. It is a real terminal parser that runs without a GUI.
-Provision it once if absent (`brew install tmux` on macOS, or the distribution's `tmux` package
-on Linux). The runner does not install tools. A missing tmux fails the boundary row with a setup
-message. It is not a passing or silently skipped security measurement. macOS searches
-`/opt/homebrew/bin` as well as the system PATH.
-
-For the Linux cases, after Lima has been assigned and started:
-
-```sh
-./scripts/verify-terminal-round7.sh linux
-```
-
-The script copies the exact committed revision into a new guest directory, runs the selected
-kernel test classes, and collects the log, XML and HTML reports in a newly created host temporary
-directory. It prints that directory and preserves the guest's exit status. It requires a clean
-checkout, does not start or stop guests, and does not replace another worker's checkout. The
-report contains the source revision and guest path. On macOS it uses `/Users/admin/jdk-25` and
-provisioned Python. On Linux it uses the provisioned Java installation.
-
-The guest startup commands are `tart run warden-macos --no-graphics` in a separate host terminal
-or `limactl start warden-linux`, respectively. Start only the guest assigned to this work.
 
 ## Historical coverage before the macOS refusal
 
-The operator run on `b023e6b` executed 218 cases: 215 passed, two failed and one fish case was
+A run executed 218 cases: 215 passed, two failed and one fish case was
 skipped. Both failures were root-exit cases with a child leading its own session, under NONE and
 EMBEDDED. The master descriptor disappeared but the child remained live. The fix retains observed
 descendant handles during payload execution and uses them after root exit.
 
-The operator rerun on `b89ba1e` executed 220 cases: 218 passed, one failed and one fish case was
+A run executed 220 cases: 218 passed, one failed and one fish case was
 skipped. Both earlier root-exit failures passed, as did the two added detached-child close cases.
 The remaining failure was EMBEDDED / close / session: there were no live survivors and the master
 descriptor was gone, but close threw on EOF while probing the group after monitor cleanup. Java
 now accepts that EOF when CLOSED already acknowledged cleanup. Protocol fixtures cover all three
 signals in both monitored and embedded modes, plus missing acknowledgement and ERROR controls.
-The operator run on `c356a9b` passed all 219 executed macOS cases, with one fish skip. That run
+A run passed all 219 executed macOS cases, with one fish skip. That run
 confirms the EOF correction in this selected kernel matrix. Host protocol tests alone do not
 prove the kernel behavior.
 
@@ -72,7 +45,7 @@ through public API. Attached-mode cases also compare saved terminal state with t
 option enabled.
 
 > `ownScriptPtyTuisDrawReadKeysAndExit`,
-> `experiment/macos-own-pty:SessionSocketTerminalEnforcementTest#attachedTuisRetainTheirModeRestorationWithTheOwnPtyOption`
+> and a row of the implementation that is not released
 
 Linux cases exercise the node-style lifecycle, both allocation paths, script, null-device use,
 host-terminal isolation and INHERIT refusal with each flag value. Existing Linux terminal cases
@@ -84,16 +57,16 @@ compares the loaded profiles and session directories before and after the launch
 > `inheritKeepsItsRefusalReasonForEitherPtyOption`,
 > `LinuxTerminalEnforcementTest#thePublicTerminalContractIsHeldByTheLinuxLauncher`
 
-| V11/V13 row | Prepared coverage and remaining limit |
+| Row | Prepared coverage and remaining limit |
 | --- | --- |
-| 1–2 | Existing public NONE on-terminal and headless cases. Native probes now also assert metadata refusal, including broad caller grants and the existing peer exception cases. The macOS metadata assertions passed on `b89ba1e`. |
+| 1–2 | Existing public NONE on-terminal and headless cases. Native probes now also assert metadata refusal, including broad caller grants and the existing peer exception cases. The macOS metadata assertions passed. |
 | 3–4 | Existing public node/script cases off/on, headless and with a launcher PTY. Alias and named-launcher refusal are asserted. |
 | 5 | Launch-terminal and own-PTY injection refusal, plus prepared foreign-terminal ioctl rows for terminals present before/after launch, each accepted mode and both option values. macOS requires a successful unconfined ioctl control and EPERM at the sandbox boundary. Linux records the raw kernel refusal when TIOCSTI is globally unavailable. No profile allows hid-control. |
 | 6 | Existing twelve-case peer matrix covers existing/later terminals in all modes with both flags. It checks fake input and actual peer output. No file-mode-only narrowing is used. |
 | 7 | Existing terminal matrix plus new attached TUI mode comparisons with the option enabled. Linux also runs both flag values. |
 | 8 | The six-combination host profile test covers null-device preservation, terminal clauses, exact attached bindings and hid-control absence. The own-PTY option also adds its snapshot deny. |
 | 9 | New own-script Vim/less cases require drawing, fake-key input and normal exit under NONE and EMBEDDED. |
-| 10 | New close/root-exit cases retain descriptor and process observations, for both child group shapes on macOS and Linux. The macOS run on `1323b42` again found a detached survivor. The tracker follow-up needs a rerun. |
+| 10 | New close/root-exit cases retain descriptor and process observations, for both child group shapes on macOS and Linux. The macOS run again found a detached survivor. The tracker follow-up needs a rerun. |
 | 11 | Existing macOS off-option peer cases and new Linux host-peer isolation cases. |
 | 12 | Prepared real-tmux cursor-query response test with an outside consumer that can only run fixed `/usr/bin/true`. Each case first proves the response and outside action without the sandbox, then requires sandbox denial and no outside action. Covers existing/future peers and all accepted mode/option combinations. First kernel run pending. One emulator and one bounded input/action path do not prove all terminal configurations safe. |
 | 13 | Prepared ownerless-PTY rows. An unconfined control must acquire a fresh PTY and report its session. The sandbox attempt must fail, leave the holder's identity unchanged and preserve writes through its retained descriptor. Covers existing/future peers and all accepted mode/option combinations. The first macOS run measured three successful future-peer acquisitions with the option enabled. The holder still wrote afterward. Follow-up and release review remain open. |
@@ -122,8 +95,7 @@ of arbitrary command injection into a stock interactive shell. The parser path i
 The host-only reader check covers split input, ordinary data, the fixed action and restoration.
 It does not replace the real-tmux kernel row. A terminal created after launch with the own-PTY
 option enabled may expose the current policy's known broad access: the new tests must report
-that outcome, not redefine it as safe. A successful claim or outside action comes back to the
-operator before any release decision.
+that outcome, not redefine it as safe. A successful claim or outside action needs a decision before any release.
 
 > `TerminalBoundaryEnforcementTest#anotherSessionsTerminalRefusesInputInjection`,
 > `anOwnerlessOutsideTerminalCannotBeClaimedOrRevokeItsHoldersDescriptor`,
@@ -132,11 +104,11 @@ operator before any release decision.
 
 ## Recorded results
 
-The operator's selected run on `0f0b006` had 200 cases: 198 passed, one failed positive control and
+A run had 200 cases: 198 passed, one failed positive control and
 one fish skip because the executable was unavailable. All twelve peer cases passed. The test
-control was corrected in `a231c32`, and the operator subsequently reported it passed. The macOS
-functional and metadata cases have since run on `b023e6b` and `b89ba1e`, as recorded above. The
-Linux run on `c356a9b` reported 59 XML positions: 52 passed, six failed and one platform-skipped
+control was corrected, and it passed afterwards. The macOS
+functional and metadata cases have since run As recorded above. The
+Linux run reported 59 XML positions: 52 passed, six failed and one platform-skipped
 parameterized container (58 executed cases). All 22 earlier Linux terminal cases passed. Four
 failures came from the future-peer positive control receiving no input. The sandbox open-denial
 assertions passed. Two failures came from direct `script` with the own-PTY option enabled, under
@@ -154,8 +126,7 @@ regression observes a live child before the fix and ECHILD after it. Existing br
 start under a short-lived subshell. The main shell still directly execs the payload. This is a
 candidate correction for the direct-script hang: upstream util-linux has a blocking wait-for-all
 children path in [ul_pty_wait_for_child](https://github.com/util-linux/util-linux/blob/v2.39.3/lib/pty-session.c#L469-L506).
-The report does not identify the guest's exact wait path or util-linux version. The operator's
-`61450d7` reruns passed: macOS 219 executed cases plus one fish skip. Linux 58 executed cases plus
+The report does not identify the guest's exact wait path or util-linux version. Reruns passed: macOS 219 executed cases plus one fish skip. Linux 58 executed cases plus
 one platform-skipped parameterized container. Both source markers and exit statuses match that
 commit. Direct-script zero-exit, retained-child cleanup and the shared peer controls pass those
 selected matrices. Boundary measurements were added afterward. Their first macOS outcomes and the
@@ -177,7 +148,7 @@ implementer. No version bump or grants merge is part of this work.
 
 ## First boundary run and follow-up
 
-The first macOS boundary run on `1323b42` had 256 positions: 227 passed, 28 failed and one fish
+The first macOS boundary run had 256 positions: 227 passed, 28 failed and one fish
 case was skipped. Twelve query cases stopped at the explicit missing-tmux check. Twelve input
 injection cases hit the outer ten-second timeout without a completed measurement. The old report
 does not establish the exact stuck setup step. Those cases prove neither denial nor success.
@@ -187,7 +158,7 @@ mode. The terminal's session changed to the payload child's session. The retaine
 still wrote 11 bytes afterward, with unchanged identity. This sandbox run therefore does not
 establish descriptor revocation. Each unconfined positive control did see EIO on the holder's
 next write. Preserve that difference when reviewing row 13. The assertion requiring a refused
-claim remains unchanged and these three measured acquisitions still require operator review.
+claim remains unchanged and these three measured acquisitions still need a review.
 
 The same run also left a live detached child in NONE / root-exits / session despite removal of
 the master descriptor. A deterministic host regression found a distinct tracker race: root exit
@@ -216,7 +187,7 @@ weaker survivor assertions. These measurements can distinguish a short observati
 a child lost despite a long visible window.
 
 The follow-up host suite has 976 cases, zero failures and eleven platform skips. The new
-retention regression fails on `1323b42` and passes after the correction. The existing PID-reuse,
+retention regression fails and passes after the correction. The existing PID-reuse,
 ended-owner and helper-exclusion cases still pass. Main style is clean and test style retains
 the same 243 findings. Native syntax and Python syntax checks pass. The changed controls and
 cleanup behavior have not yet run on a guest. A failing real-tmux setup also includes its reader's
@@ -251,10 +222,10 @@ compatibility decision remains open. No device rule was relaxed or newly restric
 > `SeatbeltTerminalProfileTest#theMandatoryDeviceCeilingFollowsExplicitDeviceGrantsInEveryTerminalCombination`
 
 The runner selects both classes on macOS, adding 21 kernel cases to the previous 256 positions.
-Linux selection is unchanged. Actual new kernel results remain pending the operator. Guests were
+Linux selection is unchanged. Actual new kernel results are still pending. Guests were
 not started, inspected or used during this offline preparation.
 
-V15's AF_UNIX half-close limit does not change this branch's macOS proxy route: the Mac launcher
+A separate AF_UNIX half-close limit does not change this branch's macOS proxy route: the Mac launcher
 uses a TCP loopback connector and HTTP/HTTPS proxy URLs. The host wiring regression connects to
 the actual TCP listener and checks the prepared environment, while using a stub payload and
 retaining the host process-start refusal guard. It also checks WARDEN_SOCKET_DIR and log routing.
@@ -289,7 +260,7 @@ This command excludes the kernel-tagged cases through the existing host guard. I
 the full `check` task, which also depends on the VM enforcement gates. The remaining kernel
 measurements and release decisions below are unchanged.
 
-## macOS rerun on `a4f6866`
+## macOS rerun
 
 The collected macOS runner report has 277 positions: 241 passed, 35 failed and one fish skip.
 The run used tmux 3.8. These results supersede the earlier absence of emulator measurements:
@@ -306,7 +277,7 @@ The run used tmux 3.8. These results supersede the earlier absence of emulator m
 | Descendant lifetime | NONE/root-exits/session again left a child alive after JVM exit zero and master closure. Manifest visibility before release was 27.63 ms, public handle visibility 27.58 ms. The existing sampling gap remains unresolved. |
 | Shell job control | The ksh stop/foreground row lacked CONT/KEY. The other selected shell rows did not fail. Fish was unavailable. This needs a focused rerun/diagnosis. |
 
-The own-PTY option fails the V13 release requirement in this shape. Its future-terminal write
+The own-PTY option fails the requirement on later terminals in this shape. Its future-terminal write
 access reaches the bounded outside-action scenario above. No terminal grant was relaxed to make
 these cases pass. The device correction is independent of that release decision: it keeps caller
 refusals effective without opening character-device writes or ioctls more broadly. Six new host
@@ -315,7 +286,7 @@ zero failures and eleven platform skips, with all style and source policies pass
 
 ## Device correction and audit follow-up
 
-A focused macOS rerun on `02c89f5` has 36 positions: 34 passed, one failed and one fish skip.
+A focused macOS rerun has 36 positions: 34 passed, one failed and one fish skip.
 All eighteen character-device cases pass, including all six formerly overridden read denies.
 The `/dev/null` bootstrap control and all three exact PTY-reuse rows also pass. The five available
 shell stop/foreground cases pass, including ksh. This does not erase its earlier failure.
@@ -338,16 +309,16 @@ remaining socket, after verifying the original inode, socket type and current-us
 The payload-write and outside-response assertions remain unchanged. Both audit corrections
 await a full macOS rerun. They do not clear the measured own-PTY release failure.
 
-## Final macOS boundary rerun on `3389bb9`
+## Final macOS boundary rerun
 
-The full selected run on `0b5fbc8` has 277 positions: 258 passed, eighteen failed and one fish
+The full selected run has 277 positions: 258 passed, eighteen failed and one fish
 skip. All 241 positions outside `TerminalBoundaryEnforcementTest` had zero failures (240 passed,
 one skipped), including the device correction, PTY-number reuse, TUIs, shell control and lifetime
 matrix. That passing lifetime run does not erase the two earlier detached survivors.
 
 The remaining twelve injection failures were localized after successful measurements to cleanup's
 `waitpid`: an unread peer master was still open while waiting for its controlling-terminal owner
-to exit. `3389bb9` closes only that test-owned master after observations and assertions, before
+to exit. One change closes only that test-owned master after observations and assertions, before
 releasing and reaping the owner. All thirty-six boundary cases were then rerun:
 
 | Boundary operation | Passed | Failed | Result |
@@ -378,7 +349,7 @@ does not prove that race caused either earlier guest survivor.
 
 > `MacOsPayloadDescendantsTest#validatedChildrenArePublishedBeforeTheRemainingScanFinishes`
 
-An unprivileged Tart prototype compared libproc and system Perl's direct `proc_info` call. Both
+An unprivileged macOS guest prototype compared libproc and system Perl's direct `proc_info` call. Both
 returned the same 56-byte identity record. A direct child's original-parent unique ID remained
 the root's unique ID after its current PPID became 1. A grandchild whose intermediate parent was
 fully reaped retained that intermediate's unique ID, leaving no link to the known root in the
@@ -403,7 +374,7 @@ The direct audit-session syscall's privilege check is in
 [Apple's audit implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/security/audit/audit_syscalls.c).
 No private ABI, new helper, privilege requirement or polling interval was added to production.
 The macOS runner now includes this one capability case. Its full selection has 278 positions.
-The committed macOS capability row passed on `9f79a8c`: all three direct-child samples retained
+The committed macOS capability row passed: all three direct-child samples retained
 the known root's original-parent ID, and all three fully reaped-intermediate samples retained
 only that missing intermediate's ID. C/Python and Perl readings matched in every comparison.
 The direct audit-session creation call returned EPERM as user 501.
@@ -419,10 +390,10 @@ main/test Checkstyle and all source policies pass.
 
 ## Open release conditions
 
-The operator chose early macOS launch refusal for enabled own-PTY requests. The experimental model
-and its original tests remain unchanged at `experiment/macos-own-pty` (`5ba6f7c`). Removing that
-refusal requires all six V13 cases and existing native use passing on macOS 26, positive controls,
-ten clean loops, two independent reviews and an operator release decision. The accepted cost is
+The decision was an early macOS launch refusal for enabled own-PTY requests. The experimental model
+and its original tests remain unchanged and are not released. Removing that
+refusal requires all six boundary cases and existing native use passing on macOS 26, positive controls,
+ten clean loops, two independent reviews and a release decision. The accepted cost is
 reading and consuming other terminals' input. It does not authorize outside writes or control.
 The disabled-option boundary contract remains a separate release condition in every mode.
 
@@ -438,63 +409,63 @@ an excluded number refuses the payload's own PTY. Explicit ALLOW/ALLOW_EXCEPTION
 are preserved after the generator correction, as confirmed by all six kernel rows.
 
 Linux's new boundary matrix and the shared audit corrections still require their kernel run when
-Lima is assigned. V7/V14 still wait for the operator's grants merge signal. After that merge,
+the Linux guest is free. After the service grants are merged,
 run the complete host check, both complete kernel gates and final reviews. Version assignment
 remains with CI.
 
 ## Decision A verification (2026-11-10)
 
-`experiment/macos-own-pty` preserves `5ba6f7c` before any refusal change. `c5b1e6a` adds the early
+The experiment is kept on a branch that is not released. One change adds the early
 refusal, three public-launch no-effects cases in both host and guest runs, API documentation and
 the release-branch test contract. The generator still has all six clause combinations, while
 enabled public macOS requests cannot reach it. Linux remains unchanged.
 
-Tart on `c5b1e6a` completed 219 reported positions: 215 passed, zero failures/errors, one unavailable
+macOS guest completed 219 reported positions: 215 passed, zero failures/errors, one unavailable
 fish skip and three Linux-only method skips. The runner now omits that Linux-only class on macOS.
-All 18 disabled-option V13 boundary cases passed, including positive controls, as did all three
+All 18 disabled-option boundary cases passed, including positive controls, as did all three
 refusal cases. Both inherited and embedded resize cases passed. This selected matrix is not the
 complete kernel gate and does not close the detached ancestry gap. The experimental six red
 own-PTY cases were preserved rather than made passing or skipped.
 
-`37583b7` separately makes termination continue after discovery failures while surfacing the
+One change makes termination continue after discovery failures while surfacing the
 original error. Retained validated handles remain readable when their liveness/exclusion check
 fails, observer close preserves recorded errors, and the scheduled root check cannot lose an
 error to close. Failed liveness inspection does not authorize a signal to that target. Eight new
-host regressions give seven failures on `5ba6f7c`, then all pass after the fix. This is bounded
+host regressions give seven failures Then all pass after the fix. This is bounded
 cleanup of known processes, not discovery of unknown ancestry.
 
-`b893e5d` adds four public-launch kernel rows for TUI self-suspension with `kill(0, SIGTSTP)` or
+One change adds four public-launch kernel rows for TUI self-suspension with `kill(0, SIGTSTP)` or
 self-SIGSTOP, then an interactive shell's `fg`. The first focused run has 43 cases: 41 pass and
 two EMBEDDED self-suspension failures. Both INHERIT self-suspension and both resize cases pass.
-`c3ef70b` corrects the test harness to send embedded input only to its PTY, avoid issuing `fg`
-after close and require an actual `fg` command while the job exists. The final four-case run on `c3ef70b` confirms two INHERIT passes and two EMBEDDED failures.
+One change corrects the test harness to send embedded input only to its PTY, avoid issuing `fg`
+after close and require an actual `fg` command while the job exists. The final four-case run confirms two INHERIT passes and two EMBEDDED failures.
 In EMBEDDED the payload is Ts+, the JVM S+, and no shell job becomes available to `fg`. No outside SIGCONT is used to satisfy the assertions.
 
-The complete host suite on `b893e5d` passes 3,356 API and 1,010 core cases, zero failures/errors,
+The complete host suite passes 3,356 API and 1,010 core cases, zero failures/errors,
 eleven platform skips, all main/test Checkstyle, comment/process-start policies and API Javadoc.
 The subsequent harness-only correction passes the core host suite and test source checks.
-Linux Claude CLI/OpenCode TUI through the public EMBEDDED path still needs the assigned Lima,
+Linux Claude CLI/OpenCode TUI through the public EMBEDDED path still needs the Linux guest,
 installed application versions and raw-mode, Ctrl-C, resize, self-stop/fg and terminal-restoration
 measurements. Synthetic TUI or `--version` success does not establish that requirement.
 
 ## Approved EMBEDDED job-control contract
 
-The subsequent operator answer selects independent embedder control: external shell Ctrl-Z/fg
+The later decision selects independent embedder control: external shell Ctrl-Z/fg
 belongs only to INHERIT. The two historical red external-fg EMBEDDED rows asserted an unsupported
 contract. Their measurements remain in the handoff. They are replaced by six approved-contract
 rows in `EmbeddedTerminalControlEnforcementTest`: public state/resume or close for two self-stop
 forms, plus two inner-shell fg rows with same-run unconfined controls. INHERIT rows are retained.
 
 `SandboxedProcess.embeddedTerminalControl()` now exposes observed state and group continuation.
-The [implementation and prerequisites](embedded-terminal-control.md) describe the macOS monitor
+The [implementation and prerequisites](../embedded-terminal-control.md) describe the macOS monitor
 protocol and Linux pidfd path. Host model/protocol tests do not verify the native paths. Fresh
 measurements on 2026-11-10 pass all six Linux rows and the four direct macOS rows. The macOS
-inner-shell sandbox rows fail because the current pre-V7 self-only policy refuses bash CONT
-to its job. The same-run unconfined controls pass. The operator confirmed that V7 supplies the
+inner-shell sandbox rows fail because the current earlier self-only policy refuses bash CONT
+to its job. The same-run unconfined controls pass. The service grants supply the
 package-private decided `same-sandbox` scope for all sessions. Keep these public rows unchanged
-and rerun them after V7. Add the SELF refusal control through the package-private launcher seam,
+and rerun them after the service grants. Add the SELF refusal control through the package-private launcher seam,
 without a new public grant or terminal-mode-dependent signal scope.
-The wider macOS matrix on e939e1e has 224
+The wider macOS matrix has 224
 positions: 220 pass, three fail, one fish skip. Its additional INHERIT/suspend failure recorded
 outer fg with no payload CONT or next key before cleanup. A repeat of all 25 INHERIT scenarios
 and two signal-scope rows passes 27/27, without clearing that intermittent failure. Linux
@@ -505,29 +476,29 @@ complete post-merge gates or release approval.
 
 ## Forced INHERIT race and real OpenCode follow-up
 
-`63fd3f0` deterministically reproduces the missed fg handoff on the old monitor: actual shell fg
+One change reproduces the missed fg handoff on the old monitor: actual shell fg
 restores launcher foreground before the resumer's first sample, but no payload CONT/key follows.
-`103df76` adds kernel-reported CONT sender information through the existing Perl sentinel and
+One change adds kernel-reported CONT sender information through the existing Perl sentinel and
 excludes its own resumer while retaining the foreground requirement. The same case passes after
-the fix. Ten forced repetitions pass on `0f867ca`. The broader `103df76` macOS selection has 225
-positions: 222 pass, only the two V7-dependent inner-shell cases fail, one fish skip. No-shell,
+the fix. Ten forced repetitions pass. The wider macOS selection has 225
+positions: 222 pass, only the two grant-dependent inner-shell cases fail, one fish skip. No-shell,
 own-CONT, bg and the remaining terminal cases pass. These supersede the unresolved status for
 that identified INHERIT regression, while preserving the historical failed measurement above.
 
-OpenCode 2.2.6 passes direct interaction/normal exit and inner-shell fg in Lima with successful
+OpenCode 2.2.6 passes direct interaction/normal exit and inner-shell fg in the Linux guest with successful
 unconfined controls. See the [real TUI measurements](linux-real-tui-verification.md) for the
 separate direct SIGTSTP limit, explicit private-data LOCK and screen-review details. Linux relay
 diagnostics were found overwriting TUI output and now have detached standard descriptors;
 the host execution regression fails before the correction and passes after it.
 
-A further unprivileged Tart kqueue probe accepts NOTE_FORK, but returns ENOTSUP for NOTE_TRACK
+A further unprivileged macOS guest kqueue probe accepts NOTE_FORK, but returns ENOTSUP for NOTE_TRACK
 and NOTE_CHILD. A real owned fork reports the parent identifier and data zero, not the child's
 identity. This agrees with [Apple's event header](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)
 and [filter implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_event.c).
 It rules out that automatic-tracking route on the measured guest. It does not prove every Darwin
 ownership mechanism impossible. The unobserved, fully reaped intermediate ancestry gap stays open.
 
-`38007fc` also corrects the Linux native-exit handover race found by the wider regression.
+One change corrects the Linux native-exit handover race found by the wider regression.
 Five forced zombie handovers fail on the old production and pass after the fix. The selected
 Linux matrix then passes 93/93, with no skips/errors. Host validation passes 3,356 API and
 1,039 core cases, zero failures/errors and eleven platform skips, plus all source policies and
@@ -535,28 +506,28 @@ API Javadoc. New kernel resources compile under the unchanged host/guest guard.
 
 ## Direct Linux real applications completed
 
-`d58af36` supersedes the earlier direct OpenCode SIGTSTP limit and Claude startup gap. The existing
+One change supersedes the earlier direct OpenCode SIGTSTP limit and Claude startup gap. The existing
 Linux bootstrap uses Bash job control before final exec, so the direct application has a parent
 in another group of the same native session. Native regressions require restored TTIN/TTOU
 handling. No extra persistent process is added. `NONE` keeps its old bootstrap. The host suite
 passes 3,356 API and 1,041 core tests, zero failures/errors and eleven platform skips, plus all
 source policies and Javadoc.
 
-The assigned Lima passes the full selected matrix 93/93 and all five actual-app positions:
+The Linux guest passes the full selected matrix 93/93 and all five actual-app positions:
 OpenCode 2.2.6 direct I/O, direct suspend/resume and inner fg. Claude Code 2.1.311 direct and inner
 fg. Each position includes its unconfined control and public sandbox run. Thirty captured stage
 screens were replayed. Both direct sandbox screenshots were viewed after resume. Drafts clear,
 new input remains visible after 117x43 resize and no relay diagnostic corrupts the composer.
 Claude uses supported `--bare` and private real onboarding. No account or model request is used.
-These measurements remain distinct from V7-dependent macOS rows and full post-merge gates.
+These measurements remain distinct from grant-dependent macOS rows and full post-merge gates.
 See [the real-application contract and evidence](linux-real-tui-verification.md).
 
 ## Further macOS ownership primitive measurements
 
 The measurements in this section preceded the replacement birth-filtered 64-bit signature.
-See [session ownership and recovery](macos-session-ownership.md) for its independent assumptions,
+See [session ownership and recovery](../macos-session-ownership.md) for its independent assumptions,
 required native access and integration tests. These earlier primitives did not solve ownership.
-Assigned-Tart probes as uid501 obtained no session identifier from `__mac_get_pid` labels;
+Probes in the macOS guest as uid501 obtained no session identifier from `__mac_get_pid` labels;
 `coalition_create` for either coalition type returns EPERM, and `SessionCreate(0,0)` returns `100001`
 without changing its audit SID. A self-only experimental `sandbox_inspect_pid` probe also returns
 EPERM. None of these failures establishes that every Darwin route is impossible.

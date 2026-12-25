@@ -1,26 +1,15 @@
 # Linux real TUI verification
 
-On `d58af36`, OpenCode 2.2.6 and Claude Code 2.1.311 pass all five real-application rows in
-Lima: each row includes an unconfined control and a public EMBEDDED sandbox run. Direct Ctrl-Z
+Measurements of single days on single machines, kept as they were taken and not maintained. What warden claims
+today is on the other pages of `docs/`.
+
+OpenCode 2.2.6 and Claude Code 2.1.311 pass all five real-application rows in the
+Linux guest: each row includes an unconfined control and a public EMBEDDED sandbox run. Direct Ctrl-Z
 now stops the application, public resume restores it, and inner-shell fg works. Claude uses
 its supported `--bare` mode with isolated onboarding. No account or model request is needed for
 these draft/input tests. The separate Linux terminal matrix passes 93/93 on the same revision.
 
-## Running
-
-Only from a clean committed worktree, after the guest has been assigned and started:
-
-```sh
-./scripts/verify-terminal-round7.sh linux-embedded-control
-./scripts/verify-terminal-round7.sh linux-opencode-tui
-./scripts/verify-terminal-round7.sh linux-real-tui
-```
-
-`linux-opencode-tui` selects three OpenCode rows. `linux-real-tui` additionally selects the two
-Claude workflows. The usual `linux` selection is a separate required terminal matrix.
-The runner copies the exact revision to a new guest directory and collects XML/HTML, logs and
-`real-tui-audits`: version, raw transcript, stage/byte offsets, modes and process identities.
-It does not start the VM or install applications. Missing prerequisites fail rather than skip.
+## The fixture
 
 | Optional host environment variable | Meaning |
 | --- | --- |
@@ -65,9 +54,9 @@ checks TIOCGWINSZ and waits for actual layout beyond the old 80x24 bounds. OpenC
 its cursor beyond those bounds. Claude uses relative cursor moves, so its redraw must contain
 a horizontal rule wider than the original 80 columns. The earlier
 check accepted any output and could mistake delayed interrupt output for resizing. Screen review
-found that weakness. It is corrected in `2206af8`.
+found that weakness. It is corrected since.
 
-The public [embedded stop-control contract](embedded-terminal-control.md) remains independently
+The public [embedded stop-control contract](../embedded-terminal-control.md) remains independently
 held by six Linux kernel rows, with four direct cooperative TUI cases and two inner-shell cases.
 Those do not replace the actual OpenCode or Claude measurements.
 
@@ -76,11 +65,11 @@ Those do not replace the actual OpenCode or Claude measurements.
 Pinned applications came from official artifacts with a verified signature/checksum or release
 asset digest. No account or model request was used.
 
-- `e985a5c`: `--standalone` plus private-data LOCK makes both OpenCode inner-shell roles pass.
+- `--standalone` plus private-data LOCK makes both OpenCode inner-shell roles pass.
   Both direct roles enter the UI but never stop after Ctrl-Z.
-- `7e47a4d`: adds the independent direct-I/O row, preserving the strict direct suspend row.
-- `2206af8`: direct-I/O and inner-shell roles pass with the stronger resize condition.
-- `2d7526b`: the same two rows and their controls pass after fixing bridge diagnostics leaking
+- Adds the independent direct-I/O row, preserving the strict direct suspend row.
+- Direct-I/O and inner-shell roles pass with the stronger resize condition.
+- The same two rows and their controls pass after fixing bridge diagnostics leaking
   into the terminal. The separate strict direct suspend row still fails in both roles.
 
 The Linux egress listener previously inherited the TUI's standard descriptors, so a connection
@@ -113,16 +102,14 @@ onboarding text cannot satisfy readiness. Two draft cancellations are separated 
 because rapid repeated Ctrl-C is Claude's exit gesture. No credential, fake token or model call
 is used. The stronger actual-app foreground and stop/resume/normal-exit assertions remain.
 
-On `d58af36`, the committed-source runner passes all five positions, without skips/errors. All ten
+The committed-source runner passes all five positions, without skips/errors. All ten
 role/workflow executions restore modes, exit zero and leave no retained application processes.
-The report is `warden-terminal-round7.krWExy`. The 93/93 terminal matrix is `warden-terminal-round7.gEPiN7`. The reports
-identify source `b9da411`, subsequently reworded as `d58af36` to add the required commit body;
-`git diff b9da411 d58af36` is empty, with identical Git tree IDs. No source changed in that rewrite.
+The 93/93 terminal matrix ran on the same source.
 
 ## Screen review and limits
 
 Stage reports preserve byte offsets for replay. Review of the successful control and sandbox
-captures on `d58af36` confirms that Ctrl-C removes the draft, the composer accepts further input,
+captures confirms that Ctrl-C removes the draft, the composer accepts further input,
 and resize moves the OpenCode logo/composer and footer to the 117x43 layout. Claude redraws
 its full-width 117-column rules and accepts the resumed draft in the resized composer. The footer moves from row 23
 to row 42, and input after resize/inner fg remains visible. The sandbox captures are clean after

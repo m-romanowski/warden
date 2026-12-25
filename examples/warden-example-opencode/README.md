@@ -6,6 +6,8 @@ set (workspace read/write, credential-glob denies, one LLM-provider host allowed
 
 ## Prerequisites
 
+- The zig archive the build needs, as [the root README](../../README.md#building-from-the-source) says, and on Linux
+  [the set-up of the machine](../../README.md#set-up-a-linux-machine).
 - A real `opencode` executable, either on your `PATH` or passed explicitly:
   ```
   ./gradlew :examples:warden-example-opencode:run --args="--opencode-path /path/to/opencode"
@@ -28,9 +30,10 @@ need.
 - the executable carries its own `READ` and `EXECUTE` allow, built from its path after `toRealPath()`
   like the workspace. A binary runs without one only from the system trees each platform's bootstrap
   names, so an executable from anywhere else fails to start
-- on Linux the executable also has to exist inside the sandbox. A path outside the sandbox root and
-  the trees warden binds is absent there unless a `PathMount` declares it, as
-  `pathOutsideTheSandboxRootIsAbsentWhenNoMountDeclaresIt` holds, and this sample declares none
+- **on Linux the sample starts OpenCode only from `/usr/bin` or another tree warden binds.** Anywhere else, a home
+  directory for example, the executable does not exist inside the sandbox, because a path outside the sandbox root is absent
+  there unless a `PathMount` declares it and this sample declares none. Add `mountReadOnly` for the directory it lies in to
+  a copy of the sample. `pathOutsideTheSandboxRootIsAbsentWhenNoMountDeclaresIt` holds the absence
 - the workspace goes through `toRealPath()` before any rule is built, because on macOS an `ALLOW`
   built from a path that runs through a symbolic link grants nothing. The six `linked root` rows of
   `SeatbeltDenyEnforcementMatrixTest` hold that, by failing on their control leg

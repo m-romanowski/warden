@@ -233,8 +233,7 @@ because something ordinary fails without it, and is as narrow as that need.
   through an inherited descriptor needs an ioctl grant on its actual device name. The alias alone
   does not suffice. The trusted shim binds those names immediately before applying the sandbox.
   The unreachable experimental own-PTY profile adds `/dev/ptmx` and numeric `/dev/ttys[0-9]+` devices.
-  See [the verification handoff](macos-terminal-verification.md) for completed measurements and
-  the outstanding release conditions on that option.
+  See [the measurements](measurements/macos-terminal-verification.md).
 
 > `SeatbeltTerminalProfileTest#theRequestSelectsTerminalClausesInAllSixCombinations`,
 > `SessionSocketTerminalEnforcementTest#payloadPtyCreationRequiresThePublicOptInAndNeverEnablesInputInjection`
@@ -784,10 +783,9 @@ as text, which other processes of the user can read.
 > goes unchecked, or that an ACL the user puts on the parent goes unread.
 
 The macOS payload-facing proxy remains on TCP loopback. The shared proxy implementation's
-optional Unix connector serves Linux's bridge, not this Mac route. V15 reports a separate macOS
-AF_UNIX blocking-reader half-close limit. No AF_UNIX payload proxy is introduced here. The host
+optional Unix connector serves Linux's bridge, not this Mac route. No AF_UNIX payload proxy is introduced here. The host
 wiring check holds the live TCP listener, HTTP/HTTPS environment and session-directory binding
-without starting a sandbox process. A future transport change must add the V15 kernel evidence.
+without starting a sandbox process.
 
 > `MacOsProxyTransportTest#theMacLauncherExposesItsLiveProxyThroughTcpLoopback`
 
@@ -1130,17 +1128,13 @@ requirement, bounded cleanup, measured private ABI and kernel regressions.
 | --- | --- | --- |
 | NONE | Does not handle a terminal or pass stops | Absent |
 | INHERIT | Ctrl-Z / fg in the external shell | Absent |
-| EMBEDDED | Embedder owns the PTY. Stops never suspend the external JVM job | Observed state and group resume. Inner fg needs `same-sandbox`, the default session scope after V7 |
+| EMBEDDED | Embedder owns the PTY. Stops never suspend the external JVM job | Observed state and group resume. Inner fg needs `same-sandbox`, the scope of every session |
 
 The [embedded terminal-control contract](embedded-terminal-control.md) adds public stop observation
-and continuation. The direct rows pass in Tart and all six focused rows pass in Lima. macOS
-inner-shell fg remains red on this pre-V7 self-only base. The identified fast-fg INHERIT
-regression has a measured fix and ten passing forced-race repetitions. After V7, the public
-launcher uses the package-private decided service
+and continuation. The public launcher uses the package-private decided service
 settings with `same-sandbox` for every session in every terminal mode. The scope allows signals
 to payload descendants and excludes other sessions and outside processes, including the monitor
-and anchor. It is independent of terminal mode and introduces no public signal-grant option. The old
-external-fg EMBEDDED measurements are retained as evidence of intentionally unsupported behavior.
+and anchor. It is independent of terminal mode, and there is no public signal-grant option.
 
 `SandboxLaunchRequest.terminalMode()` chooses the terminal contract. The default is NONE, even
 when the JVM itself has a terminal. NONE detaches the payload into a new session, retains pipe stdin and log stdout/stderr, never opens
@@ -1168,13 +1162,9 @@ affecting outside sessions. Linux private devpts is unaffected by this refusal.
 > `MacOsOwnPtyRefusalTest#refusesBeforeStartingProxyPreparingSessionLoadingProfileOrCallingAnyBackend`,
 > `MacOsOwnPtyRefusalEnforcementTest`
 
-The original implementation and its unchanged own-PTY tests remain on `experiment/macos-own-pty`
-at `5ba6f7c`. That ref must not be merged or released. Its deny set is a snapshot and fails V13
-for later terminals. Generator tests still describe all six mode/option profiles. Enabled macOS
-profiles cannot be reached through the public launcher. Enabling the option requires all six V13
-boundary cases and native own-PTY usage passing on macOS 26, ten clean loops, independent guest
-and host reviews, and an operator release decision. This is a temporary refusal, not a claim that
-Darwin cannot support a safe model.
+An implementation of the option was tried on macOS and is not released. Its deny set was a snapshot, so it did not cover
+terminals opened later. Generator tests still describe all six mode and option profiles, and enabled macOS
+profiles cannot be reached through the public launcher. The refusal is not a claim that Darwin cannot support a safe model.
 
 The profile's terminal policy is selected solely by the request's mode and option. Device bindings
 are launch-local `sandbox-exec -D` parameters supplied by the trusted shim, with no mutable global
@@ -1191,19 +1181,14 @@ excludes the four bootstrap devices (`/dev/null`, `/dev/zero`, `/dev/urandom`, `
 the write ceiling excludes `/dev/null`. Their bootstrap allows precede caller rules. A later
 caller deny still applies. The ceiling does not re-allow these devices after caller rules.
 Terminal permissions selected by the request follow the ceiling. The intended effect also
-restricts caller grants for other character devices. The first kernel run found that the old
-late bootstrap restoration undid all six explicit `/dev/zero` read denies. The regression retains
-that refusal as the requirement. The corrected ceiling passed all six read-deny rows and all
-twelve write-grant rows on `02c89f5`. The independent `/dev/null` bootstrap control passed too.
-These are the measured operations, not a proof for every character device. This compatibility
-consequence is recorded in the major-version notes and needs review
-alongside the kernel rows.
+restricts caller grants for other character devices. Restoring the bootstrap allows behind the caller's rules was tried first and
+undid all six explicit `/dev/zero` read denies, which the rows now hold as refused beside the twelve write grants.
+These are the measured operations, not a proof for every character device.
 
 > `devicePermissionsCannotBeReintroducedByTheCallersBroadFilesystemGrant`,
-> `anotherSessionsTerminalHasTheMeasuredAccessBeforeAndAfterLaunch` (kernel rerun pending)
+> `anotherSessionsTerminalHasTheMeasuredAccessBeforeAndAfterLaunch`
 
-The preserved experimental macOS own-PTY implementation failed the release conditions.
-In all three modes, its later-terminal write triggered a tmux response and the test-owned outside
+The macOS implementation that is not released did not hold. In all three modes, its later-terminal write triggered a tmux response and the test-owned outside
 consumer's fixed `/usr/bin/true`. The same three mode/option combinations acquired an ownerless
 later terminal. These are bounded measurements, not arbitrary-command or stock-shell execution
 claims, but the option must not ship in this form. Foreign input-injection refusal now passes all
@@ -1230,11 +1215,8 @@ terminal. That fallback only resumes Java and leaves the payload stopped. The fa
 monotonic deadline rather than a count of timer sleeps. A resumer fork failure refuses pass-through, reports the reason on the diagnostics line, and leaves Java running.
 The close of that session reports only its own outcome.
 The JVM can therefore emit output at a prompt while the shell still lists the job as stopped.
-A 2026-11-10 wider run exposed one INHERIT/suspend failure: the harness issued outer fg, but the
-payload recorded no CONT or next key before cleanup. A focused repeat of all 25 inherited scenarios
-passed. `63fd3f0` then reproduces a missed handoff by delaying the resumer until actual fg has
-already returned the launcher foreground. `103df76` corrects it using the sender distinction
-above. Ten forced-race launches pass on `0f867ca`, along with the wider terminal regressions.
+The sender distinction above is there because a resumer that starts late can miss the handoff: the shell has then already
+returned the foreground to the launcher, and without it the payload got no CONT.
 
 For INHERIT, terminal restoration precedes the root's exit report, so a caller can read after
 `waitFor` and before `close`. The shell takes the terminal back once the launcher's job stops or
@@ -1365,14 +1347,14 @@ The monitor uses Darwin syscall numbers 173 (`waitid`) and 310 (`getsid`). Its w
 includes WSTOPPED, WEXITED, WNOHANG and WNOWAIT. These numbers and the siginfo layout are Darwin
 implementation assumptions, not a portable Perl interface.
 
-Linux has separate [terminal measurements](linux-terminal-measurements.md). INHERIT is refused
+Linux has separate [terminal measurements](measurements/linux-terminal-measurements.md). INHERIT is refused
 because the measured shared foreground group lets Ctrl-C terminate the launcher JVM. NONE
 detaches with bwrap `--new-session`. EMBEDDED calls the same public PTY factory. Repository kernel
 rows hold attachment, direct Vim/less, signals, resize and close. The embedder supplies the PTY
 streams and window-size delivery. The optional public `EmbeddedTerminalControl` observes payload
 state and resumes its verified foreground group. The embedder chooses when to request continuation.
 See [the control contract](embedded-terminal-control.md) for native capability requirements and
-[the real-app measurements](linux-real-tui-verification.md) for direct OpenCode and Claude results.
+[the real-app measurements](measurements/linux-real-tui-verification.md) for direct OpenCode and Claude results.
 
 If the launcher JVM is SIGKILLed, the monitor detects control-channel EOF and forces its group.
 A reparented `setsid` child remains outside that group and can still write through its
@@ -1384,7 +1366,7 @@ This close-path fix does not extend the native monitor's coverage to every detac
 The JVM cannot run Java cleanup after SIGKILL. A subsequent launch using the same verified P
 now reclaims abandoned sessions and matches detached processes through the birth filter and
 64-bit signature. This is delayed recovery, not immediate termination by a dead JVM. The
-[historical fixed-pair probe](macos-process-ownership-measurements.md) produced an unrelated-policy
+[historical fixed-pair probe](measurements/macos-process-ownership-measurements.md) produced an unrelated-policy
 false positive and was rejected. The replacement's assumptions and evidence are described in
 [session ownership and recovery](macos-session-ownership.md).
 
@@ -1451,6 +1433,30 @@ Launch, connect and check-only costs are emitted by the kernel benchmarks, with 
 > `SessionSocketDirectoryEnforcementTest#theProxyRouteAndControlPlaneKeepWorkingWithTheSocketGrant`,
 > `SessionSocketDirectoryEnforcementTest#launchAndConnectCostsAreMeasuredAgainstProfilesWithoutTheGrantAndUnsandboxedSockets`,
 > `SessionSocketDirectoryEnforcementTest#profileCheckCostIsMeasuredSeparatelyFromLaunchingThePayload`
+
+## The port keeper and the control-plane port
+
+Every launch starts a port keeper, a `/usr/bin/perl` outside the sandbox that holds the proxy's port and, for a launch with a
+`controlPlaneHint`, the control-plane port. It goes on holding them after the JVM dies, until the next launch on the same
+session root releases it. Without it another program could take the port of a dead session while a process of that session
+still runs with a profile that allows it.
+
+A hinted launch also holds the control-plane port on `fe80::1` on `lo0` for the session's life, which marks it as taken for
+another warden. It throws `SandboxControlPlanePortHeldException`, naming the holder it found, when the port is in use there,
+on `127.0.0.1` or on `::1`, a `TIME_WAIT` excepted, or when it is a port of an abandoned session whose end this launch could
+not confirm. It throws a plain `SandboxEstablishmentException` when the port cannot be bound on `fe80::1` for another reason,
+on a host without that address, for port 9, where macOS answered `EACCES`, and when a session record on the root cannot be
+read, because it cannot tell which ports that session holds. The proxy of a new launch leaves out the ports of a session
+whose end is unconfirmed.
+
+`SandboxTimeouts.portKeeperStart` bounds the start, `SandboxTimeouts.portKeeperRelease` the wait for its end at the release.
+
+> `MacOsLaunchKeeperEnforcementTest`: `k6SecondHintedLaunchOnaMarkedControlPlanePortIsRefusedNamingTheHolderAndaFreshPortLaunches`,
+> `k6bListenerOnTheLoopbackControlPlanePortRefusesTheHintedLaunchAndaFreePortLaunches`,
+> `k6cListenerOnTheIpv6LoopbackControlPlanePortRefusesTheHintedLaunchAndaFreePortLaunches`.
+> `ControlPlaneMarkerTest.hostWithoutTheLinkLocalLoopbackRefusesTheHintedLaunchWithoutNamingaHolder`.
+> `MacOsSessionRootLaunchTest`: `anUnconfirmedAbandonedSessionsProxyPortIsSkippedAndBothItsPortsRefuseaHintedLaunch`,
+> `anUnreadRecordOrRootRefusesaHintedLaunchNamingItWhileAnUnhintedLaunchGoesOn`
 
 ## Teardown
 
@@ -1598,8 +1604,8 @@ machine's: while the table is full no process on it can open a socket or connect
 not, and each gets `No buffer space available`. After the holders end, `socket` kept failing for 1.0 to 1.1 s in three
 runs, and opened at once in one other run.
 
-The poll thread only appends its reports to the session's diagnostics lines, which
-[major-version-notes.md](major-version-notes.md) describes the delivery of. A consumer that blocks can neither hold
+The poll thread only appends its reports to the session's diagnostics lines, see
+[how they are delivered](#how-the-diagnostics-lines-are-delivered). A consumer that blocks can neither hold
 the destroy, nor end the bound, nor blind the guard. While it is blocked, at most 16 of the reports that can repeat,
 no answer and answers again, wait for it, and one line in the place of the further ones says how many were dropped. A
 report of a violation or of a destroy is not among those 16 and is not dropped for them. A consumer that throws costs
@@ -1758,6 +1764,43 @@ a `long` inside the launch rather than where it was set.
 > `launchFailingWhileThePayloadForksLeavesNoProcessOutsideItsSandboxAndNoProxyAccepting`,
 > `closeWhoseConsumerFailsOnTheProxyStopLeavesNothing`
 
+## How the diagnostics lines are delivered
+
+The consumer given to the launcher is called from the host's own calls on the session, `launch`, `close`,
+`destroyForcibly` and `destroy`, or from one delivery thread of the session while no such call runs. No other thread of
+warden calls it.
+
+- **`launch`** delivers during its work, after each session it reclaimed and again before the payload is started, then once
+  more after the hand-over. A failure of the consumer on a line before the payload starts refuses the launch. One on a line
+  after the hand-over closes the new session and is thrown by the launch.
+- **`close`, `destroyForcibly` and `destroy`** deliver after their work. The two destroys leave the rest of the lines, in
+  order, to another call or to the delivery thread when the next line waits on a consumer call, on another call still at its
+  work or on the started line of a launch.
+- **A failure of the consumer on a line of a call is thrown by that call**, with two exceptions. One is a line that a destroy
+  left behind. The other is a line that another thread took over because the call's own consumer call stalled, and whose
+  consumer call there runs for `SandboxTimeouts.diagnosticsStall` too. The call then gives that line up and returns. Such a
+  failure goes to the JVM's default uncaught exception handler. When the call that delivers it ends with a
+  `SandboxEndUnconfirmedException` of the consumer's own, it is suppressed onto that one.
+- **`SandboxTimeouts.diagnosticsStall`**, 10 s by default, is how long one consumer call may run before another thread that
+  waits to deliver a line takes over. So a stalled call holds back no other call's lines. It does not end the stalled call:
+  a consumer that never returns holds the call that is delivering, a close among them. Linux does not read this bound.
+- **The delivery thread is a virtual thread**, so an open session holds no platform thread for it. A consumer that pins its
+  carrier, by blocking inside a native frame for example, holds one while it runs. A close that ends unfinished keeps the
+  thread until a later close releases the session.
+- **A close called from the delivery of its own lines** repeats its verdict. One called from inside its own work, on the
+  same thread, throws `IllegalStateException`, and one from another thread waits.
+
+> `SessionOutboxTest`: `buffersProxyThreadsLineDuringCallAndDeliversItOnTheCallingThread`, `callsAreSerialUnlessOneStallsForD`,
+> `destroyBehindHolderInsideConsumerCallReturnsAndItsLineArrivesAfterThatCall`,
+> `failureOnLineDestroyLeftReachesTheDefaultUncaughtExceptionHandlerFromTheSessionsDeliveryThread`,
+> `lineInFlightOnAnotherThreadIsAbandonedOnlyAfterSecondStall`,
+> `consumerThatThrowsAnUnconfirmedEndOnTheCallsOwnLineGetsTheUnattendedFailureSuppressedOntoItAndStartsNoThread`,
+> `thousandOpenSessionsHoldFewPlatformThreads`.
+> `MacOsSessionTeardownEnforcementTest`: `consumerFailureOnTheFirstDeliveryAfterTheKeeperSpawnStartsNoPayloadAndLeavesNoSessionAndNoKeeper`,
+> `startedLineConsumerFailureEndsThePayloadAndLeavesNoSessionAndNoKeeper`.
+> `MacOsSessionTeardownTest`: `closeFromTheDeliveryOfItsOwnLinesRepeatsItsVerdict`,
+> `closeFromInsideItsOwnStopIsRefusedAndTheOuterCloseFinishes`
+
 ## Log descriptors
 
 In NONE mode the request's resolved log destination receives an exact `file-read-metadata` grant.
@@ -1800,9 +1843,7 @@ Node directly with its log outside filesystem grants.
   machine, or a name server the guest's resolver sends a domain to.
 - **Terminal grants depend on the launch request.** NONE without the option has none. INHERIT and
   EMBEDDED bind to their supplied devices and `/dev/tty`. Enabled own-PTY requests are refused
-  before profile generation. The internal experimental profile retains allocation clauses. The [verification handoff](macos-terminal-verification.md)
-  separates measured cases from outstanding cases, including terminal responses and ownerless
-  terminal control. The whole of `sysctl-read` remains granted without a narrowing measurement.
+  before profile generation. The internal profile for them keeps its allocation clauses. The whole of `sysctl-read` remains granted without a narrowing measurement.
 - **What stays open about other processes and the machine**, and that `dlopen` runs what EXECUTE
   does not cover. A test would read each inside, with the same read outside as the control, and for
   hsperfdata once more with `-XX:-UsePerfData`.
@@ -1865,7 +1906,7 @@ of support for those systems.
 
 ### Terminal mutation checks
 
-The terminal and protocol regressions are executable repository tests. The round 7 checks ran
+The terminal and protocol regressions are executable repository tests. The checks ran
 against the system interpreter on the host and through the real launcher in the macOS guest.
 The PTY backend exposes `pid()` but deliberately leaves `toHandle()` unsupported. Embedded rows
 start with echo disabled, so terminal state comparisons include a non-default saved setting.

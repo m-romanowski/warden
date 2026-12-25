@@ -9,6 +9,10 @@ allow and one narrower deny, print the result.
 ./gradlew :examples:warden-example-simple:run
 ```
 
+First place the zig archive the build needs, as [the root README](../../README.md#building-from-the-source) says, and on Linux
+[set the machine up](../../README.md#set-up-a-linux-machine). A launch without the second one is refused with a message that
+names it.
+
 The `run` task starts the JVM with `--enable-native-access=ALL-UNNAMED`, which warden's Linux launcher and macOS proxy
 need.
 

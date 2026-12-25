@@ -9,6 +9,9 @@ outside the sandbox adds the credential. The service is a local fake, so the sam
 ./gradlew :examples:warden-example-broker:run
 ```
 
+First place the zig archive the build needs, as [the root README](../../README.md#building-from-the-source) says, and on Linux
+[set the machine up](../../README.md#set-up-a-linux-machine).
+
 ## What the hook does and where
 
 `BrokeringHook` is the class to copy.
