@@ -35,6 +35,11 @@ Read this before you call a session closed.
   other, and connect to the proxy's port and no other. A program that starts a local server for itself, a test suite or a
   development server for example, fails there and runs on Linux, where a session has a loopback interface of its own. A Unix
   socket in `WARDEN_SOCKET_DIR` works.
+- **Gradle does not run**, not even `gradle help`. It binds a UDP socket when it starts, and that is refused. Its daemon
+  and a Java build need TCP ports of their own as well. Maven compiles and runs tests with Surefire and Failsafe when its
+  dependencies are on the disk, unless the project has Surefire talk to the test JVM over TCP (`SurefireForkNodeFactory`).
+  Downloading them is another matter, see
+  [A JVM on its default dual stack](#a-jvm-on-its-default-dual-stack-has-no-network-on-macos). On Linux both run.
 - **A payload can start and stop the launchd jobs of your user.** A job that you have registered runs outside the sandbox,
   whoever starts it. A job that a payload disables stays off after the session. Registering a job is refused inside. What
   else launchd lets a payload change about a job was not measured. See also
@@ -65,6 +70,8 @@ Read this before you call a session closed.
 > `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet` for System V. That a macOS child
 > outlives the close and reaches the port later, and that a payload on Linux reaches a listener outside through a granted
 > path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
+> No test holds what is said of Gradle and Maven, measured offline with Gradle 9.8.2 and Maven 3.10.0 on JDK 25, macOS 26.6
+> and Ubuntu 26.04.
 > No test holds the launchd jobs and the link made before the rename, both measured on macOS 26.6. No test holds the refused
 > `shm_open` and `sem_open`, measured on Ubuntu 26.04 and macOS 26. No test holds the kernel
 > memory either. It was measured on Ubuntu 26.04 with kernel 7.0 and three profiles for each session, a session has four now.

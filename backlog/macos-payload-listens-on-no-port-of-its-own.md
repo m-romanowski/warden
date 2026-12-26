@@ -29,7 +29,9 @@ works for a program that can use one.
 
 ## Task
 
-1. Take what the programs need from the table of the task before: port 0 or a fixed port, one or several, IPv4 or IPv6, UDP.
+1. Take what the programs need from the task before: port 0 or a fixed port, one or several, IPv4 or IPv6, UDP. Known so far
+   for Gradle: a UDP socket bound to port 0 on every address, and TCP listeners on port 0, in the build for its compiler
+   process and in the daemon for the client that started it. Who connects is read from stack traces, not seen.
 2. Design it with this condition: the payload reaches only listeners of its own session, for the whole life of the
    session, also after its listener ended and another program took the port. Seatbelt names ports and not their owners.
 3. Measure the design in the macOS guest against a program outside that takes the port at the worst moment. **The maintainer
