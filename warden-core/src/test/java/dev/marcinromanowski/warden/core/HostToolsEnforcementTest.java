@@ -161,7 +161,9 @@ class HostToolsEnforcementTest {
     Path upper = Files.createDirectories(scratch.resolve("upper"));
     Path work = Files.createDirectories(scratch.resolve("work"));
     Path mounted = Files.createDirectories(scratch.resolve("mounted"));
-    TestProcesses.run(List.of("/usr/local/bin/fuse-overlayfs", "-o", "lowerdir=/usr/bin,upperdir=" + upper + ",workdir=" + work,
+    Path installed = Path.of("/usr/local/bin/fuse-overlayfs");
+    String overlay = Files.exists(installed) ? installed.toString() : "/usr/bin/fuse-overlayfs";
+    TestProcesses.run(List.of(overlay, "-o", "lowerdir=/usr/bin,upperdir=" + upper + ",workdir=" + work,
         mounted.toString()));
     try {
       Path socat = mounted.toRealPath()

@@ -7,6 +7,7 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
@@ -628,6 +629,7 @@ class MacOsReleaseScanPremiseEnforcementTest {
     SandboxLaunchRequestBuilder builder = SandboxLaunchRequest.command("/bin/sh", "-c", script)
         .sandboxRoot(workspace)
         .workingDirectory(workspace.toFile())
+        .limits(new SandboxLimits(1, SandboxLimits.MIN_PROXY_THREADS))
         .filesystemRule(FilesystemRule.allow(RulePath.tree(workspace), "premise rows", AccessKind.READ, AccessKind.WRITE,
             AccessKind.EXECUTE))
         .timeouts(TIMEOUTS)

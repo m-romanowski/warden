@@ -9,6 +9,7 @@ import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
@@ -118,6 +119,7 @@ class SessionSocketIsolationEnforcementTest {
       Files.writeString(root.resolve("signals/directory"), "unused");
       SandboxLaunchRequest victim = requestBuilder(root, List.of(PYTHON, "-I", probe.toString(), "victim",
           root.toString(), transport))
+          .limits(mover.equals("unsandboxed") ? new SandboxLimits(1, SandboxLimits.MIN_PROXY_THREADS) : SandboxLimits.defaults())
           .logFile(root.resolve("victim.log")
               .toFile())
           .build();

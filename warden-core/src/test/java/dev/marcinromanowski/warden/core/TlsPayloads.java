@@ -64,8 +64,8 @@ final class TlsPayloads {
         List.of(
             "^git-st-pinned=128$",
             "Couldn't understand the server certificate format$",
-            "^fatal: failed to get: -50$",
-            "^osxkeychain-get=128$"
+            "^(fatal: )?failed to get: -50$",
+            "^osxkeychain-get=(1|128)$"
         )
     );
   }

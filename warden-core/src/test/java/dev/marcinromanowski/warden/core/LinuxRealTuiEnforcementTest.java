@@ -138,10 +138,11 @@ class LinuxRealTuiEnforcementTest {
     Files.writeString(root.resolve("application.argv"), executable + (application.equals("opencode") ? "\0--standalone" : "\0--bare"));
     String variable = "WARDEN_TEST_" + application.toUpperCase(Locale.ROOT) + "_INSTALLATION";
     Path installation = Path.of(System.getenv()
-        .getOrDefault(variable, executable.getParent()
-        .toString()))
+        .getOrDefault(variable, (application.equals("opencode") ? executable : executable.getParent())
+            .toString()))
         .toRealPath();
-    assertThat(installation.isAbsolute() && Files.isDirectory(installation) && executable.startsWith(installation))
+    assertThat(installation.isAbsolute() && (Files.isDirectory(installation) && executable.startsWith(installation)
+        || Files.isRegularFile(installation) && executable.equals(installation)))
         .isTrue();
     Files.writeString(root.resolve("application.mount"), installation.toString());
     Files.writeString(root.resolve("ready.regex"), System.getenv()

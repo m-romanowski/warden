@@ -19,7 +19,7 @@ costs a run of a gate and teaches people to run again.
 | 1. `ServiceRouteListenerTest.recordsEveryConnectionOfBurstThatArrivesJustBeforeTheWindowEnds` | twelve connections are sent 400 ms before a window of 4 s ends, and all have to be recorded | red 3 times, on macOS |
 | 2. `ServiceRouteExchangeTest.headOfBareLineFeedsUpToTheLimitCostsWhatItsLengthCostsAndNoMore` | 64,000 bytes, best of ten times, cost less than eight times what 16,000 cost. It is about 4 | not itself. Rows of this class gave 8.85 and 33.47 in a full run, and passed 5 of 5 alone |
 | 3. `PayloadPtyEnforcementTest.anOwnPtyLeavesNoLiveHolderOrMasterAfterCloseOrRootExit` | `pty-lifetime-audit.py` gives the launch 3 s to write its files | red once on Linux, "no held-PTY manifest" |
-| 4. `SetupProgressEnforcementTest`, the two rows whose launcher is starved | a launcher in the idle class beside 16 busy processes is refused within 22.34 s, and its close ends the proxy within 6 s | red several times on Linux: refused after 23.9 s, and no outcome because the proxy's stop ran out of time |
+| 4. `SetupProgressEnforcementTest`, the two rows whose launcher is starved | close must end the proxy within 6 s or the probe loses its outcome | reported on Linux: no outcome when the proxy's stop runs out of time |
 | 5. `BrokeredUpstreamChainTest.answers413ToAnUploadPastTheLimitThatDecidesWhileTheHeadWaitsForTheLock` | the upload decides within a pause of 100 ms, and its second half is sent after 50 ms | no |
 | 6. `PolicyHelperDecisionEnforcementTest.deadlineAboveTheRangeIsReadAsItsMaximumAndOneBelowAsItsMinimum` | a call with a deadline of 1 s ends in 2.5 s, start of sudo, shell and perl included | no |
 | 7. `BrokeredTimingTest`: `answers504WithinTheAnswerTimeoutCancelsTheFutureAndInterruptsaBlockedHook`, `answers408ToaSilentUploadAndFailsTheHooksSubscriber`, `cutsaClientThatStopsReadingAtTheConnectorIdleTimeoutWithTheLineOfTheEndedConnection` (32 MiB in flight) | a bound of 1 s ends within 1 to 2 s, measured from outside | no |
@@ -36,8 +36,12 @@ payloads named `trap-helper`) and `OsSandboxedProcessLauncherReleaseEnforcementT
 2. Count the work as the neighbour `scanOfTheLongestLegalLineRunsInSmallStackAtCostThatGrowsWithTheLineAndNoFaster` does through
    `CountedReads`: the bytes `ServiceRouteExchange.takeHead` looks at for each byte it is given. Then remove `nanosToFeed`.
 3. Wait for the files as long as the launch may take, and end early when the process ended.
-4. Take the bound from what the launcher counted (`counted-ms`), which the row reads already, and not from the wall. Decide
-   whether a close whose proxy did not stop in its bound may cost the row its outcome.
+4. Decide whether a close whose proxy did not stop in its bound may cost the row its outcome. The stalled refusal's upper
+   bound is 15 s from counted-ms. One busy process per core keeps SCHED_IDLE starvation, and completed rows must show a
+   clamped sampling gap. A watchdog without a decision assumes only when all-thread launcher CPU from /proc stat is below
+   the least of three successful runs of the same probe unstarved. Both times are printed. Enough CPU without an outcome,
+   a known decision without cleanup, a wrong outcome or a late counted refusal stays red. Measure this on four cores and
+   on the local guest under load, including the proxy-stop path. The current runner evidence has no CPU readings.
 5. Let the seam of the upload's decision release the pause of the head.
 6. Measure the time inside the helper, or take the start of an empty helper off.
 7. and 8.: status and words tell already which bound acted, and the other bounds are 10 s or minutes. Take the upper end out or set it

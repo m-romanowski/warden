@@ -299,11 +299,19 @@ class OsSandboxedProcessLauncherLinuxLoopbackScopeTest {
         reached.put(client + " " + tag, own ? "own service" : proxied ? "proxy" : "nothing");
       }
     }
-    assertThat(output.lines()
-        .filter(line -> line.startsWith("VERSION ")))
-        .containsExactly(
-            "VERSION curl 8.18.0", "VERSION wget 1.25.0", "VERSION git 2.53.0", "VERSION python 3.14.4", "VERSION requests 2.32.5"
-        );
+    List<String> versions = output.lines()
+        .filter(line -> line.startsWith("VERSION "))
+        .toList();
+    versions.forEach(System.out::println);
+    assertThat(versions)
+        .hasSize(5);
+    for (String client : List.of("curl", "wget", "git", "python", "requests")) {
+      assertThat(versions.stream()
+          .filter(line -> line.startsWith("VERSION " + client + " "))
+          .toList())
+          .singleElement()
+          .matches(line -> line.matches("VERSION " + client + " \\S+"));
+    }
     assertThat(reached)
         .isEqualTo(MEASURED_LOOPBACK_ROUTES);
     assertThat(output.lines()

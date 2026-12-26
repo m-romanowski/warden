@@ -9,6 +9,7 @@ import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
 import dev.marcinromanowski.warden.api.SandboxLaunchInterruptedException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
+import dev.marcinromanowski.warden.api.SandboxLimits;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.api.TerminalMode;
@@ -184,6 +185,7 @@ class MacOsEmbeddedFailedStartEnforcementTest {
     return SandboxLaunchRequest.command(command)
         .sandboxRoot(work)
         .workingDirectory(work.toFile())
+        .limits(new SandboxLimits(1, SandboxLimits.MIN_PROXY_THREADS))
         .terminalMode(TerminalMode.EMBEDDED)
         .embeddedTerminal(prepared -> holdInPty(backend, prepared, driver))
         .filesystemRule(FilesystemRule.allow(RulePath.tree(work), "work", AccessKind.READ, AccessKind.WRITE))

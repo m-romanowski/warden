@@ -8,6 +8,8 @@ import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -24,6 +26,8 @@ final class SetupStopProbe {
   static final String MARKER = "ran";
   static final String PID = "pid ";
   static final String SAMPLING = "sampling";
+  static final String CPU = "cpu ";
+  static final String DECISION = "decision ";
   static final String NONE = "-";
   private static final Duration SAMPLING_PAUSE = Duration.ofMillis(5);
 
@@ -49,6 +53,13 @@ final class SetupStopProbe {
       widest = Math.max(widest, readings.get(reading) - readings.get(reading - 1));
     }
     return Duration.ofNanos(widest);
+  }
+
+  static long launcherCpuTicks(long pid) throws IOException {
+    String stat = Files.readString(Path.of("/proc", String.valueOf(pid), "stat"));
+    String[] fields = stat.substring(stat.lastIndexOf(')') + 2)
+        .split("\\s+");
+    return Long.parseLong(fields[11]) + Long.parseLong(fields[12]);
   }
 
   static void main(String[] arguments) throws Exception {
@@ -102,9 +113,21 @@ final class SetupStopProbe {
     System.out.flush();
     long began = System.nanoTime();
     String outcome;
+    AtomicLong cpuBegan = new AtomicLong();
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {})
         .announcingTheFirstReading(() -> {
+          try {
+            cpuBegan.set(launcherCpuTicks(ProcessHandle.current()
+                .pid()));
+          } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+          }
+          System.out.println(CPU + cpuBegan.get());
           System.out.println(SAMPLING);
+          System.out.flush();
+        })
+        .announcingCaptureDecision(decision -> {
+          System.out.println(DECISION + decision);
           System.out.flush();
         });
     if (!arguments[6].equals(NONE)) {
@@ -113,6 +136,8 @@ final class SetupStopProbe {
     try (SandboxedProcess process = new BwrapSandboxedProcessLauncher(TestHostTools.linux(), _ -> {}, host)
         .launch(request)) {
       long returned = System.nanoTime() - began;
+      System.out.println(DECISION + "accepted");
+      System.out.flush();
       boolean ended = process.waitFor(Duration.ofSeconds(30));
       outcome = "accepted ms=" + Duration.ofNanos(returned)
           .toMillis() + " ended=" + ended + " exit=" + process.exitCode()
@@ -123,7 +148,9 @@ final class SetupStopProbe {
           .toMillis() + " " + refused.getMessage();
     }
     CountedAndWall counted = countedAndWall(host.timeReadings(), bound);
-    System.out.println(OUTCOME + outcome + " counted-ms=" + counted.counted()
+    long cpuTicks = launcherCpuTicks(ProcessHandle.current()
+        .pid()) - cpuBegan.get();
+    System.out.println(OUTCOME + outcome + " cpu-ticks=" + cpuTicks + " counted-ms=" + counted.counted()
         .toMillis() + " wall-ms=" + counted.wall()
         .toMillis() + " gap-ms="
         + Duration.ofNanos(largestGap.get())

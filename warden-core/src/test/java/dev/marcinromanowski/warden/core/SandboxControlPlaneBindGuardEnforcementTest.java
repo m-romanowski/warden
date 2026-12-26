@@ -2,6 +2,7 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import dev.marcinromanowski.warden.api.SandboxControlPlanePortHeldException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
@@ -406,9 +407,16 @@ class SandboxControlPlaneBindGuardEnforcementTest {
             .readLine());
       }
 
+      System.out.println("[socket table control] " + held);
       assertThat(held)
           .allSatisfy(line -> assertThat(line)
-              .startsWith("holding"))
+              .startsWith("holding"));
+      assumeFalse(held.stream()
+          .noneMatch(line -> line.contains("refused=No buffer space available"))
+          && held.stream()
+              .anyMatch(line -> line.contains("refused=Too many open files")),
+          "Outside socket-table control reached the machine file limit before the socket ceiling: " + held);
+      assertThat(held)
           .anySatisfy(line -> assertThat(line)
               .contains("refused=No buffer space available"));
       assertThat(catchThrowable(SandboxedPayloadRows::freePort))

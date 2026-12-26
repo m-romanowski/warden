@@ -9,6 +9,10 @@ final class ProbeTrees {
   }
 
   static Thread endedAfter(Process probe, Duration limit) {
+    return endedAfter(probe, limit, () -> {});
+  }
+
+  static Thread endedAfter(Process probe, Duration limit, Runnable beforeEnd) {
     return Thread.ofVirtual()
         .start(() -> {
           try {
@@ -16,7 +20,11 @@ final class ProbeTrees {
           } catch (InterruptedException ended) {
             return;
           }
-          end(probe);
+          try {
+            beforeEnd.run();
+          } finally {
+            end(probe);
+          }
         });
   }
 

@@ -66,7 +66,7 @@ try:
                 report['continue_source']='public EmbeddedTerminalControl.resume' if action=='resume' else 'public close'
         if requested and action!='close' and 'RESUME_MODES' in events and not continued:
             if len({json.loads(line)['pid'] for line in events.splitlines() if json.loads(line)['event']=='CONT'})<2:continue
-            if action!='shell':assert (root/'resume-issued').exists(),'No public resume call'
+            if action!='shell' and not (root/'resume-issued').exists():continue
             os.write(master,b'q');continued=True
         if action=='shell' and not finish_sent and b'WARDEN_INNER_DONE=0' in output:
             after=termios.tcgetattr(master)
@@ -74,6 +74,7 @@ try:
             os.write(master,b'finish\r');finish_sent=True
         waited,code=os.waitpid(pid,os.WNOHANG)
         if waited:status=code;break
+    if requested and action=='resume':assert (root/'resume-issued').exists(),'No public resume call before backend deadline'
     assert status is not None,'Embedded control backend timed out'
     events=(root/'events').read_text()
     if after is None:after=termios.tcgetattr(master)

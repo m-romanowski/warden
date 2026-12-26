@@ -1,11 +1,16 @@
 package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.IOException;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -20,36 +25,6 @@ import org.junit.jupiter.api.io.TempDir;
 class SeatbeltDirectoryLookupEnforcementTest {
 
   private static final String USER = System.getProperty("user.name");
-  private static final String PROBE =
-      """
-      #include <arpa/inet.h>
-      #include <netdb.h>
-      #include <pwd.h>
-      #include <stdio.h>
-      #include <string.h>
-      #include <unistd.h>
-      int main(int argc, char **argv) {
-        for (int i = 1; i + 1 < argc; i += 2) {
-          if (strcmp(argv[i], "pid") == 0) {
-            printf("pid %s=%d\\n", argv[i + 1], getpid());
-          } else if (strcmp(argv[i], "pw") == 0) {
-            struct passwd *entry = getpwnam(argv[i + 1]);
-            if (entry) {
-              printf("pw %s=%s:%d:%s\\n", argv[i + 1], entry->pw_name, entry->pw_uid, entry->pw_dir);
-            } else {
-              printf("pw %s=(null)\\n", argv[i + 1]);
-            }
-          } else {
-            struct addrinfo hints = {0};
-            struct addrinfo *result = NULL;
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_STREAM;
-            printf("dns %s=%d\\n", argv[i + 1], getaddrinfo(argv[i + 1], NULL, &hints, &result));
-          }
-        }
-        return 0;
-      }
-      """;
 
   private Path workspace;
   private Path probe;
@@ -57,7 +32,10 @@ class SeatbeltDirectoryLookupEnforcementTest {
   @BeforeEach
   void compileProbe(@TempDir Path workspaceParameter) throws IOException {
     workspace = workspaceParameter.toRealPath();
-    probe = ServiceRoutes.compile(workspace, "directory-lookup", PROBE);
+    try (var source = getClass()
+        .getResourceAsStream("/directory-lookup/probe.c")) {
+      probe = ServiceRoutes.compile(workspace, "directory-lookup", new String(source.readAllBytes(), StandardCharsets.UTF_8));
+    }
   }
 
   @Test
@@ -83,21 +61,39 @@ class SeatbeltDirectoryLookupEnforcementTest {
   @Test
   void networkDenyResolvesNoHostNameForThePayloadUnderTheDecidedGrantsOrEveryService() throws IOException {
     String name = guestsOwnName();
-    List<String> lookups = List.of("dns", name);
-    List<String> outsideLookups = new ArrayList<>(List.of("pid", "outside"));
-    outsideLookups.addAll(lookups);
+    Pattern hostsName = Pattern.compile("(?i)(?:^|\\s)" + Pattern.quote(name) + "(?:\\s|$)");
+    List<String> hosts = Files.readAllLines(Path.of("/private/etc/hosts"))
+        .stream()
+        .filter(line -> hostsName.matcher(line.split("#", 2)[0])
+            .find())
+        .toList();
+    List<String> localAddresses = Collections.list(NetworkInterface.getNetworkInterfaces())
+        .stream()
+        .flatMap(face -> Collections.list(face.getInetAddresses())
+            .stream())
+        .map(address -> address.getHostAddress())
+        .toList();
+    System.out.println("[network deny dns] own name=" + name + " matching hosts=" + hosts + " local addresses=" + localAddresses);
+    try (DirectoryLookupDns dns = new DirectoryLookupDns(workspace)) {
+      String controlName = dns.name("outside");
+      String outside = outside(List.of("pid", "outside", "dns", name, "dns", controlName));
+      System.out.println("[network deny dns] outside=" + outside + " " + dns.diagnostics());
+      assumeTrue(outside.contains("address " + controlName + "=" + DirectoryLookupDns.ADDRESS + "\n") && dns.answered(controlName),
+          "Outside DNS control needs the loopback .invalid resolver to answer: " + outside + " " + dns.diagnostics());
+      for (SeatbeltServiceGrants grants : List.of(SeatbeltServiceGrants.DECIDED, ServiceGrants.BEFORE_THE_ALLOWLIST)) {
+        String lookupName = dns.name(grants.equals(SeatbeltServiceGrants.DECIDED) ? "decided" : "every");
+        List<String> lookups = List.of("dns", name, "dns", lookupName);
+        String inside = inside(grants, lookups);
+        System.out.println("[network deny dns] inside=" + inside + " " + dns.diagnostics());
 
-    String outside = outside(outsideLookups);
-    String decided = inside(SeatbeltServiceGrants.DECIDED, lookups);
-    String everyService = inside(ServiceGrants.BEFORE_THE_ALLOWLIST, lookups);
-    System.out.println("[network deny dns] outside=" + outside + " decided=" + decided + " every service=" + everyService);
-
-    assertThat(outside)
-        .matches("pid outside=[0-9]+\ndns " + Pattern.quote(name) + "=0\n");
-    assertThat(List.of(decided, everyService))
-        .allSatisfy(inside -> assertThat(inside)
-            .startsWith("dns " + name + "=")
-            .isNotEqualTo("dns " + name + "=0\n"));
+        assertThat(inside)
+            .containsPattern("(?m)^dns " + Pattern.quote(name) + "=-?[0-9]+$")
+            .containsPattern("(?m)^dns " + Pattern.quote(lookupName) + "=-?[1-9][0-9]*$")
+            .doesNotContain("address " + lookupName + "=");
+        assertThat(dns.answered(lookupName))
+            .isFalse();
+      }
+    }
   }
 
   private static String guestsOwnName() throws IOException {
@@ -116,7 +112,10 @@ class SeatbeltDirectoryLookupEnforcementTest {
   private String inside(SeatbeltServiceGrants grants, List<String> lookups) throws IOException {
     List<String> command = new ArrayList<>(List.of(probe.toString()));
     command.addAll(lookups);
-    return ServiceRoutes.launch(grants, workspace, ServiceRoutes.workspaceRules(workspace), List.of(), Map.of(), command)
-        .output();
+    ServiceRouteOutcome result =
+        ServiceRoutes.launch(grants, workspace, ServiceRoutes.workspaceRules(workspace), List.of(), Map.of(), command);
+    assertThat(result.exitCode())
+        .contains(0);
+    return result.output();
   }
 }

@@ -292,6 +292,11 @@ class SeatbeltServicePayloadTlsTest {
         .isEmpty();
     assertThat(patternsNoLineMatches(payload.linesOnlyUnderTheDecidedGrants(), decidedLines))
         .isEmpty();
+    if (payload.name()
+        .equals("git-tls")) {
+      assertThat(finalProfile.output())
+          .containsPattern("(?m)^(?:fatal: failed to get: -50\nosxkeychain-get=128|failed to get: -50\nosxkeychain-get=1)$");
+    }
   }
 
   private static List<String> linesNoPatternMatches(List<String> lines, List<String> patterns) {

@@ -1,5 +1,6 @@
 package dev.marcinromanowski.warden.core;
 
+import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import java.nio.file.AccessDeniedException;
@@ -30,6 +31,7 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
   private volatile Process outer;
   private volatile SessionEnd end;
   private volatile Runnable firstReading = () -> {};
+  private volatile Consumer<String> captureDecision = _ -> {};
   private volatile Path policySudo;
   private final List<Long> timeReadings = new CopyOnWriteArrayList<>();
 
@@ -110,6 +112,11 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
 
   SeamedCaptureLaunchHost announcingTheFirstReading(Runnable announce) {
     firstReading = announce;
+    return this;
+  }
+
+  SeamedCaptureLaunchHost announcingCaptureDecision(Consumer<String> announce) {
+    captureDecision = announce;
     return this;
   }
 
@@ -197,8 +204,15 @@ final class SeamedCaptureLaunchHost implements BwrapLaunchHost {
               return now;
             }, NamespaceInitCapture::hostPauses));
     beforeCapture.accept(outer);
-    SessionEnd captured = capture.capture(outer, names, diagnostics);
+    SessionEnd captured;
+    try {
+      captured = capture.capture(outer, names, diagnostics);
+    } catch (SandboxEstablishmentException refused) {
+      captureDecision.accept("refused " + refused.getMessage());
+      throw refused;
+    }
     end = captured;
+    captureDecision.accept("armed");
     afterCapture.accept(outer);
     return captured;
   }
