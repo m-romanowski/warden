@@ -78,7 +78,10 @@ share one profile, and that profile lets them signal each other, which job contr
 handling of its own children need. A stop needs a stable stopped read before its KILL, so two
 `setsid` members that send each other CONT in a loop keep it from ever being acknowledged. A KILL
 cannot be caught or undone by CONT, and the kernel delivers it to a stopped process too. A member
-stopped from inside the payload, and a member that execs itself in a loop, end the same way.
+stopped from inside the payload ends the same way. A member that execs itself in a loop does too,
+unless a look falls into one of its execs. The kernel can then answer that the process is not of the
+session. In the second look this makes the end unconfirmed, and in the first one the process is
+missed.
 
 > `MacOsSessionCleanupEnforcementTest#setsidMembersThatContinueEachOtherInaLoopAreGoneOnceCloseReturns`,
 > `MacOsSessionCleanupEnforcementTest#setsidMemberStoppedFromInsideThePayloadIsGoneOnceCloseReturns`,

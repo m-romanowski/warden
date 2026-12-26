@@ -26,7 +26,9 @@ Read this before you call a session closed.
 - **A process can outlive `close()`.** warden finds the processes of a session by listing them. A member that forks a child
   and exits faster than one look at it, about half a millisecond, can leave that child running, and the close returns
   without a word. The child keeps its profile. The proxy's port is free again by then, and where a later proxy or program
-  takes that port, the child may reach it. On Linux the kernel ends every process of a session with its namespace.
+  takes that port, the child may reach it. A process that left its group and replaces its own program again and again can
+  escape the look in the same way, or make the close throw `SandboxEndUnconfirmedException`. Another `close()` then looks
+  again. On Linux the kernel ends every process of a session with its namespace.
 - **The proxy's port is open to every program on the machine while the session lives**, of every user. It asks nobody who
   he is, so such a program reaches the hosts the session's rules allow, has your `NetworkAskHandler` asked and gets the
   answers of a [brokered upstream](#who-can-reach-a-brokered-upstream). On Linux the proxy is a Unix socket that only your
