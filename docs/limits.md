@@ -342,6 +342,9 @@ The remedy is a placeholder the hook compares, see
 > `anyClientThatReachesTheProxyGetsTheHooksAnswerWithoutTheKeyOfThePayload` on both transports. That another local
 > user is kept out on Linux and not on macOS is held by no test.
 
+**No real service has stood behind a brokered upstream yet.** The tests and the sample run against local stand-ins with
+invented credentials. The login of a real provider, its renewal and its answers under load have not gone through a hook.
+
 **A client that speaks HTTP/1.0 cannot tell a broken brokered answer from a whole one.** That version has no chunks,
 so a body without a length ends with its connection, whether the hook finished it or failed.
 

@@ -292,7 +292,8 @@ add one.
 - **A service without its credential in the sandbox**, `brokeredUpstream`: the payload sends plain http to a name under
   `.invalid` and a hook of yours answers. See [network-egress.md](network-egress.md#a-brokered-upstream). The names
   under `.invalid` are reserved for that whether you use it or not: a request to one that nothing binds gets 403, without
-  an ask and without a lookup.
+  an ask and without a lookup. It is tested against local stand-ins with invented credentials, and
+  [no real service has stood behind it yet](limits.md#who-can-reach-a-brokered-upstream).
 - **Terminals.** `TerminalMode.INHERIT` hands your terminal on, on macOS only. `embeddedTerminal` starts the payload on a
   PTY of yours, on Linux from kernel 6.9, see [embedded-terminal-control.md](embedded-terminal-control.md).
   `allowOwnPtyReadingUsersTerminals(true)` gives a payload PTYs of its own, on Linux only, macOS refuses it in every mode.
