@@ -29,6 +29,7 @@ final class MacOsSessionReaper {
   private final Map<Integer, MacOsProcessSnapshot> verified;
   private final Map<Integer, MacOsSighting> undecided = new LinkedHashMap<>();
   private final Set<Long> killed = new HashSet<>();
+  private final List<Integer> unseen = new ArrayList<>();
   private final List<Integer> signalled = new ArrayList<>();
   private final List<Integer> stale = new ArrayList<>();
   private final List<MacOsProcessSnapshot> retried = new ArrayList<>();
@@ -105,9 +106,27 @@ final class MacOsSessionReaper {
     signalled.clear();
     stale.clear();
     retried.clear();
-    boolean found = false;
+    unseen.clear();
+    Set<Integer> looked = new HashSet<>();
     Set<Integer> candidates = new LinkedHashSet<>(kernel.ownUserProcesses());
     candidates.addAll(verified.keySet());
+    while (!candidates.isEmpty()) {
+      if (visitAll(candidates)) {
+        return true;
+      }
+      looked.addAll(candidates);
+      candidates = new LinkedHashSet<>(kernel.ownUserProcesses());
+      candidates.removeAll(looked);
+      if (!candidates.isEmpty() && clock.getAsLong() >= deadline) {
+        unseen.addAll(candidates);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean visitAll(Set<Integer> candidates) {
+    boolean found = false;
     for (int pid : candidates) {
       found |= visit(pid);
     }
@@ -251,6 +270,9 @@ final class MacOsSessionReaper {
       named.add("could not decide [" + CappedList.joined(retried.stream()
           .map(String::valueOf)
           .toList(), ", ") + "]");
+    }
+    if (!unseen.isEmpty()) {
+      named.add("had no time to look at " + pids(unseen));
     }
     return named.isEmpty() ? "" : ", its last scan " + String.join(", ", named);
   }

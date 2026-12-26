@@ -9,8 +9,8 @@ import java.util.stream.Collectors;
 
 /**
  * Thrown by {@link SandboxedProcess#close()} when the close cannot confirm that the sandbox has ended: its session root
- * or the process warden started did not end within the close's bound, or a scan started after the end still found
- * processes of the session. The sandbox's processes may still be running, and {@link #pids()} names those warden found.
+ * or the process warden started did not end within the close's bound, or a scan started after the end still found processes of
+ * the session or had no time to look at every process. They may still be running, {@link #pids()} names those warden found.
  */
 public final class SandboxEndUnconfirmedException extends RuntimeException {
 

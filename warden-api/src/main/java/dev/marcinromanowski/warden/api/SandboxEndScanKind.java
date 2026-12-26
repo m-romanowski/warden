@@ -9,7 +9,7 @@ public enum SandboxEndScanKind {
   NOT_RUN,
   /** The scan found no process of the session. */
   EMPTY,
-  /** The scan found processes of the session. */
+  /** The scan found processes of the session, or its time ended before it had looked at every process. */
   CARRYING,
   /** The scan could not read the process table, {@code /proc} on Linux. */
   UNREADABLE

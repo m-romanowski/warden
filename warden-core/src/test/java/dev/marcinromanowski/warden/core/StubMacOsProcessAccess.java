@@ -16,6 +16,7 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   final List<MacOsProcessSnapshot> signalIdentities = new ArrayList<>();
   final List<Integer> signalListings = new ArrayList<>();
   final Map<Integer, List<MacOsProcessRead>> listedAhead = new LinkedHashMap<>();
+  Runnable afterListing = () -> {};
   final Map<Integer, Integer> sandboxAnswers = new HashMap<>();
   final Map<Integer, List<Integer>> sandboxAnswersAhead = new HashMap<>();
   final Map<Integer, List<Integer>> prefixesAhead = new HashMap<>();
@@ -56,9 +57,11 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     if (listingFailure != null) {
       throw listingFailure;
     }
-    return Stream.concat(listedAhead.keySet()
+    List<Integer> listed = Stream.concat(listedAhead.keySet()
         .stream(), current == null || omitCurrentFromListing ? Stream.empty() : Stream.of(current.pid()))
         .toList();
+    afterListing.run();
+    return listed;
   }
 
   @Override

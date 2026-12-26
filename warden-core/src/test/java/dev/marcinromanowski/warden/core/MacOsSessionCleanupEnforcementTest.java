@@ -2,18 +2,24 @@ package dev.marcinromanowski.warden.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.marcinromanowski.warden.api.SandboxEndUnconfirmedException;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import dev.marcinromanowski.warden.kernelguard.KernelTest;
 import java.io.BufferedReader;
 import java.io.Writer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @KernelTest
 @EnabledOnOs(OS.MAC)
@@ -104,6 +110,47 @@ class MacOsSessionCleanupEnforcementTest {
           .isNotEmpty();
     } finally {
       session.end();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {10_000, 1_000, 0})
+  void setsidChainWhoseLinksForkAndEndIsNotRunningOnceCloseReturnsAndIsNamedUnconfirmedOtherwise(int pauseMicros) throws Exception {
+    List<String> outcomes = new ArrayList<>();
+    int leftRunning = 0;
+    int confirmed = 0;
+    for (int round = 0; round < 5; round++) {
+      MacOsSignallingMembers session = new MacOsSignallingMembers(Files.createDirectory(temporary.toRealPath()
+          .resolve("round-" + round)));
+      try (SandboxedProcess process = session.launch("chain-" + pauseMicros)) {
+        session.await("chain", 1);
+        Optional<String> unconfirmed = close(process);
+        boolean beats = session.beatsWithin(Duration.ofMillis(300));
+        leftRunning += beats && unconfirmed.isEmpty() ? 1 : 0;
+        confirmed += unconfirmed.isEmpty() ? 1 : 0;
+        outcomes.add(unconfirmed.orElse("returned") + ", beats " + beats + ", " + session.cleanups());
+        session.end();
+        session.awaitTheLastBeat();
+      } finally {
+        session.end();
+      }
+    }
+    System.out.println("OBSERVED chain with a pause of " + pauseMicros + " us in each link: " + outcomes);
+
+    assertThat(leftRunning)
+        .isZero();
+    if (pauseMicros == 10_000) {
+      assertThat(confirmed)
+          .isPositive();
+    }
+  }
+
+  private static Optional<String> close(SandboxedProcess process) {
+    try {
+      process.close();
+      return Optional.empty();
+    } catch (SandboxEndUnconfirmedException unconfirmed) {
+      return Optional.of(String.valueOf(unconfirmed.getMessage()));
     }
   }
 

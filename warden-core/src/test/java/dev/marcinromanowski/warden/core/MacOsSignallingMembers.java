@@ -75,6 +75,25 @@ final class MacOsSignallingMembers {
         .toList();
   }
 
+  boolean beatsWithin(Duration window) throws Exception {
+    Path beat = Path.of(records + ".beat");
+    String before = Files.readString(beat);
+    Thread.sleep(window);
+    return !Files.readString(beat)
+        .equals(before);
+  }
+
+  void awaitTheLastBeat() throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(10)
+        .toNanos();
+    boolean beats = beatsWithin(Duration.ofMillis(300));
+    while (beats && System.nanoTime() < deadline) {
+      beats = beatsWithin(Duration.ofMillis(300));
+    }
+    assertThat(beats)
+        .isFalse();
+  }
+
   List<MacOsSessionReapResult> cleanups() {
     return diagnostics.stream()
         .map(CLEANUP::matcher)

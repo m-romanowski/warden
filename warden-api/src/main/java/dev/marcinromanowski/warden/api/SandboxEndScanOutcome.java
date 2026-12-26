@@ -41,7 +41,7 @@ public final class SandboxEndScanOutcome implements Serializable {
     return new SandboxEndScanOutcome(SandboxEndScanKind.EMPTY, List.of(), "", null);
   }
 
-  /** The scan found the given pids of the session, as the reason says. */
+  /** The scan found the given pids of the session, none when it only ran out of time, as the reason says. */
   public static SandboxEndScanOutcome carrying(List<Long> pids, String reason) {
     return new SandboxEndScanOutcome(SandboxEndScanKind.CARRYING, List.copyOf(pids), reason, null);
   }

@@ -147,6 +147,47 @@ static void execing_member(const char *program) {
   _exit(0);
 }
 
+static void forking_chain(useconds_t pause) {
+  char path[1024];
+  int length = snprintf(path, sizeof path, "%s.beat", records);
+  if (length < 0 || (size_t) length >= sizeof path) {
+    _exit(60);
+  }
+  int beat = open(path, O_WRONLY | O_CREAT, 0600);
+  if (beat < 0) {
+    _exit(61);
+  }
+  pid_t member = fork();
+  if (member < 0) {
+    _exit(62);
+  }
+  if (member > 0) {
+    _exit(0);
+  }
+  leave_the_session();
+  for (unsigned long link = 1; !ended(); link++) {
+    if (link == 50) {
+      append("chain", getpid());
+    }
+    char line[32];
+    int written = snprintf(line, sizeof line, "%020lu", link);
+    if (pwrite(beat, line, (size_t) written, 0) != written) {
+      _exit(63);
+    }
+    if (pause > 0) {
+      usleep(pause);
+    }
+    pid_t next = fork();
+    if (next > 0) {
+      _exit(0);
+    }
+    if (next == 0) {
+      setsid();
+    }
+  }
+  _exit(0);
+}
+
 int main(int argc, char **argv) {
   if (argc == 6 && !strcmp(argv[1], "cycle")) {
     records = argv[2];
@@ -173,6 +214,9 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "exec-loop")) {
       execing_member(argv[0]);
+    }
+    if (!strncmp(argv[1], "chain-", 6)) {
+      forking_chain((useconds_t) strtoul(argv[1] + 6, NULL, 10));
     }
     _exit(4);
   }

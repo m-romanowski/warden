@@ -636,6 +636,74 @@ class MacOsSessionReaperTest {
         .containsExactly(9);
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 20})
+  void memberThatForksAndEndsBetweenItsListingAndItsLookIsFoundThroughItsChild(int hops) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    hopAfterEachListing(kernel, hops);
+
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::pid)
+        .containsExactly(500 + hops);
+    assertThat(result.killed())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void chainThatHopsAfterEveryListingUntilTheDeadlineIsNeverReportedAsEnded() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    hopAfterEachListing(kernel, Integer.MAX_VALUE);
+
+    MacOsReapOutcome outcome = reaper(kernel)
+        .run();
+
+    assertThat(outcome)
+        .isInstanceOf(ReapDeadline.class);
+    assertThat(outcome.scan()
+        .reason())
+        .contains("its last scan had no time to look at [pid=" + (kernel.current.pid() - 1) + "]");
+    assertThat(outcome.pids())
+        .isEmpty();
+  }
+
+  @Test
+  void strangerThatStartsDuringTheScanIsLookedAtOnceAndDoesNotKeepTheCleanupGoing() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.prefix = 0;
+    kernel.afterListing = () -> kernel.listedAhead.put(700,
+        List.of(MacOsProcessRead.answered(new MacOsProcessSnapshot(700, 501, 2, 300, 120))));
+
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(List.of(result.scans(), result.killed(), kernel.listings, kernel.sandboxQueries))
+        .containsExactly(1, 0, 3, 2);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 17})
+  void linkThatReadsAsaLivingStrangerWhileItGoesAwayStillLeadsToItsChild(int wrongPrefix) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.current = null;
+    kernel.listedAhead.put(600, List.of(MacOsProcessRead.answered(MEMBER)));
+    kernel.prefixesAhead.put(600, List.of(wrongPrefix));
+    kernel.afterListing = () -> {
+      if (kernel.listings == 1) {
+        kernel.current = new MacOsProcessSnapshot(700, 501, 2, 300, 120);
+      }
+    };
+
+    ended(reaper(kernel)
+        .run());
+
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::pid)
+        .containsExactly(700);
+  }
+
   @Test
   void recordOfAnotherBootIsEndedWithAnEmptyScanAndNoListing() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
@@ -738,6 +806,15 @@ class MacOsSessionReaperTest {
     assertThat(outcome.scan()
         .reason())
         .isEqualTo("inspection refused");
+  }
+
+  private static void hopAfterEachListing(StubMacOsProcessAccess kernel, int hops) {
+    kernel.afterListing = () -> {
+      MacOsProcessSnapshot link = kernel.current;
+      if (link.pid() - 500 < hops && !link.zombie()) {
+        kernel.current = new MacOsProcessSnapshot(link.pid() + 1, link.uid(), link.state(), link.uniqueId() + 1, link.version() + 1);
+      }
+    };
   }
 
   private static List<MacOsProcessRead> memberThatChangesItsEffectiveUid() {

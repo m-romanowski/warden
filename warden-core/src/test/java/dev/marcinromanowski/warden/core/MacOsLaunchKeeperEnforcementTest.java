@@ -661,7 +661,7 @@ class MacOsLaunchKeeperEnforcementTest {
                 if (atTheProxy.get() == null) {
                   Map<Integer, MacOsSessionMatch> members = census(counted);
                   boolean beat = beatMoved(workspace);
-                  aliveAtTheProxy.set(!members.isEmpty() || beat);
+                  aliveAtTheProxy.set(members.containsValue(MacOsSessionMatch.DESCENDANT) || beat);
                   atTheProxy.set("census " + members + " beat moved " + beat);
                 }
               } catch (RuntimeException | Error failed) {
@@ -702,7 +702,7 @@ class MacOsLaunchKeeperEnforcementTest {
       }
     }
     System.out.println("SURV-CHAIN launched while the census or the beat showed the chain alive at its proxy attempt "
-        + launchedWhileAlive + " of 3, the fork-hop false confirm (D23b g18, closed by session-uid membership), refused "
+        + launchedWhileAlive + " of 3, refused "
         + refusals.size() + ", the chain ended the reaper's way " + ended);
 
     assertThat(beatBeforeTheFirst)
@@ -714,6 +714,8 @@ class MacOsLaunchKeeperEnforcementTest {
         .toString();
     assertThat(refusals)
         .allSatisfy(refused -> assertRefusedWithItsType(refused, controlPlane, session));
+    assertThat(launchedWhileAlive)
+        .isZero();
     assertThat(ended)
         .isTrue();
   }
@@ -1782,10 +1784,10 @@ class MacOsLaunchKeeperEnforcementTest {
       next.close();
 
       Path sinkReached = root.resolve(MacOsLaunchHolderMain.SINK_REACHED);
-      String sinkThread = Files.exists(sinkReached) ? Files.readString(sinkReached)
-          .strip()
-          .substring(MacOsLaunchHolderMain.SINK_REACHED.length())
+      String sinkLine = Files.exists(sinkReached) ? Files.readString(sinkReached)
           .strip() : "";
+      String sinkThread = sinkLine.isEmpty() ? "" : sinkLine.substring(MacOsLaunchHolderMain.SINK_REACHED.length())
+          .strip();
       ShutdownExitLeg leg = new ShutdownExitLeg(mode, ended, exit, took, keeper, reached, carriersAtTheEnd, bindAtTheEnd,
           directoryAtTheEnd, payloadEnded, carriers(nonce), asNobody("4", LOOPBACK.getHostAddress(), proxy, 1, 0), Files.exists(session),
           sinkThread);

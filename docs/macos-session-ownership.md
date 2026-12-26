@@ -69,6 +69,9 @@ effective UID, the same unique ID and all 64 bits. The KILL goes to the audit to
 which carries the latest pid version, so the kernel refuses it with `ESRCH` if the process exec'd or
 ended after the read. A refused token leaves the member to the next scan. Cleanup ends only when a
 scan finds no member apart from the sighted ones described below and none it could not decide.
+A scan that has found nobody lists again and looks at the processes that are new, until a listing shows none. A member can
+fork and end after it stood on the listing and before its look. Its child was born before it ended, so the child stands on
+the next listing. At the deadline with new processes left the end is unconfirmed.
 The owner remembers each verified member by pid and unique ID for as long as that owner lives.
 A sweep of an abandoned session that gives up drops its owner and this memory. The next sweep
 starts without it. Each scan also reads remembered pids that the listing omitted. A live remembered member whose
@@ -98,6 +101,11 @@ look.
 > `MacOsSessionCleanupEnforcementTest#setsidMembersThatContinueEachOtherInaLoopAreGoneOnceCloseReturns`,
 > `MacOsSessionCleanupEnforcementTest#setsidMemberStoppedFromInsideThePayloadIsGoneOnceCloseReturns`,
 > `MacOsSessionCleanupEnforcementTest#setsidMemberThatExecsItselfInaLoopIsGoneOnceCloseReturns`,
+> `MacOsSessionCleanupEnforcementTest#setsidChainWhoseLinksForkAndEndIsNotRunningOnceCloseReturnsAndIsNamedUnconfirmedOtherwise`,
+> `MacOsSessionReaperTest#memberThatForksAndEndsBetweenItsListingAndItsLookIsFoundThroughItsChild`,
+> `MacOsSessionReaperTest#linkThatReadsAsaLivingStrangerWhileItGoesAwayStillLeadsToItsChild`,
+> `MacOsSessionReaperTest#chainThatHopsAfterEveryListingUntilTheDeadlineIsNeverReportedAsEnded`,
+> `MacOsSessionReaperTest#strangerThatStartsDuringTheScanIsLookedAtOnceAndDoesNotKeepTheCleanupGoing`,
 > `MacOsSessionReaperTest#memberIsReadAgainInFullBeforeItsKillWhichGoesToItsLatestPidVersion`,
 > `MacOsSessionReaperTest#staleTokenAtTheKillLeavesTheMemberToTheNextScanWhichKillsItsLatestPidVersion`
 
@@ -142,8 +150,9 @@ its effective UID and unique ID may come from two processes that held the pid on
   The same pid under another effective UID with another unique ID is a process that reused the pid,
   and it ends as a silent mismatch.
 - The refusals read as follows. At the deadline "macOS session cleanup did not reach an empty session before its deadline",
-  then "signalled [pid=N]" for the members its last scan signalled, "found a stale token for [pid=N]", and the processes it
-  could not decide. With sightings alone, or after them, "macOS verified session process " and each one by pid and unique ID
+  then "signalled [pid=N]" for the members its last scan signalled, "found a stale token for [pid=N]", the processes it
+  could not decide, and "had no time to look at [pid=N]" for processes that were new at the deadline and may be strangers,
+  so the outcome's pids leave them out. With sightings alone, or after them, "macOS verified session process " and each one by pid and unique ID
   as "changed its effective uid from A to B" or "refused its KILL with errno=N". An undecided signature
   reads "changed its signature under a verified process identity", followed by "not sandboxed" or
   "first wrong bit=N" with a zero-based bit index. It names the version of the last look
@@ -301,12 +310,6 @@ scan as an empty tree and skipping children's TERM handlers.
 
 ## Claims with no test behind them
 
-- **A member that forks and exits faster than one membership check escapes cleanup silently.** One
-  check takes about 0.5 ms. Such a member is gone when the scan reads it, and its child was born
-  after the listing, so the scan finds no member and the close returns while the child runs. KILL
-  does not change this, and neither did the stop. A test would run a `setsid` chain that forks one child
-  and exits at once, stamp each process on one clock, and assert that none was stamped after the close
-  returned.
 - **Cleanup cohort timings.** A separate integrated probe on macOS 26.6.2 (25G83), Temurin 25.0.5,
   created exactly 350 or 1,000 live detached members while the observer JVM was stopped. Their root
   exited before the observer resumed, so retained-handle sampling could not supply those

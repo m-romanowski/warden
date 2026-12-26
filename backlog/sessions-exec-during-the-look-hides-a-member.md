@@ -34,7 +34,7 @@ that process runs on under its profile with its session record gone. This case h
 1. Measure in a guest: one process asks and never kills, another execs itself in a loop, a third ends while it is asked about.
    Count the wrong answers of each kind, "not sandboxed", a wrong bit and a process that reads as gone, how long they last, and whether
    the pid version is the same before and after. Try a large program and many arguments too.
-2. Do not end on the first scan that finds nobody. Ask every newer process that said no once more in another scan. It is a stranger when it
+2. A scan lists again until no process is new, but looks at each only once. Ask every newer process that said no once more. It is a stranger when it
    says no again with the same version, or has said no under several versions. Take the number from step 1. A program of the user that execs
    in a loop must not hold up a close.
 

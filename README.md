@@ -21,7 +21,7 @@ existing kernel. It does not virtualize one.
 What it does not hold, to know before you rely on it. [docs/limits.md](docs/limits.md) has the full list.
 
 - The payload runs as your user, on both systems. The rules hold it, not an account of its own.
-- On macOS a child that forks and exits very fast can outlive `close()`, still under its profile.
+- On macOS `close()` can miss a process that execs or ends as warden looks at it. It keeps its profile.
 - On macOS every program on the machine can use the session's proxy port while the session lives.
 - On Linux a Unix socket in a path you grant, `/run/docker.sock` for example, is a way out past the proxy.
 - A second hard link to a denied file reads it out, on both systems.

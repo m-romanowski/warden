@@ -12,7 +12,7 @@ checked: v5.0.0, feature/session-uid-4a@a486fdae
 ## Fact
 
 The plan of 6.0 and no task, the other `macos-session-accounts-*` files are its tasks. On macOS the payload runs as the
-launching user, and a process that forks quickly can outlive `close()`, see [limits.md](../docs/limits.md). In 6.0
+launching user, and a process can outlive `close()`, see [limits.md](../docs/limits.md). In 6.0
 each session runs under a hidden account of its own that is used once. **The work lies in the branch
 `feature/session-uid-4a`, which is not public yet. Whoever has it does `-branch-onto-release` and pushes the result.**
 

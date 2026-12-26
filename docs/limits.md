@@ -29,12 +29,14 @@ Read this before you call a session closed.
 
 **On macOS**
 
-- **A process can outlive `close()`.** warden finds the processes of a session by listing them. A member that forks a child
-  and exits faster than one look at it, about half a millisecond, can leave that child running, and the close returns
-  without a word. The child keeps its profile. The proxy's port is free again by then, and where a later proxy or program
-  takes that port, the child may reach it. A process that execs or ends while warden looks at it can
-  read as one that is not of the session. warden looks again at a process it has recognized once, and can miss one it has
-  not. A close that cannot confirm the end throws `SandboxEndUnconfirmedException`, and another `close()` looks again. On Linux the kernel ends every process of a session with its namespace.
+- **A process can outlive `close()`.** warden lists the processes of your user, looks at each and lists again until none
+  is new, so a child that is forked meanwhile is found. A process that execs or ends while warden looks at it can read as
+  one that is not of the session. warden looks again at a process it has recognized once, and can miss one it has not. A
+  missed process keeps its profile. The proxy's port is free again by then, and where a later proxy or program takes that
+  port, the process may reach it.
+- **A close can end without a confirmation.** It then throws `SandboxEndUnconfirmedException`, and another `close()` looks
+  again. A payload that forks without a pause can bring that about, and another program of your user that starts processes
+  without a pause may too. On Linux the kernel ends every process of a session with its namespace.
 - **The proxy's port is open to every program on the machine while the session lives**, of every user. It asks nobody who
   he is, so such a program reaches the hosts the session's rules allow, has your `NetworkAskHandler` asked and gets the
   answers of a [brokered upstream](#who-can-reach-a-brokered-upstream). On Linux the proxy is a Unix socket that only your
@@ -82,9 +84,10 @@ Read this before you call a session closed.
 > `refusesaDirectConnectionToAnotherLoopbackPortOrAnAddressOfThisMachineOffLoopback` for the refused connection,
 > `pinsNetworkBindToTheExactGivenPortWithNoAddressWildcard` for the port it may bind, as profile text,
 > `everyPeerAnswersaPayloadAsItDidWhenItsLabelHeldThreeNames` for tracing a child and the environment of the parent,
-> `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet` for System V. That a macOS child
-> outlives the close and reaches the port later, and that a payload on Linux reaches a listener outside through a granted
-> path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
+> `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet` for System V,
+> `setsidChainWhoseLinksForkAndEndIsNotRunningOnceCloseReturnsAndIsNamedUnconfirmedOtherwise` for a payload that forks
+> without a pause. That a macOS child outlives the close and reaches the port later, and that a payload on Linux reaches
+> a listener outside through a granted path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
 > That a child may signal its parent follows from the rules and is held by no test. Neither is the end of git, seen with
 > git 2.53 on Ubuntu 26.04.
 > No test holds what is said of Gradle and Maven, measured offline with Gradle 9.8.2 and Maven 3.10.0 on JDK 25, macOS 26.6
@@ -496,9 +499,9 @@ primitive nobody has found passes it, and so does a shape outside that alphabet 
 
 Each one is a behaviour a reader could reasonably assume is held. None is.
 
-- **That no process of a macOS session outlives its close.** It is not so, see
-  [above](#what-the-sandbox-does-not-hold) and
-  [macos-session-ownership.md](macos-session-ownership.md#claims-with-no-test-behind-them) for the measurement.
+- **That no process of a macOS session outlives its close.** One that execs or ends under
+  warden's look can, see [above](#what-the-sandbox-does-not-hold) and
+  [macos-session-ownership.md](macos-session-ownership.md#termination-and-recovery).
 - **That the payload cannot make any hard link on Linux.** Three Linux runs refused hard links
   from a read-denied file and a granted neighbour, both in the workspace and in another granted
   directory on the same mount. Linking the denied file succeeded outside the sandbox, and creating a
