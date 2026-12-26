@@ -10,6 +10,12 @@ Read this before you call a session closed.
 
 **On both systems**
 
+- **warden confines a program as a whole, and not one part of it from another.** The processes a program starts have the
+  same file grants as the program and may send it signals. So a question that a program asks inside its session, a coding
+  agent before it runs a command for example, is no boundary against that command. What has to hold belongs in the rules or is
+  decided outside the session. The systems differ in what else a child can do. On Linux it can connect to every port its
+  parent serves, and it can [answer a caller of the control plane](#a-bridged-control-plane-holds-a-bounded-number-of-callers-at-a-time)
+  in its parent's place. On macOS it cannot connect to that port, but it can read its parent's environment.
 - **The payload runs as your user.** A session has no account of its own. The files a payload makes belong to you, and
   nothing but the policy keeps it from what you may read. It is held against the payload and not against your other programs:
   one that runs as you outside the sandbox can interfere with a session.
@@ -63,6 +69,10 @@ Read this before you call a session closed.
 - **Every ended session leaves kernel memory that only a reboot frees**, about 125 KB and 45 inodes. The kernel keeps them
   when an AppArmor profile is removed. Ten thousand sessions cost more than 1 GB.
 
+> `macOsRefusesTheChildsConnectToThePortItsParentServesWithEperm` and
+> `linuxTodayLetsTheChildReadTheLineFromThePortItsParentServes` for the port a parent serves,
+> `payloadReachesTheControlSocketDirectly` for a payload that answers a caller itself,
+> `payloadReadsItsOwnSessionsProcesses` for the environment on macOS,
 > `payloadUnderTheSessionProfileIsRefusedTheExecOfaSetuidProgramWhileItsCopyWithoutTheBitRuns` for `/bin/ps`,
 > `anyClientThatReachesTheProxyGetsTheHooksAnswerWithoutTheKeyOfThePayload` for the open proxy,
 > `anotherSandboxedSessionCannotRepointThisSessionsDirectoryAtAnOutsideSocket` for the sockets on macOS,
@@ -72,6 +82,7 @@ Read this before you call a session closed.
 > `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet` for System V. That a macOS child
 > outlives the close and reaches the port later, and that a payload on Linux reaches a listener outside through a granted
 > path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
+> That a child may signal its parent follows from the rules and is held by no test.
 > No test holds what is said of Gradle and Maven, measured offline with Gradle 9.8.2 and Maven 3.10.0 on JDK 25, macOS 26.6
 > and Ubuntu 26.04.
 > No test holds the launchd jobs and the link made before the rename, both measured on macOS 26.6. No test holds the refused

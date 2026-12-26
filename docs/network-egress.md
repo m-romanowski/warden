@@ -17,7 +17,8 @@ proxy. On Linux the variables point at the in-sandbox bridge port rather than at
 host-side port. On macOS they name the proxy's loopback address, bracketed when the JVM prefers IPv6
 and that address is `::1`.
 
-**A direct TCP connection reaches nothing but the proxy, on both kernels.** A child that ignores the
+**A direct TCP connection leaves the session by nothing but the proxy, on both kernels.** On Linux it also
+reaches what the session itself serves on its own loopback. A child that ignores the
 proxy variables gets a refused connection to another IPv4 or IPv6 loopback port and to an address of
 this machine off loopback, while the proxy route answers it, and a listener on each address records
 nothing. **Unix sockets are open on Linux**, which this mechanism does not hold there. Nothing limits a

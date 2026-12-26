@@ -23,6 +23,8 @@ checked: v5.0.0
 - **Whether a program may restrict itself further with Landlock.** warden installs no seccomp filter, so
   `landlock_create_ruleset`, `landlock_add_rule` and `landlock_restrict_self` are open to a payload. An embedding
   application builds on that and *reported* it. No page promises it and no row would notice its loss.
+  The right for TCP connects does not cover MPTCP, and TCP Fast Open passes it on kernels without the fix of July 2026
+  (*reported* on the kernel's list, seen on 7.0.11).
 
 ## Where
 
@@ -36,6 +38,8 @@ checked: v5.0.0
    then one sentence.
 3. The maintainer decides whether Landlock inside a session is a promise, we recommend it. If it is, add a row: a
    payload restricts itself and is then refused a file that the rules grant, with a read before it as the control.
+   Promise that the three calls are open and not what the kernel holds by them. Measure MPTCP and TCP Fast Open on Ubuntu
+   26.04 before a page recommends the right for ports.
 
 ## Done when
 

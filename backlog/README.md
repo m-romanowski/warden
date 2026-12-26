@@ -25,9 +25,10 @@ whether its fact is measured or read.
 5. [macos-payload-listens-on-no-port-of-its-own](macos-payload-listens-on-no-port-of-its-own.md): Gradle and tests with a local server run on a Mac
 6. [macos-jvm-payload-needs-ipv4-option](macos-jvm-payload-needs-ipv4-option.md): a JVM reaches the network on a Mac as it is
 7. [macos-directories-above-the-profiles-own-grants](macos-directories-above-the-profiles-own-grants.md): programs that fail or slow down without a word
-8. [build-release-has-no-dependency-metadata](build-release-has-no-dependency-metadata.md): every caller meets it on the first day
-9. [macos-rows-never-ran-with-sip-on](macos-rows-never-ran-with-sip-on.md): the Macs of users have it on
-10. [tests-macos-egress-rows-depend-on-the-state-of-the-guest](tests-macos-egress-rows-depend-on-the-state-of-the-guest.md): a red gate has to mean something
+8. [linux-payload-can-take-a-caller-of-the-control-plane](linux-payload-can-take-a-caller-of-the-control-plane.md): a grant that nobody seems to need
+9. [build-release-has-no-dependency-metadata](build-release-has-no-dependency-metadata.md): every caller meets it on the first day
+10. [macos-rows-never-ran-with-sip-on](macos-rows-never-ran-with-sip-on.md): the Macs of users have it on
+11. [tests-macos-egress-rows-depend-on-the-state-of-the-guest](tests-macos-egress-rows-depend-on-the-state-of-the-guest.md): a red gate has to mean something
 
 A task joins or leaves this list together with its `target`, the build compares both. `6.0` holds the session accounts on macOS.
 
