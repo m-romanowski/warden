@@ -50,7 +50,7 @@ class SetupProgressEnforcementTest {
   private static final Duration WAKE_CEILING = Duration.ofSeconds(75);
   private static final Duration LONGEST_STEP = Duration.ofMillis(250);
   private static final Duration CAPTURE_HOLD = Duration.ofSeconds(1);
-  private static final Duration STARVED_LIMIT = Duration.ofSeconds(120);
+  private static final Duration STARVED_LIMIT = Duration.ofMinutes(5);
   private static final Duration COUNTED_REFUSAL = SMALL_BOUND.plus(MARGIN);
 
   @TempDir

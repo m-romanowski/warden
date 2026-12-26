@@ -60,9 +60,16 @@ static int node_shape(void) {
       if (write(master, line, strlen(line)) != (ssize_t)strlen(line)) break;
       sent = 1;
     }
-    if (strstr(combined, "OWN_PTY_GOT:FAKE-OWN-PTY")) got = 1;
     if (waitpid(child, &status, WNOHANG) == child) { ended = 1; break; }
   }
+  struct pollfd rest = {master, POLLIN, 0};
+  while (ended && used < sizeof(combined) - 1 && poll(&rest, 1, 100) > 0) {
+    ssize_t count = read(master, combined + used, sizeof(combined) - used - 1);
+    if (count <= 0) break;
+    used += count;
+    combined[used] = 0;
+  }
+  if (strstr(combined, "OWN_PTY_GOT:FAKE-OWN-PTY")) got = 1;
   close(master);
   if (!ended && waitpid(child, &status, 0) != child) return failure("waitpid");
   printf("%s\nPTY_CHILD_STATUS=%d\n", combined, status);
