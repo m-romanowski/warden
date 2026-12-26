@@ -31,6 +31,8 @@ whether its fact is measured or read.
 11. [macos-rows-never-ran-with-sip-on](macos-rows-never-ran-with-sip-on.md): the Macs of users have it on
 12. [tests-macos-egress-rows-depend-on-the-state-of-the-guest](tests-macos-egress-rows-depend-on-the-state-of-the-guest.md): a red gate has to mean something
 
+13. [tests-guest-kernel-tools-are-not-all-provisioned](tests-guest-kernel-tools-are-not-all-provisioned.md): a fresh guest needs every required payload
+
 A task joins or leaves this list together with its `target`, the build compares both. `6.0` holds the session accounts on macOS.
 
 ## Write a task

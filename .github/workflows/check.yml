@@ -60,17 +60,44 @@ jobs:
             exit 1
           fi
 
-      - name: Install bwrap, socat, and AppArmor tooling
+      - name: Install the Linux kernel test tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap socat apparmor-utils
+          sudo apt-get install -y bubblewrap socat apparmor-utils fuse-overlayfs fuse3 tmux
           bwrap --version
           socat -V | head -n 1
+          fuse-overlayfs --version
+          /usr/bin/fusermount3 --version
+          tmux -V
+
+      - name: Install the Linux terminal applications
+        if: runner.os == 'Linux'
+        run: |
+          applications="$RUNNER_TEMP/warden-terminal-applications"
+          mkdir -p "$applications/opencode" "$applications/claude"
+          cd "$applications"
+          curl -fsSL --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-x64.tar.gz
+          echo "51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff  opencode.tar.gz" | sha256sum -c -
+          tar -xzf opencode.tar.gz -C opencode
+          curl -fsSL --retry 3 -o claude.tgz https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.337.tgz
+          echo "59c7bf0000cf552b17e2dc55b1bb5a8d0f1d1e0a94668e493fa0ec913f750541c432c9f394ee28a1d64c5e973cb2496531f21d8fab37b1de8294643a79b9ce02  claude.tgz" | sha512sum -c -
+          tar -xzf claude.tgz -C claude --strip-components=1
+          rm opencode.tar.gz claude.tgz
+          opencode/opencode --version
+          claude/claude --version
+          echo "$applications/opencode" >> "$GITHUB_PATH"
+          echo "$applications/claude" >> "$GITHUB_PATH"
 
       - name: Create the AppArmor policy directory and its sudo grant
         if: runner.os == 'Linux'
         run: sudo ./scripts/install-apparmor-policy.sh "$(whoami)"
+
+      - name: Install the macOS kernel test tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install tmux
+          tmux -V
 
       - name: Cache the macOS test payloads
         if: runner.os == 'macOS'
@@ -93,7 +120,7 @@ jobs:
       - name: ./gradlew check
         env:
           WARDEN_GATE_NATIVE: "1"
-        run: ./gradlew check
+        run: ./gradlew check --continue
 
       # The own-address row needs addresses, routes and a network namespace that check does not set up, so
       # its gate runs here, with its setup in namespaces of its own, before the verdict reads its report.

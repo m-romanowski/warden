@@ -22,6 +22,69 @@ On CI the runner is a GitHub-hosted image, a fresh VM per job, so `WARDEN_GATE_N
 runner the subject and no guest is involved. That is the only native case. A self-hosted runner can be
 a persistent machine, and a Linux development host is a development machine, so the gate refuses both.
 
+## The machine of the check
+
+The check runs every kernel class admitted by its platform. The workflow installs the missing prerequisites before the gate.
+The runner image supplies the other tools. Guest provisioning does not supply every entry below.
+
+| system | required by the rows | supplied by the check |
+| --- | --- | --- |
+| both | JDK 25, a C compiler, Python 3, Perl, POSIX tools, bash, Vim and less | Temurin setup, the runner image and macOS Command Line Tools |
+| both | tmux | apt on Linux and Homebrew on macOS |
+| Linux | bubblewrap, socat, AppArmor tooling and the policy helper, passwordless sudo | apt packages and the policy helper install step |
+| Linux | Node, wget and iproute2 | the runner image |
+| Linux | FUSE 3 and fuse-overlayfs in /usr/local/bin or /usr/bin | apt fuse3 and fuse-overlayfs |
+| Linux | OpenCode 2.4.5 | the release archive, unpacked after its SHA-256 was checked |
+| Linux | Claude Code 2.1.337 | the archive of its Linux package in the npm registry, unpacked after its SHA-512 was checked, no install script runs |
+| macOS | sandbox-exec, netstat, scutil, log, security, sudo, git and git-credential-osxkeychain | the image and Command Line Tools |
+| macOS | /opt/homebrew/bin/python3, /opt/homebrew/bin/node and wget | the runner image |
+| macOS | pinned Python 3.15, Node 24, Go, Bun, OpenCode, Rust and the native payload probes | scripts/provision-macos-test-payloads.sh |
+
+The workflow puts both Linux applications on `PATH` and runs each with `--version` before the gate, without a login or
+configuration. It sets no `WARDEN_TEST_` variable, because the unit rows of `TestProcesses` refuse a program that would inherit one.
+A session gets the single executable of OpenCode and the directory of Claude Code as a read-only mount.
+
+The provisioning of the guests does not install every program of this table, see the backlog task
+`tests-guest-kernel-tools-are-not-all-provisioned`. Look for them before a local gate.
+Interactive shells beyond the system shells, such as fish, are optional rows and report an assumption when absent.
+
+The two starved setup rows use one busy process per processor beside the SCHED_IDLE launcher and hold it for one second
+once capture begins. A completed measurement must show counted-ms below wall-ms. The stalled refusal keeps its wall-time
+lower bound and has an upper bound of 15 seconds of counted time. Before applying starvation each row measures three runs
+of the same probe unstarved. The launcher reports its all-thread CPU ticks from /proc/<pid>/stat at capture start and outcome.
+The watchdog reads those counters before ending a probe without an outcome. Only a sampled probe with no decision or payload,
+no earlier wrong result, and less CPU time than the least successful unstarved control ends as an assumption with both times.
+Enough CPU with no outcome, a wrong outcome, and a refusal beyond the counted bound remain red.
+
+The DNS row installs a resolver file for a fresh .invalid zone with passwordless sudo, pointing only at its loopback UDP
+fixture. It removes that file and ends the fixture on every exit. The control must actually resolve a name through that
+fixture before either sandbox is launched. The sandbox names are fresh and have never been queried by the control.
+The row prints matching /private/etc/hosts lines, local interface addresses, the returned IPv4 addresses and the fixture
+queries. A hosts-file answer or the system's answer for its own .local name does not establish a network lookup.
+Resolving a fixture-only name or sending its query under either profile is red.
+
+An outside control that cannot demonstrate the operation ends its row as an assumption with the missing prerequisite and
+its measured output. It does so before a sandbox refusal could be excused. The trust-service rows require an outside
+certificate-metadata fetch. A trust evaluation alone is insufficient. Their sandbox fetch, sender and unnamed-certificate
+assertions remain required when the control works. The static service-grant row still executes on every Mac.
+The socket-table row first fills the table outside the sandbox. A machine file limit reached before the socket ceiling
+makes that measurement unavailable. When the ceiling is reached, the exhausted allocation and bounded listener query
+remain required. Other cases of the class still execute.
+
+The relocation controls intentionally retain unconfirmed sessions for their JVM's lifetime. Each such launch uses one
+proxy connection and the minimum proxy thread pool through SandboxLimits. With the defaults eight of them would spend the
+whole budget of a JVM that may open 10240 files, and every later launch in the gate would be refused. The set-uid embedded-start control also uses small limits because it accepts a named close failure and does not
+retry the close after ending its driver. The release-scan census rows also use small limits because their cleanup logs
+a close failure and ends native processes without retrying the close. Other teardown controls confirm a later close or
+keep their abandoned session in a child JVM that ends.
+
+The Git TLS comparison accepts the two forms in which the keychain helper fails, fatal with status 128 and unprefixed
+with status 1. Both must say failed to get: -50.
+
+The embedded-terminal backend waits for the Java resume acknowledgement within its existing deadline after observing
+both continued processes. The acknowledgement is published after the public resume call returns, so a payload event can
+precede it.
+
 ## Prerequisites
 
 A host for the local gate needs an Apple Silicon Mac, because the macOS guest runs on
