@@ -45,6 +45,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
   private static final String SYMLINKED_TLS_ROOT_STORE = "/etc/ssl/cert.pem";
   private static final String SYMLINKED_SYSTEM_CONFIGURATION = "/etc";
   private static final String STAT_EXECUTABLE = "/usr/bin/stat";
+  private static final String RESOLVE_EXECUTABLE = "/bin/realpath";
   private static final String SHELL_EXECUTABLE = "/bin/sh";
   private static final String MOVE_EXECUTABLE = "/bin/mv";
   private static final String MAKE_DIRECTORY_EXECUTABLE = "/bin/mkdir";
@@ -54,6 +55,7 @@ class SeatbeltProfileGeneratorEnforcementTest {
   private static final int TLS_HANDSHAKE_STARTED_EXIT_CODE = 35;
   private static final String DEVICE_DIRECTORY = "/dev";
   private static final String DEVICE_WHOSE_OWN_MODE_REFUSES_NOBODY = "/dev/autofs_nowait";
+  private static final String BLOCK_DEVICE = "/dev/disk0";
   private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(10);
   private static final String TERMINAL_PROBE_SOURCE =
       """
@@ -1241,7 +1243,39 @@ class SeatbeltProfileGeneratorEnforcementTest {
   }
 
   @Test
-  void headlessBootstrapRefusesResolvingTerminalNamesListingDevicesAndReadingOtherDevices(
+  void payloadResolvesThePathOfaDeviceTheBootstrapReads(@TempDir Path tempDirParameter) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+    List<FilesystemRule> rules = List.of(allowRule(RulePath.literal(RESOLVE_EXECUTABLE)));
+
+    SandboxExecResult resolved = runSandboxed(tempDir, rules, RESOLVE_EXECUTABLE, "/dev/random", "/dev/urandom", "/dev/null");
+
+    assertThat(resolved.output()
+        .lines())
+        .containsExactly("/dev/random", "/dev/urandom", "/dev/null");
+    assertThat(resolved)
+        .matches(outcome -> outcome.exitCode() == 0);
+  }
+
+  @Test
+  void denyOfTheCallerOverTheDeviceDirectoryTakesItsMetadataBack(@TempDir Path tempDirParameter) throws IOException {
+    Path tempDir = tempDirParameter.toRealPath();
+
+    SandboxExecResult described = runSandboxed(tempDir, List.of(), STAT_EXECUTABLE, "-f", "%N", DEVICE_DIRECTORY);
+    SandboxExecResult denied = runSandboxed(
+        tempDir, List.of(denyRule(RulePath.literal(DEVICE_DIRECTORY))), STAT_EXECUTABLE, "-f", "%N", DEVICE_DIRECTORY
+    );
+
+    assertThat(described.output()
+        .lines())
+        .containsExactly(DEVICE_DIRECTORY);
+    assertThat(denied.output())
+        .contains("Operation not permitted");
+    assertThat(denied)
+        .matches(outcome -> outcome.exitCode() != 0);
+  }
+
+  @Test
+  void headlessBootstrapNamesTheDevicesAndRefusesTheirMetadataTerminalNamesAndReadingOthers(
       @TempDir Path tempDirParameter
   ) throws IOException {
     Path tempDir = tempDirParameter.toRealPath();
@@ -1254,13 +1288,24 @@ class SeatbeltProfileGeneratorEnforcementTest {
 
     SandboxExecResult named = runSandboxedOnTerminal(tempDir, rules, probe.toString());
     SandboxExecResult listed = runSandboxed(tempDir, rules, LIST_EXECUTABLE, DEVICE_DIRECTORY);
+    SandboxExecResult described = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "-ld", DEVICE_WHOSE_OWN_MODE_REFUSES_NOBODY);
+    SandboxExecResult blockDevice = runSandboxed(tempDir, rules, LIST_EXECUTABLE, "-ld", BLOCK_DEVICE);
     SandboxExecResult worldReadableDevice = runSandboxed(
         tempDir, rules, BYTE_COUNT_EXECUTABLE, "-c", DEVICE_WHOSE_OWN_MODE_REFUSES_NOBODY
     );
 
     assertThat(named.output())
         .contains("terminalName=none");
-    assertThat(listed.output())
+    assertThat(listed.output()
+        .lines())
+        .contains("autofs_nowait");
+    assertThat(described)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(described.output())
+        .contains("Operation not permitted");
+    assertThat(blockDevice)
+        .matches(outcome -> outcome.exitCode() != 0);
+    assertThat(blockDevice.output())
         .contains("Operation not permitted");
     assertThat(worldReadableDevice)
         .matches(outcome -> outcome.exitCode() != 0);

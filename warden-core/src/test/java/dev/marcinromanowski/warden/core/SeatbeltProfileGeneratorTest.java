@@ -285,7 +285,7 @@ class SeatbeltProfileGeneratorTest {
 
     assertThat(profile)
         .contains("(allow file-read-metadata (literal \"/var\") (literal \"/tmp\") (literal \"/etc\")"
-            + " (literal \"/private/var/select/sh\"))");
+            + " (literal \"/dev\") (literal \"/private/var/select/sh\"))");
     assertThat(profile.lines()
         .filter(line -> line.contains("/private/var/select")))
         .hasSize(1);
@@ -299,7 +299,8 @@ class SeatbeltProfileGeneratorTest {
 
     assertThat(profile)
         .contains("(allow file-read-data (literal \"/\") (literal \"/dev\"))")
-        .contains(denyClause("file-read-data", "/dev"));
+        .contains(denyClause("file-read-data", "/dev"))
+        .contains(denyClause("file-read-metadata", "/dev"));
   }
 
   @Test

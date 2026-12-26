@@ -2,7 +2,7 @@
 (deny default)
 
 (allow file-read-data (literal "/") (literal "/dev"))
-(allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc") (literal "/private/var/select/sh"))
+(allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc") (literal "/dev") (literal "/private/var/select/sh"))
 (allow file-read* (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System/Library") (subpath "/private/var/db/dyld") (subpath "/private/etc/ssl") (literal "/private/etc/hosts") (literal "/private/etc/localtime") (literal "/private/etc/services") (literal "/private/etc/protocols") (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/random"))
 (allow file-read* file-write* (literal "/dev/null"))
 (allow process-fork)

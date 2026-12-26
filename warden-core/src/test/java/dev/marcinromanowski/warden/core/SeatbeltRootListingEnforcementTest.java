@@ -69,7 +69,7 @@ class SeatbeltRootListingEnforcementTest {
     Path base = raw.toRealPath();
     SandboxExecResult outside = TestProcesses.run(List.of("/usr/bin/perl", "-e", STATS_EACH_ENTRY));
     String inside = insideTheWorkspace(base, "/usr/bin/perl", "-e", STATS_EACH_ENTRY);
-    Set<String> addressed = new TreeSet<>(Set.of(".", "..", "bin", "etc", "tmp", "var"));
+    Set<String> addressed = new TreeSet<>(Set.of(".", "..", "bin", "dev", "etc", "tmp", "var"));
     addressed.add(base.getName(0)
         .toString());
 

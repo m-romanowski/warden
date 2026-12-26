@@ -42,7 +42,7 @@ final class SeatbeltProfileGenerator {
   private static final String BOOTSTRAP_ALLOWANCES =
       """
       (allow file-read-data (literal "/") (literal "/dev"))
-      (allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc") (literal "/private/var/select/sh"))
+      (allow file-read-metadata (literal "/var") (literal "/tmp") (literal "/etc") (literal "/dev") (literal "/private/var/select/sh"))
       (allow file-read* (subpath "/bin") \
       (subpath "/usr/bin") (subpath "/usr/lib") \
       (subpath "/usr/share") (subpath "/System/Library") (subpath "/private/var/db/dyld") \

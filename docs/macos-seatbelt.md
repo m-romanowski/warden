@@ -166,8 +166,8 @@ spellings the caller wrote, because a derived basename is a name they never chos
 > `freezesTheBasenameTheCallerWroteAndNoOther`
 
 Listing `/` returns every name that is listed outside the sandbox, hidden entries included, 23 on
-macOS 26.6.2 with SIP disabled. Stat was refused for 16 of those 23 names.
-`/var`, `/tmp`, `/etc`, `/bin`, `/private`, `.` and `..` could be stat’ed. `/private` was on the
+macOS 26.6.2 with SIP disabled. Stat was refused for 15 of those 23 names.
+`/var`, `/tmp`, `/etc`, `/dev`, `/bin`, `/private`, `.` and `..` could be stat’ed. `/private` was on the
 workspace ancestry, so another workspace can expose another top directory. `/usr` and `/System`
 could not be stat’ed. Entries below the read trees were not measured. `cd /`, `pwd -P`, `ls .`
 there and `ls /` succeeded, while `ls /Library` was refused.
@@ -224,9 +224,9 @@ and an allow outranks the default. An operation among those stays granted until 
 it by name. The next section is about the one that reads other processes. Each grant below exists
 because something ordinary fails without it, and is as narrow as that need.
 
-- **`/` and `/dev` carry data-read alone.** With metadata alone every launch aborts before `main`,
-  and with neither nothing runs. `/` gains metadata as the topmost directory above any ordinary
-  allow, see the directories above a grant. `/dev/null` keeps read and write in every terminal mode.
+- **`/` carries data-read alone and `/dev` data-read and metadata.** With metadata alone on `/` every
+  launch aborts before `main`, and with neither nothing runs. A launch does not need `/dev` to start.
+  `/` gains metadata as the topmost directory above any ordinary allow, see the directories above a grant. `/dev/null` keeps read and write in every terminal mode.
   NONE without the own-PTY option has no terminal-device grants, including metadata and ioctl.
   INHERIT and EMBEDDED grant `/dev/tty` and the exact devices behind the launch's descriptors
   0–2. They do not grant access to every terminal by a device-name regex. Changing terminal modes
@@ -258,7 +258,12 @@ because something ordinary fails without it, and is as narrow as that need.
   grant at its name reaches nothing an open is checked against, and the network clauses refuse the
   queries it would serve.
 - **`/dev` is the entry and not the subtree.** A subtree grant hands out every device node this user's
-  file permissions already allow, which takes the sandbox out as the second gate on that set.
+  file permissions already allow, which takes the sandbox out as the second gate on that set. A payload
+  learns the names in `/dev` and the metadata of `/dev` itself. Of the devices it learns the metadata of
+  those it may read: null, zero, random, urandom and the terminal of its launch.
+- **`/dev` carries metadata for the JDK.** The JDK resolves `/dev/random` before it opens it. Where the
+  `lstat` of `/dev` is refused it falls back to a generator of its own without a word, and the first
+  random number of a JVM took 8 s.
 - **`/dev/null` is read and write**, because with read alone both shell redirections to it fail. The
   zero, random and urandom devices keep read alone. Forking is granted outright, and reading every
   sysctl is granted apart from what the next section denies. Signalling and Mach services have a
@@ -269,7 +274,10 @@ because something ordinary fails without it, and is as narrow as that need.
   `hid-control` as well, which the generated profile never names. The pending kernel checks and
   the option's exposure to later terminals are listed in the verification handoff.
 
-> `headlessBootstrapRefusesResolvingTerminalNamesListingDevicesAndReadingOtherDevices`,
+> `headlessBootstrapNamesTheDevicesAndRefusesTheirMetadataTerminalNamesAndReadingOthers`,
+> `payloadResolvesThePathOfaDeviceTheBootstrapReads`,
+> `denyOfTheCallerOverTheDeviceDirectoryTakesItsMetadataBack`,
+> `JvmRandomSourceEnforcementTest.jvmPayloadDrawsItsRandomNumbersFromTheOperatingSystem`,
 > `theEtcSymlinkEntryIsWhatOpensTheTrustStoreEveryTlsClientCompilesIn`,
 > `grantingTheSymlinkEntryDoesNotReachWhatItPointsAt`,
 > `refusesRunningWhatNoRuleGrantsExecuteOnOutsideTheTreesTheBootstrapReads`,
@@ -1878,7 +1886,7 @@ Node directly with its log outside filesystem grants.
 - **That Java takes its temporary directory from `TMPDIR`.** The temporary-directory case hands Java
   the property as well, so the variable alone is never tried. A test would run Java with the
   variable only.
-- **Data-read alone on `/` and `/dev` being the narrowest start.** A test would launch with each
+- **Data-read alone on `/` being the narrowest start.** A test would launch with each
   narrower grant and assert the abort before `main`.
 - **The plain-string form's backslash handling**, which is why it is not used. Only the refusal of
   the double quote is held.
