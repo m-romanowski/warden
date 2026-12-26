@@ -53,6 +53,24 @@ class BacklogTasksTest {
   }
 
   @Test
+  fun `the readme lists every task of a release it orders, and no other`() {
+    val pages = System.getProperty("fixture.backlog.pages")
+        .split(File.pathSeparator)
+        .map { path -> File(path) }
+    val readme = pages.single { page -> page.name == "README.md" }.readText()
+    val listed = Regex("""\n## Release (\S+)\n(.*?)(?=\n## )""", RegexOption.DOT_MATCHES_ALL).findAll(readme)
+        .associate { section ->
+          section.groupValues[1] to Regex("""\n\d+\. \[($taskName)]\(""").findAll(section.value).map { entry -> entry.groupValues[1] }.toSet()
+        }
+    val tagged = pages.filterNot { page -> page.name in pagesThatAreNoTask }
+        .groupBy({ task -> Regex("""\ntarget: (\S+)\n""").find(task.readText())?.groupValues?.get(1) }, { task -> task.nameWithoutExtension })
+
+    assertThat(listed)
+        .isNotEmpty()
+        .allSatisfy { release, tasks -> assertThat(tasks).containsExactlyInAnyOrderElementsOf(tagged[release].orEmpty()) }
+  }
+
+  @Test
   fun `reports a missing field, a value that is not allowed, a name of another area, a needed task that is gone and a long file`(
       @TempDir directory: File,
   ) {

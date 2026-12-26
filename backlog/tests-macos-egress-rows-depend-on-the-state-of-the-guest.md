@@ -2,7 +2,7 @@
 title: three macOS egress rows turn red by the state of the guest and not by warden
 area: tests
 kind: test
-target: next
+target: 5.1
 breaking: no
 size: S
 needs: []

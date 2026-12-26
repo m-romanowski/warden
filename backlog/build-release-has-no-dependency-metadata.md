@@ -2,7 +2,7 @@
 title: a release has no dependency metadata, so every caller lists warden's dependencies by hand
 area: build
 kind: gap
-target: next
+target: 5.1
 breaking: no
 size: S
 needs: []

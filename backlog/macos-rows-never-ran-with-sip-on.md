@@ -2,7 +2,7 @@
 title: no kernel row on macOS is known to have run with System Integrity Protection on, as the Macs of users have it
 area: macos
 kind: test
-target: next
+target: 5.1
 breaking: no
 size: M
 needs: []

@@ -2,7 +2,7 @@
 title: on macOS a payload cannot listen on a loopback port of its own and connect to it
 area: macos
 kind: limit
-target: next
+target: 5.1
 breaking: no
 size: L
 needs: [macos-what-build-tools-need-on-loopback]

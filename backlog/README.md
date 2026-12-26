@@ -8,10 +8,28 @@ not a task here would lift it.
 ## Find a task
 
 ```
-grep -l '^target: 6.0' backlog/*.md          # the scope of a release
+grep -l '^target: 5.1' backlog/*.md          # the scope of a release
 grep -l '^area: linux' backlog/*.md          # one area
 grep -L '^needs: \[\]' backlog/*-*.md        # what waits for another task
 ```
+
+## Release 5.1
+
+What comes first after 5.0.0, in this order. Faults that lose a session or its end stand before what a program cannot do. Each task says
+whether its fact is measured or read.
+
+1. [sessions-exec-during-the-look-hides-a-member](sessions-exec-during-the-look-hides-a-member.md): the end of a session has to be sure
+2. [linux-egress-relay-ends-after-one-failed-fork](linux-egress-relay-ends-after-one-failed-fork.md): a session loses its network for good
+3. [api-launch-lost-when-a-thread-cannot-start](api-launch-lost-when-a-thread-cannot-start.md): a running payload can be lost
+4. [macos-what-build-tools-need-on-loopback](macos-what-build-tools-need-on-loopback.md): says what the next one has to meet
+5. [macos-payload-listens-on-no-port-of-its-own](macos-payload-listens-on-no-port-of-its-own.md): Gradle and tests with a local server run on a Mac
+6. [macos-jvm-payload-needs-ipv4-option](macos-jvm-payload-needs-ipv4-option.md): a JVM reaches the network on a Mac as it is
+7. [macos-directories-above-the-profiles-own-grants](macos-directories-above-the-profiles-own-grants.md): programs that fail or slow down without a word
+8. [build-release-has-no-dependency-metadata](build-release-has-no-dependency-metadata.md): every caller meets it on the first day
+9. [macos-rows-never-ran-with-sip-on](macos-rows-never-ran-with-sip-on.md): the Macs of users have it on
+10. [tests-macos-egress-rows-depend-on-the-state-of-the-guest](tests-macos-egress-rows-depend-on-the-state-of-the-guest.md): a red gate has to mean something
+
+A task joins or leaves this list together with its `target`, the build compares both. `6.0` holds the session accounts on macOS.
 
 ## Write a task
 
@@ -24,7 +42,7 @@ Look first whether a file has the same cause. If so, extend it. Two files with o
 | `title` | one line that says what is wrong or missing, not what to do |
 | `area` | `api` `rules` `egress` `broker` `sessions` `terminal` `linux` `macos` `build` `tests` `docs` |
 | `kind` | `bug` it does something else than it says, a wrong page too, `gap` something is missing, `limit` a known limit that could be lifted, `test` a claim or a row that does not hold what it should, `cleanup` nothing a user sees, `question` it has to be found out first |
-| `target` | the release it belongs to, such as `6.0`, `next` for a candidate of the release after the present one, no promise, or `later` |
+| `target` | the release it belongs to, such as `5.1` or `6.0`, `next` for a candidate that has no release yet, no promise, or `later` |
 | `breaking` | `yes` when a caller has to change something. A new component of a public record with the present constructor kept is `no`. The task then says that a record pattern of a caller has to be changed and that the release notes name it |
 | `size` | `S` up to a day, `M` some days, `L` more, split it if that is possible |
 | `needs` | every task that has to come first, `[]` for none, never in a circle |

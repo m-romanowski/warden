@@ -2,7 +2,7 @@
 title: a thread that cannot be started loses a running payload, a kill or a helper process
 area: api
 kind: bug
-target: next
+target: 5.1
 breaking: no
 size: M
 needs: []

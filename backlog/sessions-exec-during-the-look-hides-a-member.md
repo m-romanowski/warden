@@ -2,7 +2,7 @@
 title: a macOS process that execs while warden looks at it can be taken for a stranger
 area: sessions
 kind: bug
-target: next
+target: 5.1
 breaking: no
 size: M
 needs: []

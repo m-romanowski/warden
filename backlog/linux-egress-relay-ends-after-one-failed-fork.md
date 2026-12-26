@@ -2,7 +2,7 @@
 title: on Linux a session loses all egress for good when the relay cannot fork once
 area: linux
 kind: bug
-target: next
+target: 5.1
 breaking: no
 size: M
 needs: []

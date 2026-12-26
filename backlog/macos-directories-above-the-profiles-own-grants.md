@@ -2,7 +2,7 @@
 title: a macOS payload cannot resolve a path below a directory that the profile itself opens
 area: macos
 kind: question
-target: next
+target: 5.1
 breaking: no
 size: S
 needs: []
@@ -16,7 +16,8 @@ and Java's `getCanonicalFile` work. *Read* in the code: the grants of the profil
 `/System/Library`, `/private/etc/ssl` and others) do not go through that step.
 Without a rule of the caller below them, `/usr` and `/System` refuse their metadata, *measured* on macOS 26.6 and held by
 `SeatbeltRootListingEnforcementTest.refusesStatOfEveryRootEntryButTheNamesTheProfileAddresses`. By the code `/private` and
-`/private/etc` do the same. A program that resolves a path there should fail or take a detour. That was not measured.
+`/private/etc` do the same. A program that resolves a path there should fail or take a detour. That was not measured. A launch without any allow of the
+caller has no metadata of `/` either, and there `realpath` failed on every first path, *measured* on macOS 26.6.
 
 What a detour can cost was *measured* with JDK 25 on `/dev`, which the profile names for this reason: without the metadata of
 `/dev` the JDK could not resolve `/dev/random`, fell back to a generator of its own without a word, and the first random

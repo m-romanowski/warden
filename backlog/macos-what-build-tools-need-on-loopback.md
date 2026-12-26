@@ -2,7 +2,7 @@
 title: Gradle does not run in a macOS session, and it is not known which other tools with local sockets fail there
 area: macos
 kind: question
-target: next
+target: 5.1
 breaking: no
 size: M
 needs: []

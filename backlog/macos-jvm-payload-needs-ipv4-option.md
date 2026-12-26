@@ -2,7 +2,7 @@
 title: a JVM payload reaches no host on macOS unless it is told to prefer IPv4
 area: macos
 kind: limit
-target: next
+target: 5.1
 breaking: no
 size: M
 needs: []
