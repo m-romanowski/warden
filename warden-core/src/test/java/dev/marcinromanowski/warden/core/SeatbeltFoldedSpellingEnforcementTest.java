@@ -21,6 +21,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 @KernelTest
@@ -99,6 +100,30 @@ class SeatbeltFoldedSpellingEnforcementTest {
       softly.assertThat(contentAt(deny.fileIn(places.get(index), spelling.inTheRule())))
           .isEmpty();
     }
+    softly.assertAll();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(FoldedSpelling.class)
+  void plainFileIsNotMadeAtaFreeDeniedNameInAnotherSpelling(FoldedSpelling spelling, @TempDir Path raw) throws IOException {
+    Path workspace = workspaceIn(raw, spelling);
+    Path covered = workspace.resolve(spelling.atTheFile());
+    Path neighbour = workspace.resolve("free-" + spelling.atTheFile());
+    FilesystemRule deny = FilesystemRule.deny(RulePath.glob("**/" + RulePath.quote(spelling.inTheRule())),
+        "changed outside the sandbox alone", AccessKind.WRITE);
+
+    Map<String, DirectCallOutcome> outcomes = made(workspace, List.of(deny), List.of(
+        DirectCall.write("covered", covered),
+        DirectCall.write("neighbour", neighbour)
+    ));
+
+    SoftAssertions softly = new SoftAssertions();
+    ProfileRefusals.refused(softly, outcomes.get("covered"));
+    softly.assertThat(workspace.resolve(spelling.inTheRule()))
+        .doesNotExist();
+    succeeded(softly, outcomes, "neighbour");
+    softly.assertThat(contentAt(workspace.resolve("free-" + spelling.inTheRule())))
+        .isEqualTo(WRITTEN);
     softly.assertAll();
   }
 
