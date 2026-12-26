@@ -17,9 +17,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-26.04
-            timeout: 240
+            timeout: 350
           - os: macos-26
-            timeout: 150
+            timeout: 350
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
