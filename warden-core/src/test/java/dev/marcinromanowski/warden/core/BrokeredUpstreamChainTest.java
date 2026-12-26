@@ -904,21 +904,27 @@ class BrokeredUpstreamChainTest {
           });
       return answer;
     });
+    CountDownLatch headReached = new CountDownLatch(1);
+    CountDownLatch uploadDecides = new CountDownLatch(1);
     BrokeredChain chain = chain(BrokeredChainSettings.of(List.of(upstream(hook)
             .withRequestBodyLimit(1024)))
         .withSockets()
-        .withDecisionPause(state -> pauseFor(switch (state) {
-          case HEAD -> 100;
-          case TOO_LARGE -> 300;
-          case DONE -> 600;
-          default -> 0;
-        })));
+        .withDecisionPause(state -> {
+          if (state == BrokeredState.HEAD) {
+            headReached.countDown();
+            awaitQuietly(uploadDecides);
+          } else if (state == BrokeredState.TOO_LARGE) {
+            uploadDecides.countDown();
+            pauseFor(300);
+          }
+        }));
 
     int answered;
     try (Socket socket = chain.socket()) {
       BrokeredChain.write(socket, "POST http://" + SENTINEL + "/v1/responses HTTP/1.1\r\nHost: " + SENTINEL
           + "\r\nTransfer-Encoding: chunked\r\n\r\n3e8\r\n" + "x".repeat(1000) + "\r\n");
-      Thread.sleep(50);
+      assertThat(headReached.await(WAIT_SECONDS, TimeUnit.SECONDS))
+          .isTrue();
       BrokeredChain.write(socket, "3e8\r\n" + "y".repeat(1000) + "\r\n0\r\n\r\n");
       answered = statusOf(socket);
     }

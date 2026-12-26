@@ -286,7 +286,7 @@ class OsSandboxedProcessLauncherLinuxLoopbackScopeTest {
     script.append('\n');
 
     List<String> diagnostics = new CopyOnWriteArrayList<>();
-    String output = launch(tempDirParameter, script.toString(), Map.of(), List.of(), diagnostics);
+    String output = launch(tempDirParameter, script.toString(), Map.of("GIT_CONFIG_NOSYSTEM", "1"), List.of(), diagnostics);
 
     Map<String, String> reached = new TreeMap<>();
     for (String client : List.of("curl", "wget", "git", "urllib", "requests")) {
@@ -303,6 +303,9 @@ class OsSandboxedProcessLauncherLinuxLoopbackScopeTest {
         .filter(line -> line.startsWith("VERSION "))
         .toList();
     versions.forEach(System.out::println);
+    output.lines()
+        .filter(line -> line.startsWith("GIT ") || line.startsWith("OWN "))
+        .forEach(System.out::println);
     assertThat(versions)
         .hasSize(5);
     for (String client : List.of("curl", "wget", "git", "python", "requests")) {

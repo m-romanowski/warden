@@ -20,12 +20,11 @@ costs a run of a gate and teaches people to run again.
 | 2. `ServiceRouteExchangeTest.headOfBareLineFeedsUpToTheLimitCostsWhatItsLengthCostsAndNoMore` | 64,000 bytes, best of ten times, cost less than eight times what 16,000 cost. It is about 4 | not itself. Rows of this class gave 8.85 and 33.47 in a full run, and passed 5 of 5 alone |
 | 3. `PayloadPtyEnforcementTest.anOwnPtyLeavesNoLiveHolderOrMasterAfterCloseOrRootExit` | `pty-lifetime-audit.py` gives the launch 3 s to write its files | red once on Linux, "no held-PTY manifest" |
 | 4. `SetupProgressEnforcementTest`, the two rows whose launcher is starved | close must end the proxy within 6 s or the probe loses its outcome | reported on Linux: no outcome when the proxy's stop runs out of time |
-| 5. `BrokeredUpstreamChainTest.answers413ToAnUploadPastTheLimitThatDecidesWhileTheHeadWaitsForTheLock` | the upload decides within a pause of 100 ms, and its second half is sent after 50 ms | no |
-| 6. `PolicyHelperDecisionEnforcementTest.deadlineAboveTheRangeIsReadAsItsMaximumAndOneBelowAsItsMinimum` | a call with a deadline of 1 s ends in 2.5 s, start of sudo, shell and perl included | no |
-| 7. `BrokeredTimingTest`: `answers504WithinTheAnswerTimeoutCancelsTheFutureAndInterruptsaBlockedHook`, `answers408ToaSilentUploadAndFailsTheHooksSubscriber`, `cutsaClientThatStopsReadingAtTheConnectorIdleTimeoutWithTheLineOfTheEndedConnection` (32 MiB in flight) | a bound of 1 s ends within 1 to 2 s, measured from outside | no |
-| 8. `BrokeredTimingTest`: `cutsaHookSilentAfterItsHeadWithinTheGapTimeout`, `endsaSilentHookWithinTheAnswerTimeoutOnceItsClientLeft` | 0.9 to 2 s, and under 2.5 s for a bound of 2 s | no |
+| 5. `PolicyHelperDecisionEnforcementTest.deadlineAboveTheRangeIsReadAsItsMaximumAndOneBelowAsItsMinimum` | a call with a deadline of 1 s ends in 2.5 s, start of sudo, shell and perl included | no |
+| 6. `BrokeredTimingTest`: `answers504WithinTheAnswerTimeoutCancelsTheFutureAndInterruptsaBlockedHook`, `answers408ToaSilentUploadAndFailsTheHooksSubscriber`, `cutsaClientThatStopsReadingAtTheConnectorIdleTimeoutWithTheLineOfTheEndedConnection` (32 MiB in flight) | a bound of 1 s ends within 1 to 2 s, measured from outside | no |
+| 7. `BrokeredTimingTest`: `cutsaHookSilentAfterItsHeadWithinTheGapTimeout`, `endsaSilentHookWithinTheAnswerTimeoutOnceItsClientLeft` | 0.9 to 2 s, and under 2.5 s for a bound of 2 s | no |
 
-A second kind (9): a shell with a handler for `TERM` forks a child, and the child can take a `TERM` in that handler before its
+A second kind (8): a shell with a handler for `TERM` forks a child, and the child can take a `TERM` in that handler before its
 own exec and lose it. Measured with bash on macOS 26 under load, December 2026, and fixed in the unit row where it showed. Kernel
 rows of that shape were not measured: `BwrapSessionReleaseEnforcementTest` (`trap ... TERM; /bin/sleep ... & wait`, and the
 payloads named `trap-helper`) and `OsSandboxedProcessLauncherReleaseEnforcementTest` (`trap : TERM; /bin/sh -c "$0" &`).
@@ -42,12 +41,11 @@ payloads named `trap-helper`) and `OsSandboxedProcessLauncherReleaseEnforcementT
    the least of three successful runs of the same probe unstarved. Both times are printed. Enough CPU without an outcome,
    a known decision without cleanup, a wrong outcome or a late counted refusal stays red. Measure this on four cores and
    on the local guest under load, including the proxy-stop path. The current runner evidence has no CPU readings.
-5. Let the seam of the upload's decision release the pause of the head.
-6. Measure the time inside the helper, or take the start of an empty helper off.
-7. and 8.: status and words tell already which bound acted, and the other bounds are 10 s or minutes. Take the upper end out or set it
+5. Measure the time inside the helper, or take the start of an empty helper off.
+6. and 7.: status and words tell already which bound acted, and the other bounds are 10 s or minutes. Take the upper end out or set it
    just below the next bound that could have acted. Keep the lower end, it shows that nothing ended too early. In the last row wait
    for the call of the hook and not 200 ms. `HeldAnswerTimers` of `BrokeredOutcomeTest` fires a timer by hand where order matters.
-9. Go through the named rows. Where the `TERM` is meant to end the child, fork before the handler is set.
+8. Go through the named rows. Where the `TERM` is meant to end the child, fork before the handler is set.
 
 Do not raise a bound and leave it at that.
 

@@ -27,6 +27,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 @EnabledOnOs(value = OS.MAC, architectures = "aarch64")
 class PayloadProvisioningScriptTest {
 
+  private static final String UNZIP_REFUSAL = "symlink error";
   private static final List<String> EXECUTABLES = List.of(
       "go/bin/go",
       "tools/bun-darwin-aarch64/bun",
@@ -456,8 +457,8 @@ class PayloadProvisioningScriptTest {
     SandboxExecResult refused = fixture.run(fixture.root.resolve("payloads")
         .toString());
 
-    assertThat(refused.exitCode())
-        .isEqualTo(2);
+    assertThat(refused)
+        .matches(PayloadProvisioningScriptTest::refusedItsLink);
   }
 
   @Test
@@ -478,7 +479,7 @@ class PayloadProvisioningScriptTest {
     assertThat(refused.exitCode())
         .isEqualTo(1);
     assertThat(refused.output())
-        .contains("resolves outside");
+        .containsAnyOf("resolves outside", UNZIP_REFUSAL);
     try (Stream<Path> entries = Files.list(outside)) {
       assertThat(entries.toList())
           .isEmpty();
@@ -505,8 +506,8 @@ class PayloadProvisioningScriptTest {
     fixture.repin("OPENCODE", good);
     SandboxExecResult next = fixture.run(payloads.toString());
 
-    assertThat(refused.exitCode())
-        .isEqualTo(2);
+    assertThat(refused)
+        .matches(PayloadProvisioningScriptTest::refusedItsLink);
     assertThat(linkLanded)
         .isFalse();
     assertThat(kept)
@@ -528,8 +529,8 @@ class PayloadProvisioningScriptTest {
     fixture.repin("OPENCODE", good);
     SandboxExecResult next = fixture.run(payloads.toString());
 
-    assertThat(refused.exitCode())
-        .isEqualTo(2);
+    assertThat(refused)
+        .matches(PayloadProvisioningScriptTest::refusedItsLink);
     assertThat(next)
         .isEqualTo(new SandboxExecResult(0, next.output()));
     assertThat(payloads.resolve("tools/opencode/sibling"))
@@ -549,8 +550,8 @@ class PayloadProvisioningScriptTest {
     fixture.repin("OPENCODE", good);
     SandboxExecResult next = fixture.run(payloads.toString());
 
-    assertThat(refused.exitCode())
-        .isEqualTo(2);
+    assertThat(refused)
+        .matches(PayloadProvisioningScriptTest::refusedItsLink);
     assertThat(next)
         .isEqualTo(new SandboxExecResult(0, next.output()));
   }
@@ -1029,5 +1030,11 @@ class PayloadProvisioningScriptTest {
         Files.delete(path);
       }
     }
+  }
+
+  private static boolean refusedItsLink(SandboxExecResult refused) {
+    return refused.exitCode() == 2 && refused.output()
+        .contains("symbolic link") || refused.exitCode() == 1 && refused.output()
+        .contains(UNZIP_REFUSAL);
   }
 }

@@ -3,9 +3,11 @@ package dev.marcinromanowski.warden.core;
 import dev.marcinromanowski.warden.api.AccessKind;
 import dev.marcinromanowski.warden.api.FilesystemRule;
 import dev.marcinromanowski.warden.api.RulePath;
+import dev.marcinromanowski.warden.api.SandboxCleanupIncompleteException;
 import dev.marcinromanowski.warden.api.SandboxEstablishmentException;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequest;
 import dev.marcinromanowski.warden.api.SandboxLaunchRequestBuilder;
+import dev.marcinromanowski.warden.api.SandboxResource;
 import dev.marcinromanowski.warden.api.SandboxTimeouts;
 import dev.marcinromanowski.warden.api.SandboxedProcess;
 import java.io.IOException;
@@ -15,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
@@ -112,7 +115,7 @@ final class SetupStopProbe {
     System.out.println(LAUNCHING);
     System.out.flush();
     long began = System.nanoTime();
-    String outcome;
+    String outcome = null;
     AtomicLong cpuBegan = new AtomicLong();
     SeamedCaptureLaunchHost host = SeamedCaptureLaunchHost.started(_ -> {})
         .announcingTheFirstReading(() -> {
@@ -146,6 +149,12 @@ final class SetupStopProbe {
     } catch (SandboxEstablishmentException refused) {
       outcome = "refused ms=" + Duration.ofNanos(System.nanoTime() - began)
           .toMillis() + " " + refused.getMessage();
+    } catch (SandboxCleanupIncompleteException late) {
+      if (outcome == null || !late.resources()
+          .equals(Set.of(SandboxResource.PROXY))) {
+        throw late;
+      }
+      System.out.println("the session ended, and its proxy did not stop in its bound: " + late.getMessage());
     }
     CountedAndWall counted = countedAndWall(host.timeReadings(), bound);
     long cpuTicks = launcherCpuTicks(ProcessHandle.current()

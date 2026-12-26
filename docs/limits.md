@@ -64,6 +64,9 @@ Read this before you call a session closed.
   listens. A payload that may write a directory reaches every service that listens on a socket in it. So grant and mount no
   directory that holds one, `/run/docker.sock` first of all, which gives the payload the machine. On macOS a payload reaches
   only the sockets of its own session.
+- **git stops where the machine has an `/etc/gitconfig`**, with `fatal: unknown error occurred while reading the configuration
+  files`. A session cannot read that file, and git takes a system configuration it cannot read for an error. Allow `READ` on
+  it, or give the payload `GIT_CONFIG_NOSYSTEM=1`.
 - **A payload cannot trace a process or read its environment, not even its own child's.** `strace`, `gdb` and
   `/proc/<pid>/environ` of another process fail with `EACCES`. macOS lets a payload read the variables of its own session.
 - **Every ended session leaves kernel memory that only a reboot frees**, about 125 KB and 45 inodes. The kernel keeps them
@@ -82,7 +85,8 @@ Read this before you call a session closed.
 > `linuxPayloadKeepsTheIpcItMakesInsideItsSessionWhileMacOsRefusesItAtTheGet` for System V. That a macOS child
 > outlives the close and reaches the port later, and that a payload on Linux reaches a listener outside through a granted
 > path, is held by no test. The first follows from the code, the second was measured once with `curl --unix-socket`.
-> That a child may signal its parent follows from the rules and is held by no test.
+> That a child may signal its parent follows from the rules and is held by no test. Neither is the end of git, seen with
+> git 2.53 on Ubuntu 26.04.
 > No test holds what is said of Gradle and Maven, measured offline with Gradle 9.8.2 and Maven 3.10.0 on JDK 25, macOS 26.6
 > and Ubuntu 26.04.
 > No test holds the launchd jobs and the link made before the rename, both measured on macOS 26.6. No test holds the refused
