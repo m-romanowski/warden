@@ -73,6 +73,41 @@ class MacOsSessionOwnerReapTest {
   }
 
   @Test
+  void signatureMissingInTheNextReapIsStillRememberedAfterAnInspectionFailure() throws Exception {
+    TestSessions.abandoned(directory.path(), TIMEOUTS, Optional.empty(), true);
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.current = new MacOsProcessSnapshot(500, 501, 2, 201, 80);
+    kernel.failAtQuery = 3;
+    kernel.prefixesAhead.put(500, new ArrayList<>(List.of(64, 17, 17, 64)));
+    List<String> diagnostics = new ArrayList<>();
+    MacOsSessionOwner owner = TestOwners.recover(directory.path(), new StubDirectoryAcl(), () -> kernel,
+        Duration.ofSeconds(3), diagnostics::add)
+        .orElseThrow();
+    owners.add(owner);
+    try {
+      MacOsReapOutcome first = owner.reapConfirmed(oneMinuteAhead());
+      MacOsReapOutcome second = owner.reapConfirmed(oneMinuteAhead());
+
+      assertThat(first)
+          .isInstanceOf(ReapUnreadable.class);
+      assertThat(second)
+          .isInstanceOf(ReapEnded.class);
+      assertThat(first.pids())
+          .containsExactly(500L);
+      assertThat(first.scan().reason())
+          .contains("inspection refused", "first wrong bit=17");
+      assertThat(kernel.signals)
+          .containsExactly(9);
+      assertThat(kernel.current.zombie())
+          .isTrue();
+      assertThat(diagnostics)
+          .contains("macOS session cleanup scans=3 killed=1 identity-mismatches=0 signature-recoveries=1");
+    } finally {
+      kernel.current = null;
+    }
+  }
+
+  @Test
   void retiredRecordIsEndedWithNoScan() throws Exception {
     MacOsSessionOwner owner = created();
     owner.enroll(42);

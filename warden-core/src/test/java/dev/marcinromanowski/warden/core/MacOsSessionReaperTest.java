@@ -6,7 +6,9 @@ import dev.marcinromanowski.warden.api.SandboxEndScanKind;
 import dev.marcinromanowski.warden.api.SandboxEndScanOutcome;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -50,6 +52,146 @@ class MacOsSessionReaperTest {
         .isTrue();
     assertThat(List.of(result.scans(), result.killed(), result.mismatches()))
         .containsExactly(3, 1, 0);
+  }
+
+  @Test
+  void signatureMissingInTheFirstLookAfteraStaleKillDoesNotForgetTheVerifiedMember() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.execsBeforeKill = 1;
+    kernel.prefixesAhead.put(500, new ArrayList<>(List.of(64, 64, 17, 64)));
+
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::version)
+        .containsExactly(80, 81);
+    assertThat(result.scans())
+        .isEqualTo(4);
+    assertThat(result.killed())
+        .isEqualTo(1);
+    assertThat(result.signatureRecoveries())
+        .isEqualTo(1);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+  }
+
+  @Test
+  void verifiedMemberOmittedFromTheNextListingIsStillReadAndKilled() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    Map<Integer, MacOsProcessSnapshot> verified = new LinkedHashMap<>();
+    kernel.failAtQuery = 2;
+
+    assertThat(new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT, MacOsSessionMembershipTest.SIGNATURE,
+        Duration.ofSeconds(1), verified)
+        .run())
+        .isInstanceOf(ReapUnreadable.class);
+    kernel.omitCurrentFromListing = true;
+
+    MacOsSessionReapResult result = ended(new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
+        MacOsSessionMembershipTest.SIGNATURE, Duration.ofSeconds(1), verified)
+        .run());
+
+    assertThat(kernel.signals)
+        .containsExactly(9);
+    assertThat(result.scans())
+        .isEqualTo(2);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+    assertThat(verified)
+        .isEmpty();
+  }
+
+  @Test
+  void verifiedMemberUnderAnotherEffectiveUidRefusesAgainInTheNextReap() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    Map<Integer, MacOsProcessSnapshot> verified = new LinkedHashMap<>();
+    kernel.setuidAtRead = 3;
+
+    MacOsReapOutcome first = new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
+        MacOsSessionMembershipTest.SIGNATURE, Duration.ofSeconds(1), verified)
+        .run();
+    MacOsReapOutcome second = new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
+        MacOsSessionMembershipTest.SIGNATURE, Duration.ofSeconds(1), verified)
+        .run();
+
+    assertThat(refusal(first))
+        .isEqualTo("macOS verified session process pid=500 uniqueId=101 changed its effective uid from 501 to 0");
+    assertThat(refusal(second))
+        .isEqualTo(first.scan()
+            .reason());
+    assertThat(second.pids())
+        .containsExactly(500L);
+    assertThat(kernel.signals)
+        .isEmpty();
+  }
+
+  @Test
+  void retryBetweenNegativeAnswersKeepsTheVerifiedMemberUntilItsSignatureReturns() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.sandboxAnswersAhead.put(500, new ArrayList<>(List.of(1, 0, -1, 0, 1)));
+
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(kernel.signals)
+        .containsExactly(9);
+    assertThat(result.scans())
+        .isEqualTo(5);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void undecidedScanPausesWithinItsBudgetWithAnInterruptSetAside(boolean interrupted) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    permanentMissingSignature(kernel, 500, false);
+    List<Long> pauses = new ArrayList<>();
+    if (interrupted) {
+      Thread.currentThread()
+          .interrupt();
+    }
+    try {
+      MacOsReapOutcome outcome = new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
+          MacOsSessionMembershipTest.SIGNATURE, Duration.ofMillis(6), new LinkedHashMap<>(), () -> kernel.now,
+          pause -> {
+            assertThat(Thread.currentThread().isInterrupted())
+                .isFalse();
+            pauses.add(pause);
+            kernel.now += pause;
+          })
+          .run();
+
+      assertThat(outcome)
+          .isInstanceOf(ReapDeadline.class);
+      assertThat(pauses)
+          .containsExactly(Duration.ofMillis(1)
+              .toNanos());
+      assertThat(kernel.listings)
+          .isEqualTo(1);
+      assertThat(Thread.currentThread().isInterrupted())
+          .isEqualTo(interrupted);
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void scanThatSignalledOrFoundaStaleTokenStartsTheNextScanWithoutPausing(boolean stale) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.execsBeforeKill = stale ? 1 : 0;
+    List<Long> pauses = new ArrayList<>();
+
+    ended(new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT, MacOsSessionMembershipTest.SIGNATURE,
+        Duration.ofSeconds(1), new LinkedHashMap<>(), () -> kernel.now, pauses::add)
+        .run());
+
+    assertThat(pauses)
+        .isEmpty();
+    assertThat(kernel.signals)
+        .hasSize(stale ? 2 : 1);
   }
 
   @ParameterizedTest
@@ -123,13 +265,135 @@ class MacOsSessionReaperTest {
         .isEmpty();
   }
 
-  @Test
-  void signatureThatChangedUnderTheSameProcessBeforeItsKillKeepsTheSessionForRecovery() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void signatureMissingInTheSecondLookAndBackInTheNextScanEndsWithOneKill(boolean notSandboxed) {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
-    kernel.dropSignatureAtQuery = 2;
+    missingSignature(kernel, 500, notSandboxed, false);
+    kernel.execAtQuery = notSandboxed ? 2 : 3;
 
-    assertThat(refusal(reaper(kernel).run()))
-        .isEqualTo("macOS verified session process pid=500 uniqueId=101 changed its signature under a verified process identity");
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(kernel.signals)
+        .containsExactly(9);
+    assertThat(kernel.signalIdentities)
+        .extracting(MacOsProcessSnapshot::version)
+        .containsExactly(81);
+    assertThat(result.scans())
+        .isEqualTo(3);
+    assertThat(result.killed())
+        .isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void signatureMissingInTheSecondLookAndTheNextFirstLookDoesNotEndTheSessionBeforeItReturns(boolean notSandboxed) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    missingSignature(kernel, 500, notSandboxed, true);
+
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(kernel.signals)
+        .containsExactly(9);
+    assertThat(result.scans())
+        .isEqualTo(4);
+    assertThat(kernel.current.zombie())
+        .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void signatureThatNeverReturnsIsUndecidedAtTheDeadlineWithItsAnswerAndBothPidVersions(boolean notSandboxed) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    MacOsProcessSnapshot latest = new MacOsProcessSnapshot(500, 501, 2, 101, 81);
+    kernel.current = null;
+    kernel.listedAhead.put(500, new ArrayList<>(List.of(MacOsProcessRead.answered(
+        new MacOsProcessSnapshot(500, 501, 2, 101, 80)), MacOsProcessRead.answered(latest))));
+    permanentMissingSignature(kernel, 500, notSandboxed);
+
+    MacOsReapOutcome outcome = deadlined(kernel)
+        .run();
+
+    assertThat(outcome)
+        .isInstanceOf(ReapDeadline.class);
+    assertThat(outcome.scan().reason())
+        .contains("did not reach an empty session before its deadline")
+        .contains("pid=500 uniqueId=101")
+        .contains(notSandboxed ? "not sandboxed" : "first wrong bit=17")
+        .contains("verified pidVersion=81, pidVersion=81");
+    assertThat(outcome.scan().pids())
+        .containsExactly(500L);
+    assertThat(outcome.pids())
+        .containsExactly(500L);
+    assertThat(kernel.signals)
+        .isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void signatureMismatchNamesThePidVersionsOfBothLooks(boolean notSandboxed) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.current = null;
+    kernel.listedAhead.put(500, new ArrayList<>(List.of(
+        MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 2, 101, 80)),
+        MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 2, 101, 80)),
+        MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 2, 101, 81)),
+        MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 2, 101, 82)))));
+    permanentMissingSignature(kernel, 500, notSandboxed);
+
+    MacOsReapOutcome outcome = new MacOsSessionReaper(kernel, MacOsSessionMembershipTest.ROOT,
+        MacOsSessionMembershipTest.SIGNATURE, Duration.ofMillis(notSandboxed ? 4 : 5), () -> kernel.now)
+        .run();
+
+    assertThat(outcome.scan().reason())
+        .contains(notSandboxed ? "not sandboxed" : "first wrong bit=17")
+        .contains("verified pidVersion=80, pidVersion=" + (notSandboxed ? 81 : 82));
+    assertThat(kernel.signals)
+        .isEmpty();
+  }
+
+  @Test
+  void inspectionFailureInTheNextScanCarriesTheUndecidedSignature() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    permanentMissingSignature(kernel, 500, false);
+    kernel.failAtQuery = 3;
+
+    MacOsReapOutcome outcome = reaper(kernel)
+        .run();
+
+    assertThat(outcome)
+        .isInstanceOf(ReapUnreadable.class);
+    assertThat(outcome.scan().reason())
+        .contains("inspection refused, after macOS verified session process pid=500 uniqueId=101")
+        .contains("first wrong bit=17");
+    assertThat(outcome.pids())
+        .containsExactly(500L);
+    assertThat(kernel.signals)
+        .isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"gone", "zombie", "reused"})
+  void undecidedMemberThatIsGoneOrZombieOrReplacedEndsWithoutaSignal(String settled) {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.current = null;
+    MacOsProcessSnapshot member = new MacOsProcessSnapshot(500, 501, 2, 101, 80);
+    MacOsProcessRead last = switch (settled) {
+      case "gone" -> MacOsProcessRead.gone();
+      case "zombie" -> MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 5, 101, 81));
+      default -> MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 2, 102, 81));
+    };
+    kernel.listedAhead.put(500, new ArrayList<>(List.of(MacOsProcessRead.answered(member),
+        MacOsProcessRead.answered(member), MacOsProcessRead.answered(member), MacOsProcessRead.answered(member), last)));
+    permanentMissingSignature(kernel, 500, false);
+
+    MacOsSessionReapResult result = ended(reaper(kernel)
+        .run());
+
+    assertThat(result.scans())
+        .isEqualTo(2);
     assertThat(kernel.signals)
         .isEmpty();
   }
@@ -160,19 +424,25 @@ class MacOsSessionReaperTest {
   }
 
   @Test
-  void memberListedAfterOneWhoseSignatureChangedStillGetsItsKillBeforeTheRefusal() {
+  void memberListedAfterAnUndecidedMemberGetsItsKillInTheSameScan() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
     kernel.listedAhead.put(600, new ArrayList<>(List.of(MacOsProcessRead.answered(MEMBER))));
     kernel.prefixesAhead.put(600, new ArrayList<>(List.of(64, 0)));
 
-    assertThat(refusal(reaper(kernel).run()))
-        .isEqualTo("macOS verified session process pid=600 uniqueId=150 changed its signature under a verified process "
-            + "identity");
+    MacOsReapOutcome outcome = deadlined(kernel)
+        .run();
+
+    assertThat(outcome)
+        .isInstanceOf(ReapDeadline.class);
+    assertThat(outcome.scan().reason())
+        .contains("pid=600 uniqueId=150", "first wrong bit=0");
     assertThat(kernel.signalIdentities)
         .extracting(MacOsProcessSnapshot::pid)
         .containsExactly(500);
     assertThat(kernel.current.zombie())
         .isTrue();
+    assertThat(kernel.signalListings)
+        .containsExactly(1);
   }
 
   @Test
@@ -473,6 +743,21 @@ class MacOsSessionReaperTest {
   private static List<MacOsProcessRead> memberThatChangesItsEffectiveUid() {
     return new ArrayList<>(List.of(MacOsProcessRead.answered(MEMBER), MacOsProcessRead.answered(MEMBER),
         StubMacOsProcessAccess.readWithoutSameUserCheck(new MacOsProcessSnapshot(600, 0, 2, 150, 90))));
+  }
+
+  private static void missingSignature(StubMacOsProcessAccess kernel, int pid, boolean notSandboxed, boolean nextFirstLook) {
+    List<Integer> answers = new ArrayList<>(List.of(notSandboxed ? 1 : 64, notSandboxed ? 0 : 17));
+    if (nextFirstLook) {
+      answers.add(notSandboxed ? 0 : 17);
+    }
+    answers.add(notSandboxed ? 1 : 64);
+    (notSandboxed ? kernel.sandboxAnswersAhead : kernel.prefixesAhead)
+        .put(pid, answers);
+  }
+
+  private static void permanentMissingSignature(StubMacOsProcessAccess kernel, int pid, boolean notSandboxed) {
+    (notSandboxed ? kernel.sandboxAnswersAhead : kernel.prefixesAhead)
+        .put(pid, new ArrayList<>(List.of(notSandboxed ? 1 : 64, notSandboxed ? 0 : 17)));
   }
 
   private static String refusal(MacOsReapOutcome outcome) {

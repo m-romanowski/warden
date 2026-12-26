@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 
 final class MacOsSignallingMembers {
   private static final Pattern CLEANUP = Pattern.compile(
-      "macOS session cleanup scans=(\\d+) killed=(\\d+) identity-mismatches=(\\d+)");
+      "macOS session cleanup scans=(\\d+) killed=(\\d+) identity-mismatches=(\\d+) signature-recoveries=(\\d+)");
   private final List<String> diagnostics = new CopyOnWriteArrayList<>();
   private final Path root;
   private final Path binary;
@@ -80,7 +80,7 @@ final class MacOsSignallingMembers {
         .map(CLEANUP::matcher)
         .filter(Matcher::matches)
         .map(line -> new MacOsSessionReapResult(Integer.parseInt(line.group(1)), Integer.parseInt(line.group(2)),
-            Integer.parseInt(line.group(3))))
+            Integer.parseInt(line.group(3)), Integer.parseInt(line.group(4))))
         .toList();
   }
 

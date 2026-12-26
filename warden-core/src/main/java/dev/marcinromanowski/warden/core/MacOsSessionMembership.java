@@ -37,7 +37,7 @@ final class MacOsSessionMembership {
       return recheckAfterDisappearance(pid);
     }
     if (sandboxed == 0) {
-      return new MacOsSessionObservation(before, MacOsSessionMatch.NONE);
+      return new MacOsSessionObservation(before, MacOsSessionMatch.NONE, "not sandboxed");
     }
     int prefix = kernel.matchingPrefix(pid, signature);
     MacOsProcessRead second = kernel.read(pid);
@@ -49,7 +49,8 @@ final class MacOsSessionMembership {
       return new MacOsSessionObservation(after, MacOsSessionMatch.RETRY);
     }
     MacOsSessionMatch match = prefix == MacOsSessionSignature.BITS ? MacOsSessionMatch.DESCENDANT : MacOsSessionMatch.NONE;
-    return new MacOsSessionObservation(after, match);
+    String answer = prefix == MacOsSessionSignature.BITS ? "" : "first wrong bit=" + prefix;
+    return new MacOsSessionObservation(after, match, answer);
   }
 
   private MacOsSessionObservation recheckAfterDisappearance(int pid) {

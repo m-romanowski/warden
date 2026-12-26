@@ -14,20 +14,22 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   UUID boot = BOOT;
   final List<Integer> signals = new ArrayList<>();
   final List<MacOsProcessSnapshot> signalIdentities = new ArrayList<>();
+  final List<Integer> signalListings = new ArrayList<>();
   final Map<Integer, List<MacOsProcessRead>> listedAhead = new LinkedHashMap<>();
   final Map<Integer, Integer> sandboxAnswers = new HashMap<>();
+  final Map<Integer, List<Integer>> sandboxAnswersAhead = new HashMap<>();
   final Map<Integer, List<Integer>> prefixesAhead = new HashMap<>();
   int sandboxQueries;
   int signatureQueries;
   int prefix = 64;
   int killError;
   int execAtQuery;
-  int dropSignatureAtQuery;
   int failAtQuery;
   int execsBeforeKill;
   boolean interruptOnKill;
   boolean childAfterKill;
   boolean outlivesKill;
+  boolean omitCurrentFromListing;
   int setuidAtRead;
   int replacementAtRead;
   int rootReplacementAtRead;
@@ -55,7 +57,7 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
       throw listingFailure;
     }
     return Stream.concat(listedAhead.keySet()
-        .stream(), current == null ? Stream.empty() : Stream.of(current.pid()))
+        .stream(), current == null || omitCurrentFromListing ? Stream.empty() : Stream.of(current.pid()))
         .toList();
   }
 
@@ -66,7 +68,7 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     if (answers != null) {
       return answers.size() > 1 ? answers.removeFirst() : answers.getFirst();
     }
-    if (current == null) {
+    if (current == null || current.pid() != pid) {
       return MacOsProcessRead.gone();
     }
     currentReads++;
@@ -93,6 +95,10 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
   @Override
   public int sandboxed(int pid) {
     sandboxQueries++;
+    List<Integer> answers = sandboxAnswersAhead.get(pid);
+    if (answers != null) {
+      return answers.size() > 1 ? answers.removeFirst() : answers.getFirst();
+    }
     return sandboxAnswers.getOrDefault(pid, 1);
   }
 
@@ -104,9 +110,6 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     }
     if (signatureQueries == execAtQuery) {
       exec();
-    }
-    if (signatureQueries == dropSignatureAtQuery) {
-      prefix = 0;
     }
     List<Integer> answers = prefixesAhead.get(pid);
     if (answers != null) {
@@ -122,6 +125,7 @@ final class StubMacOsProcessAccess implements MacOsProcessAccess {
     }
     signals.add(signal);
     signalIdentities.add(identity);
+    signalListings.add(listings);
     if (interruptOnKill) {
       Thread.currentThread()
           .interrupt();

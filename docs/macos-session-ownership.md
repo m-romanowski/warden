@@ -69,6 +69,17 @@ effective UID, the same unique ID and all 64 bits. The KILL goes to the audit to
 which carries the latest pid version, so the kernel refuses it with `ESRCH` if the process exec'd or
 ended after the read. A refused token leaves the member to the next scan. Cleanup ends only when a
 scan finds no member apart from the sighted ones described below and none it could not decide.
+The owner remembers each verified member by pid and unique ID for as long as that owner lives.
+A sweep of an abandoned session that gives up drops its owner and this memory. The next sweep
+starts without it. Each scan also reads remembered pids that the listing omitted. A live remembered member whose
+signature does not match in the first or the second look is undecided and receives no signal. Cleanup scans again
+until a full match authorizes a KILL with that look's token, the member is gone or a zombie, or its
+pid has another unique ID. An undecided member at the deadline makes the end unconfirmed and is
+named by pid. Other members receive their KILL in the same scan. A scan that signalled nobody and
+found no stale token pauses for up to 2 ms before scanning again, within the remaining deadline,
+and preserves the thread's interrupt. After a signal or a stale token the next scan starts at once.
+The completed cleanup's diagnostics line counts signature recoveries. Each counts an undecided
+signature that later matches in full, regardless of how many negative looks preceded that match.
 There is no numeric-PID fallback, and cleanup never sends STOP or CONT.
 
 > `MacOsSessionCleanupEnforcementTest#killToaTokenReadBeforeAnExecIsRefusedWithEsrchWhileTheTokenReadAfterItEndsTheProcess`
@@ -78,16 +89,24 @@ share one profile, and that profile lets them signal each other, which job contr
 handling of its own children need. A stop needs a stable stopped read before its KILL, so two
 `setsid` members that send each other CONT in a loop keep it from ever being acknowledged. A KILL
 cannot be caught or undone by CONT, and the kernel delivers it to a stopped process too. A member
-stopped from inside the payload ends the same way. A member that execs itself in a loop does too,
-unless a look falls into one of its execs. The kernel can then answer that the process is not of the
-session. In the second look this makes the end unconfirmed, and in the first one the process is
-missed.
+stopped from inside the payload ends the same way, and a member that execs itself in a loop does too.
+While a process goes away after its KILL, or execs, the kernel can answer that it is not of the
+session. A remembered member then stays undecided, even if the next scan's first look also says
+no. A process that has never matched in full still counts as a stranger on its first negative
+look.
 
 > `MacOsSessionCleanupEnforcementTest#setsidMembersThatContinueEachOtherInaLoopAreGoneOnceCloseReturns`,
 > `MacOsSessionCleanupEnforcementTest#setsidMemberStoppedFromInsideThePayloadIsGoneOnceCloseReturns`,
 > `MacOsSessionCleanupEnforcementTest#setsidMemberThatExecsItselfInaLoopIsGoneOnceCloseReturns`,
 > `MacOsSessionReaperTest#memberIsReadAgainInFullBeforeItsKillWhichGoesToItsLatestPidVersion`,
 > `MacOsSessionReaperTest#staleTokenAtTheKillLeavesTheMemberToTheNextScanWhichKillsItsLatestPidVersion`
+
+> `MacOsSessionReaperTest#signatureMissingInTheSecondLookAndBackInTheNextScanEndsWithOneKill`,
+> `MacOsSessionReaperTest#signatureMissingInTheSecondLookAndTheNextFirstLookDoesNotEndTheSessionBeforeItReturns`,
+> `MacOsSessionReaperTest#signatureThatNeverReturnsIsUndecidedAtTheDeadlineWithItsAnswerAndBothPidVersions`,
+> `MacOsSessionReaperTest#signatureMismatchNamesThePidVersionsOfBothLooks`,
+> `MacOsSessionReaperTest#undecidedMemberThatIsGoneOrZombieOrReplacedEndsWithoutaSignal`,
+> `MacOsSessionOwnerReapTest#signatureMissingInTheNextReapIsStillRememberedAfterAnInspectionFailure`
 
 A process can change its credentials between the listing and the identity read. A `ps`, `top` or
 `sudo` the user starts while a session closes is the ordinary case: the process of the user execs a
@@ -100,8 +119,8 @@ a verified member just before its KILL: its original read was a full one, and a 
 the original's, read after the effective UID, means the original held the pid across both calls. The
 code reads in that order, and no row holds it. The first read of a candidate has no earlier read, so
 its effective UID and unique ID may come from two processes that held the pid one after the other.
-- A process whose first read is under another effective UID is not a member. The listing selects by
-  effective UID, and while the launcher does not run as root a member cannot change its own, because
+- A process never verified whose first read is under another effective UID is not a member. The listing
+  selects by effective UID, and while the launcher does not run as root a member cannot change its own, because
   a sandboxed process cannot exec a setuid program. A root process under a Seatbelt profile can call
   `setuid(2)` itself, so this premise does not hold for a payload of a root launcher, and no row covers
   that case. Refusing here would fail a close whenever the user happens to run `ps`.
@@ -113,9 +132,9 @@ its effective UID and unique ID may come from two processes that held the pid on
   and every member whose token it found stale, then every process it could not decide with what was
   read, then every sighting.
 - Cleanup records a sighting, and sends no further signal from that scan, for a verified member whose
-  read before its KILL shows another effective UID with the same unique ID, or no longer matches the
-  signature, and for a member whose KILL the kernel refuses with an errno other than `ESRCH`. The
-  scan goes on, so the members listed after it still get their KILL, and the scans after it still
+  read shows another effective UID with the same unique ID, and for a member whose KILL the kernel
+  refuses with an errno other than `ESRCH`. The scan goes on, so the members listed after it still get
+  their KILL, and the scans after it still
   find and kill children forked after the first listing. A sighted member does not keep cleanup
   scanning. Once a scan finds only sighted members, or at the deadline, cleanup refuses once and names
   every sighting by pid and unique ID, separated by commas. While the launcher does not run as root a
@@ -125,8 +144,11 @@ its effective UID and unique ID may come from two processes that held the pid on
 - The refusals read as follows. At the deadline "macOS session cleanup did not reach an empty session before its deadline",
   then "signalled [pid=N]" for the members its last scan signalled, "found a stale token for [pid=N]", and the processes it
   could not decide. With sightings alone, or after them, "macOS verified session process " and each one by pid and unique ID
-  as "changed its effective uid from A to B", "changed its signature under a verified process identity" or "refused its KILL
-  with errno=N".
+  as "changed its effective uid from A to B" or "refused its KILL with errno=N". An undecided signature
+  reads "changed its signature under a verified process identity", followed by "not sandboxed" or
+  "first wrong bit=N" with a zero-based bit index. It names the version of the last look
+  that matched in full as "verified pidVersion" and that of the negative look as "pidVersion". The negative
+  look can be the second look before a KILL or the first look of a later scan.
 - Any other failure of either read refuses, as does an `EPERM` for the enrolled root at launch,
   where the root has not been released to exec. A refusal during cleanup carries every sighting
   recorded before it.
@@ -140,7 +162,7 @@ its effective UID and unique ID may come from two processes that held the pid on
 > `MacOsSessionReaperTest#memberListedAfterOneSeenUnderAnotherEffectiveUidStillGetsItsKillBeforeTheRefusal`,
 > `MacOsSessionReaperTest#memberWhosePidComesBackUnderAnotherEffectiveUidWithAnotherUniqueIdIsaSilentMismatch`,
 > `MacOsSessionReaperTest#sightingsOfDifferentKindsInOneScanAreAllNamedSeparatedByCommas`,
-> `MacOsSessionReaperTest#memberListedAfterOneWhoseSignatureChangedStillGetsItsKillBeforeTheRefusal`,
+> `MacOsSessionReaperTest#memberListedAfterAnUndecidedMemberGetsItsKillInTheSameScan`,
 > `MacOsSessionReaperTest#scanAfteraSightingStillFindsAndKillsaChildForkedAfterTheFirstListing`,
 > `MacOsSessionReaperTest#inspectionFailureAfteraSightingCarriesTheSightingInItsMessage`,
 > `MacOsSessionReaperTest#deadlineNamesEveryMemberWhoseTokenItsLastScanFoundStale`,

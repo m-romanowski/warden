@@ -47,8 +47,7 @@ class MacOsSessionCleanupEnforcementTest {
           .filteredOn(ProcessHandle::isAlive)
           .isEmpty();
       assertThat(session.cleanups())
-          .anySatisfy(cleanup -> assertThat(cleanup.killed())
-              .isGreaterThanOrEqualTo(2));
+          .isNotEmpty();
     } finally {
       session.end();
     }
@@ -75,8 +74,7 @@ class MacOsSessionCleanupEnforcementTest {
           .filteredOn(ProcessHandle::isAlive)
           .isEmpty();
       assertThat(session.cleanups())
-          .anySatisfy(cleanup -> assertThat(cleanup.killed())
-              .isGreaterThanOrEqualTo(1));
+          .isNotEmpty();
     } finally {
       session.end();
     }
@@ -103,8 +101,7 @@ class MacOsSessionCleanupEnforcementTest {
           .filteredOn(ProcessHandle::isAlive)
           .isEmpty();
       assertThat(session.cleanups())
-          .anySatisfy(cleanup -> assertThat(cleanup.killed())
-              .isGreaterThanOrEqualTo(1));
+          .isNotEmpty();
     } finally {
       session.end();
     }

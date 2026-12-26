@@ -10,7 +10,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -21,6 +23,7 @@ final class MacOsSessionOwner {
   private final Supplier<MacOsProcessAccess> kernelFactory;
   private final Duration budget;
   private final Consumer<String> diagnostics;
+  private final Map<Integer, MacOsProcessSnapshot> verified = new LinkedHashMap<>();
   private MacOsProcessAccess kernel;
   private MacOsSessionMetadata metadata;
   private final boolean recovered;
@@ -214,7 +217,7 @@ final class MacOsSessionOwner {
       return new ReapUnreadable(SandboxEndScanOutcome.notRun(), List.of(), markers.orElseThrow());
     }
     MacOsReapOutcome outcome = new MacOsSessionReaper(access, metadata.root()
-        .orElseThrow(), metadata.signature(), reapBudget(deadlineNanos))
+        .orElseThrow(), metadata.signature(), reapBudget(deadlineNanos), verified)
         .run();
     if (!(outcome instanceof ReapEnded ended)) {
       return outcome;
@@ -226,7 +229,8 @@ final class MacOsSessionOwner {
     diagnostics.accept("macOS session cleanup scans=" + ended.counts()
         .scans() + " killed=" + ended.counts()
         .killed() + " identity-mismatches=" + ended.counts()
-        .mismatches());
+        .mismatches() + " signature-recoveries=" + ended.counts()
+        .signatureRecoveries());
     return outcome;
   }
 

@@ -99,7 +99,7 @@ class MacOsLaunchKeeperEnforcementTest {
   private static final Duration CENSUS_WINDOW = Duration.ofMillis(200);
   private static final Duration BEAT_GAP = Duration.ofMillis(100);
   private static final Pattern CLEANUP_LINE =
-      Pattern.compile("macOS session cleanup scans=(\\d+) killed=(\\d+) identity-mismatches=(\\d+)");
+      Pattern.compile("macOS session cleanup scans=(\\d+) killed=(\\d+) identity-mismatches=(\\d+) signature-recoveries=(\\d+)");
 
   @TempDir
   private Path temporary;

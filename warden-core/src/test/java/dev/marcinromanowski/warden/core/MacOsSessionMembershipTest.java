@@ -60,6 +60,30 @@ class MacOsSessionMembershipTest {
   }
 
   @Test
+  void notSandboxedAnswerKeepsTheIdentityReadBeforeTheQueryWithoutAnotherRead() {
+    StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
+    kernel.current = null;
+    kernel.sandboxAnswers.put(500, 0);
+    kernel.listedAhead.put(500, new ArrayList<>(List.of(
+        MacOsProcessRead.answered(new MacOsProcessSnapshot(500, 501, 2, 101, 80)),
+        MacOsProcessRead.refused("second read refused"))));
+
+    MacOsSessionObservation result = new MacOsSessionMembership(kernel, ROOT, SIGNATURE)
+        .observe(500);
+
+    assertThat(result.match())
+        .isEqualTo(MacOsSessionMatch.NONE);
+    assertThat(result.identity().version())
+        .isEqualTo(80);
+    assertThat(result.answer())
+        .isEqualTo("not sandboxed");
+    assertThat(kernel.listedAhead.get(500))
+        .containsExactly(MacOsProcessRead.refused("second read refused"));
+    assertThat(kernel.signatureQueries)
+        .isZero();
+  }
+
+  @Test
   void anEnrolledRootCanBeRecognizedBeforeSandboxApplication() {
     StubMacOsProcessAccess kernel = new StubMacOsProcessAccess();
     kernel.current = new MacOsProcessSnapshot(ROOT.pid(), ROOT.uid(), 2, ROOT.uniqueId(), 90);
