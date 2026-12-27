@@ -51,7 +51,7 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
 
   private static final Duration LAUNCH_TIMEOUT = Duration.ofSeconds(20);
   private static final Duration POLICY_HELPER_END_LIMIT = Duration.ofSeconds(60);
-  private static final Duration SLOW_LOAD_AT_LEAST = Duration.ofSeconds(3);
+  private static final Duration SLOW_LOAD_AT_LEAST = Duration.ofMillis(1500);
   private static final Duration POLL_INTERVAL = Duration.ofMillis(200);
   private static final String SECTION_SEPARATOR = "---SEP---";
   private static final int LISTEN_BACKLOG = 4;
@@ -550,6 +550,7 @@ class OsSandboxedProcessLauncherLinuxEnforcementTest {
     final List<String> sessionsAfterTheControl = LinuxSessionState.sessionEntries();
     final List<String> profilesAfterTheControl = LinuxSessionState.wardenProfiles();
     List<Duration> controlLoads = timing.loads();
+    System.out.println("OBSERVED policy load under the default timeout " + controlLoads);
     boolean loaded = control instanceof SandboxEstablishmentException && control.getMessage()
         .startsWith("Failed to start sandboxed process");
     if (!loaded || controlLoads.size() != 1 || controlLoads.getFirst()

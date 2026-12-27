@@ -9,7 +9,7 @@ import java.util.stream.IntStream;
 final class SlowPolicyLoad {
 
   private static final String SHAPE = "**/*s{i}*x*y*";
-  private static final int DENIES = 3200;
+  private static final int DENIES = 3800;
 
   private SlowPolicyLoad() {
   }
