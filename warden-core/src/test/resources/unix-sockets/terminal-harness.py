@@ -36,6 +36,9 @@ def jvm_gone():
 def settled_modes():
     modes=termios.tcgetattr(master);modes[3]&=~termios.PENDIN
     return modes
+def screen_drawn():
+    switched=output.find(b'\x1b[?1049h')
+    return switched>=0 and output.find(b'\x1b[?25h' if mode.startswith('vim') else b'document',switched)>=0
 def shell_at_prompt(count):
     return os.tcgetpgrp(master)==pid and output.count(b'WARDEN_PROMPT> ')>=count and not termios.tcgetattr(master)[3]&termios.ICANON
 keeper_modes=('exit-no-close','exit-while-closing','term-no-close');budget=30 if mode=='exit-while-closing' else 8
@@ -97,9 +100,9 @@ try:
             parent=subprocess.check_output(['/bin/ps','-o','ppid=','-p',str(child)],text=True).strip()
             assert parent==(root/'payload.pid').read_text().strip(),(child,parent)
             os.kill(child,signal.SIGCONT);trusted_continued=True
-        if mode.startswith('vim') and (root/'payload.pid').exists() and time.monotonic()-start>.8 and not sent:
+        if mode.startswith('vim') and screen_drawn() and not sent:
             os.write(master,b'\x1a' if mode=='vim-suspend' else b'\x1b:q!\r');sent=True
-        if mode=='less' and (root/'payload.pid').exists() and time.monotonic()-start>.8 and not sent:
+        if mode=='less' and screen_drawn() and not sent:
             os.write(master,b'q');sent=True
         if mode in keeper_modes and (root/'keeper-nonce').exists() and not (root/'keeper-alive').exists():
             keeper=int((root/'keeper-nonce').read_text().split()[1])

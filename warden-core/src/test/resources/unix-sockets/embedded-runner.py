@@ -32,14 +32,14 @@ if not observer:
     publish('embedded-after',json.dumps(after,default=lambda value:value.hex()))
     os.close(master)
     os._exit(0)
-start=time.monotonic();sent=False;continued=False;resized=False;status=None;anchor_killed=False;force_requested=False
+output=bytearray();start=time.monotonic();sent=False;continued=False;resized=False;status=None;anchor_killed=False;force_requested=False
 try:
     while time.monotonic()-start<8:
         ready,_,_=select.select([master],[],[],.01)
         if ready:
             try:
                 data=os.read(master,65536)
-                if data:os.write(1,data)
+                if data:os.write(1,data);output.extend(data)
             except OSError:pass
         events=(root/'events').read_text() if (root/'events').exists() else ''
         if mode=='helper-hup' and not anchor_killed and (root/'helpers').exists():
@@ -57,9 +57,9 @@ try:
                 os.kill(anchors[0],signal.SIGKILL);anchor_killed=True
             if (root/'anchor-ended').exists() and not force_requested:
                 (root/'force').touch();force_requested=True
-        if mode=='vim' and time.monotonic()-start>.6 and not sent:
+        if mode=='vim' and b'\x1b[?1049h' in output and b'\x1b[?25h' in output.partition(b'\x1b[?1049h')[2] and not sent:
             os.write(master,b'\x1b:q!\r');sent=True
-        if mode=='less' and time.monotonic()-start>.6 and not sent:
+        if mode=='less' and b'terminal row' in output and not sent:
             os.write(master,b'q');sent=True
         if 'READY' in events and not sent:
             if mode in ('anchor-ended','helper-hup'):pass

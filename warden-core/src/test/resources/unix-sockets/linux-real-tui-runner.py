@@ -88,7 +88,7 @@ def await_condition(condition,label,budget=5):
 
 def has_text(text,start=0):
     # Keep the raw transcript too; this view only removes terminal control sequences.
-    clean=re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))',b'',bytes(output[start:]))
+    clean=re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))',b'',bytes(output[start:]))
     return text.encode() in clean
 
 def draft(text):
@@ -152,7 +152,7 @@ try:
         os.write(master,(application_command+'\r').encode())
     if 'claude' in pathlib.Path(application[0]).name.lower():
         def compact_text():
-            clean=re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))',b'',bytes(output))
+            clean=re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))',b'',bytes(output))
             return re.sub(rb'\s+',b'',clean)
         await_condition(lambda:b'Choosethetextstyle' in compact_text(),'isolated Claude theme onboarding',20)
         settle=time.monotonic()+1
