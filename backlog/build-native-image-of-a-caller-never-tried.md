@@ -32,6 +32,7 @@ says whether warden works there, and no build has tried it. What matters for an 
 - `ProxyClassPreload`, `PayloadLoader`, `ErrnoCalls`, `MacOsProcessCalls`, `LinuxPidfdCalls`, `ProcessUid`
 - `MainReflectionPolicyTest`, which holds every place that reflects, calls a method handle or links a native call
 - `examples/warden-example-simple` and `examples/warden-example-broker` as programs to try
+- [api-no-command-to-run-a-program-confined](api-no-command-to-run-a-program-confined.md), a command, which pays the start of a JVM at every call
 
 ## Task
 
