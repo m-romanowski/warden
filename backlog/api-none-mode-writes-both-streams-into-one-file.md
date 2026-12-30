@@ -27,6 +27,8 @@ The file also has no bound, so a payload can fill the disk of the host.
 
 1. The maintainer decides between a second file and a stream, we recommend the file. It is the smaller step and keeps
    what the log file has today: it needs no thread of the host, and it survives a close and the end of the JVM.
+   A file is not enough for [api-no-command-to-run-a-program-confined](api-no-command-to-run-a-program-confined.md), which passes
+   both on while the program runs.
 2. Decide what happens at a bound. It must not block the payload and must not end it without a word. Cutting with one line
    in the diagnostics is a candidate. A plain file redirect cannot be bounded, so a bound needs a reader in the host, and
    that takes a thread, descriptors and a share of the budget for each session. The maintainer decides, we recommend
