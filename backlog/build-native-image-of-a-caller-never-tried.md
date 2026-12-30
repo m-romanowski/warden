@@ -11,39 +11,41 @@ checked: v5.0.0
 
 ## Fact
 
-A caller who compiles his program ahead of time with GraalVM Native Image wants one executable and no Java runtime to
-install. No page says whether warden works there, and no build has tried it. What warden does that an image has to be
-told about when it is built, all *read* in the code:
+A caller who compiles his program with GraalVM Native Image wants one executable and no Java runtime to install. No page
+says whether warden works there, and no build has tried it. What matters for an image, *read* in the code:
 
-- It calls the system through `java.lang.foreign`, on both systems, with `captureCallState("errno")` and variadic calls. It
-  makes no upcall and uses no shared arena. GraalVM 25 supports such calls by default on macOS and Linux arm64, and
-  needs each function described in the metadata, see
-  [its page](https://www.graalvm.org/dev/reference-manual/native-image/native-code-interoperability/ffm-api/).
-- `ProxyClassPreload` reads a class index from the jar and loads each class by its name before the proxy starts. In an image
-  the classes are there from the start, but a class loaded by name is found only when the metadata lists it. Without
-  that, the proxy refuses to start.
-- `PayloadLoader` and `MacOsProcessGroup` read files packed into the jar: the loader binaries with their digests and the
-  Perl monitor. An image holds only the resources it is told to hold.
+- warden calls the system through `java.lang.foreign`, with `captureCallState("errno")` and variadic calls, without upcalls
+  and shared arenas. GraalVM 25 [supports that](https://www.graalvm.org/dev/reference-manual/native-image/native-code-interoperability/ffm-api/)
+  by default on macOS arm64 and on Linux x64 and arm64. Each call signature with its linker options has to be described.
+- It asks `Module.isNativeAccessEnabled` and refuses without it. An image gets `--enable-native-access` when it is built,
+  while the refusal tells the caller to start the JVM with it.
+- `ProxyClassPreload` loads each class of two index files by its name before the proxy starts. An image holds only the
+  classes its build found reachable, and one loaded by a computed name only when the metadata lists it. The index files
+  have to be listed too, and so have the binaries and digests of `PayloadLoader`. Without them the launch is refused.
+- An image starts processes by `FORK`, a JVM on JDK 25 by `posix_spawn` (read in GraalVM's `PosixNativeLibraryFeature`).
+- [limits.md](../docs/limits.md) tells a caller to keep his class path and `java.home` out of write grants. For an image
+  that is the executable file.
 - Jetty and ICU4J bring resources and lookups of their own.
 
 ## Where
 
-- `ProxyClassPreload`, `PayloadLoader`, `MacOsProcessGroup`, `ErrnoCalls`, `MacOsProcessCalls`
-- `build.gradle.kts`, task `classIndex`, which already lists every compiled class
-- `MainReflectionPolicyTest`, which holds the few places that may load a class by name
+- `ProxyClassPreload`, `PayloadLoader`, `ErrnoCalls`, `MacOsProcessCalls`, `LinuxPidfdCalls`, `ProcessUid`
+- `MainReflectionPolicyTest`, which holds every place that reflects, calls a method handle or links a native call
 - `examples/warden-example-simple` and `examples/warden-example-broker` as programs to try
 
 ## Task
 
-1. Build both examples as native images, on macOS arm64 and on Linux, and run them with a rule that denies and with a
-   network rule. Use the tracing agent to collect the metadata, then read what it collected.
-2. Run a part of the kernel rows against the image. A program that starts proves nothing about its sandbox: what is denied
-   under the JVM has to be denied here, and a session has to end with all its processes.
+1. Build both examples as native images on macOS arm64 and Linux. The tracing agent records only what ran, so compare its
+   result with every `downcallHandle` call and both class indexes. A missing entry has to refuse the launch, never weaken it
+   or leave a session running.
+2. Write rows that start the image as a program and check from outside, after the kernel rows for a denied read, a denied
+   write, a refused host, inherited descriptors and the end of a session. A program that starts proves nothing.
 3. Compare start time, memory and size with the JVM.
-4. The maintainer decides whether warden supports this. We recommend to ship the metadata inside the jars, under
+4. The maintainer decides whether warden supports this. We recommend to ship the metadata in the jars, under
    `META-INF/native-image`, only together with a build that runs those rows on every release.
 
 ## Done when
 
-- The jars carry the metadata, a row builds and runs an image on both systems, and the README names the support, or
-- [limits.md](../docs/limits.md) says that a native image is not supported, and which step failed with which message.
+- The jars carry the metadata, the rows build and run an image on both systems, and the README names the support, or
+- [limits.md](../docs/limits.md) says that a native image is not supported, and either which step failed with which message,
+  or that it ran and why it is not supported.
