@@ -21,17 +21,18 @@ whether its fact is measured or read.
 1. [sessions-exec-during-the-look-hides-a-member](sessions-exec-during-the-look-hides-a-member.md): the end of a session has to be sure
 2. [linux-egress-relay-ends-after-one-failed-fork](linux-egress-relay-ends-after-one-failed-fork.md): a session loses its network for good
 3. [api-launch-lost-when-a-thread-cannot-start](api-launch-lost-when-a-thread-cannot-start.md): a running payload can be lost
-4. [macos-what-build-tools-need-on-loopback](macos-what-build-tools-need-on-loopback.md): says what the next one has to meet
-5. [macos-payload-listens-on-no-port-of-its-own](macos-payload-listens-on-no-port-of-its-own.md): Gradle and tests with a local server run on a Mac
-6. [macos-jvm-payload-needs-ipv4-option](macos-jvm-payload-needs-ipv4-option.md): a JVM reaches the network on a Mac as it is
-7. [macos-directories-above-the-profiles-own-grants](macos-directories-above-the-profiles-own-grants.md): programs that fail or slow down without a word
-8. [linux-payload-can-take-a-caller-of-the-control-plane](linux-payload-can-take-a-caller-of-the-control-plane.md): a grant that nobody seems to need
-9. [broker-never-ran-against-a-real-service](broker-never-ran-against-a-real-service.md): a new feature has to hold outside our stand-ins
-10. [linux-git-stops-on-a-system-configuration](linux-git-stops-on-a-system-configuration.md): git is in every coding agent
-11. [build-release-has-no-dependency-metadata](build-release-has-no-dependency-metadata.md): every caller meets it on the first day
-12. [macos-rows-never-ran-with-sip-on](macos-rows-never-ran-with-sip-on.md): the Macs of users have it on
-13. [tests-macos-egress-rows-depend-on-the-state-of-the-guest](tests-macos-egress-rows-depend-on-the-state-of-the-guest.md): a red gate has to mean something
-14. [tests-guest-kernel-tools-are-not-all-provisioned](tests-guest-kernel-tools-are-not-all-provisioned.md): a fresh guest needs every required payload
+4. [macos-idle-session-costs-processor-time](macos-idle-session-costs-processor-time.md): every open session costs battery all day
+5. [macos-what-build-tools-need-on-loopback](macos-what-build-tools-need-on-loopback.md): says what the next one has to meet
+6. [macos-payload-listens-on-no-port-of-its-own](macos-payload-listens-on-no-port-of-its-own.md): Gradle and tests with a local server run on a Mac
+7. [macos-jvm-payload-needs-ipv4-option](macos-jvm-payload-needs-ipv4-option.md): a JVM reaches the network on a Mac as it is
+8. [macos-directories-above-the-profiles-own-grants](macos-directories-above-the-profiles-own-grants.md): programs that fail or slow down without a word
+9. [linux-payload-can-take-a-caller-of-the-control-plane](linux-payload-can-take-a-caller-of-the-control-plane.md): a grant that nobody seems to need
+10. [broker-never-ran-against-a-real-service](broker-never-ran-against-a-real-service.md): a new feature has to hold outside our stand-ins
+11. [linux-git-stops-on-a-system-configuration](linux-git-stops-on-a-system-configuration.md): git is in every coding agent
+12. [build-release-has-no-dependency-metadata](build-release-has-no-dependency-metadata.md): every caller meets it on the first day
+13. [macos-rows-never-ran-with-sip-on](macos-rows-never-ran-with-sip-on.md): the Macs of users have it on
+14. [tests-macos-egress-rows-depend-on-the-state-of-the-guest](tests-macos-egress-rows-depend-on-the-state-of-the-guest.md): a red gate has to mean something
+15. [tests-guest-kernel-tools-are-not-all-provisioned](tests-guest-kernel-tools-are-not-all-provisioned.md): a fresh guest needs every required payload
 
 A task joins or leaves this list together with its `target`, the build compares both. `6.0` holds the session accounts on macOS.
 
