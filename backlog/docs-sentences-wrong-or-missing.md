@@ -37,6 +37,9 @@ Each one is small and was checked against the code.
   only unloading by hand helps.
 - **How to copy a hook.** The section on the brokered upstream in network-egress.md does not link the README of `warden-example-broker`,
   which says it.
+- **Linux, a second close.** The exception names each resource other than the proxy once, and the proxy is tried again only while its stop
+  fails. The javadoc of `SandboxedProcess.close()`, that of `SandboxCleanupIncompleteException` and the major version notes do not say what
+  follows: a later close that returns says nothing about `SESSION_FILES`, `CONTROL_PLANE` or `RESERVATION`. A later launch tries to reclaim the files.
 
 ## Task
 
